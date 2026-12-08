@@ -3,6 +3,7 @@
 **A see-through caseback for your coding agents.**
 
 [![CI](https://github.com/perpetual-software/caseback/actions/workflows/ci.yml/badge.svg)](https://github.com/perpetual-software/caseback/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/caseback?color=6366F1)](https://pypi.org/project/caseback/)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-6366F1)
 ![No dependencies](https://img.shields.io/badge/dependencies-none-6366F1)
 [![MIT licence](https://img.shields.io/badge/licence-MIT-6366F1)](LICENSE)

@@ -19,7 +19,7 @@ uv run caseback --demo
 
 ## Check your change
 
-CI runs these on macOS and Linux, Python 3.11 to 3.15:
+CI runs these on Linux with Python 3.11 to 3.15, and on macOS with 3.11 and 3.15:
 
 ```sh
 uv run pytest            # tests

@@ -6,7 +6,7 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
-## [0.1.0]
+## [0.1.0] - 2026-12-08
 
 First release.
 
