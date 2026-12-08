@@ -17,9 +17,9 @@ which one needs you, what each is doing, and how full its context is.
 It supports Claude Code today. Each agent is read through its own adapter, so others can be
 added without changing the rest of caseback ([supported agents](#supported-agents)).
 
-![caseback showing five coding-agent sessions: one waiting for approval, two busy, one idle and one new](docs/screenshot.svg)
+![caseback showing five coding-agent sessions: one waiting for approval, two busy, one idle and one new. The selection moves down the list and opens one session's details.](docs/demo.gif)
 
-<sub>The screenshot is `caseback --demo`, which shows made-up sessions.</sub>
+<sub>Recorded from `caseback --demo`, which shows made-up sessions.</sub>
 
 ## Why
 
