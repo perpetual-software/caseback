@@ -1,0 +1,55 @@
+"""Colours and glyphs. Colours are SGR parameter strings for `Painter.paint`."""
+
+from __future__ import annotations
+
+from caseback.model import Status
+
+
+def fg(n: int) -> str:
+    return f"38;5;{n}"
+
+
+def bold(sgr: str) -> str:
+    return f"1;{sgr}" if sgr else "1"
+
+
+BORDER = fg(240)
+MUTED = fg(245)
+TEXT = fg(252)
+ACCENT = fg(105)  # Perpetual light indigo, #818CF8
+AGENT = fg(183)  # agent name, shown when several agents are on screen
+ERROR = fg(203)
+TOOL = fg(110)
+FILE = fg(180)
+TOKENS = fg(146)
+RECAP = fg(151)
+SELECTED = fg(231)
+GAUGE_EMPTY = fg(237)
+OK, WARN, BAD = fg(114), fg(214), fg(203)
+ITALIC = "3"
+
+STATUS_STYLE: dict[Status, tuple[str, str]] = {  # colour, glyph
+    Status.WAITING: (fg(177), "◆"),
+    Status.BUSY: (fg(214), "●"),
+    Status.IDLE: (fg(114), "○"),
+    Status.NEW: (fg(110), "◌"),
+    Status.EXITED: (fg(203), "✕"),
+    Status.OTHER: (fg(110), "?"),
+}
+SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+SPARK_GLYPHS = " ▁▂▃▄▅▆▇█"
+SPARK_RAMP = (24, 30, 31, 37, 38, 44, 45, 51)  # one cyan ramp, dim to bright
+EVENT_STYLE = {
+    "tool": ("⚙", TOOL),
+    "said": ("◇", MUTED),
+    "prompt": ("❯", ACCENT),
+    "error": ("✗", ERROR),
+}
+
+# The Perpetual signature gradient, pink to indigo; 256-colour terminals get plain indigo.
+GRADIENT = ((255, 128, 181), (144, 137, 252))
+
+
+def level(fraction: float) -> str:
+    """Green below half, amber below 80%, red above."""
+    return OK if fraction < 0.5 else WARN if fraction < 0.8 else BAD

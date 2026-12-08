@@ -1,0 +1,44 @@
+"""The Claude Code adapter."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+
+from caseback.agents.base import Agent, AgentOptions, Command
+from caseback.agents.claude import limits, statusline
+from caseback.agents.claude.sessions import AGENT_ID, AGENT_NAME, SessionReader, config_dir
+from caseback.agents.process import pid_alive
+from caseback.model import Session, UsageLimits
+
+
+class ClaudeCode(Agent):
+    """Anthropic's Claude Code CLI, read from `~/.claude` (or `$CLAUDE_CONFIG_DIR`)."""
+
+    id = AGENT_ID
+    name = AGENT_NAME
+
+    def __init__(
+        self,
+        options: AgentOptions | None = None,
+        *,
+        root: Path | None = None,
+        is_alive: Callable[[int], bool] = pid_alive,
+        limits_file: Path | None = None,
+    ) -> None:
+        super().__init__(options)
+        self.root = root or config_dir()
+        self.limits_file = limits_file
+        self._reader = SessionReader(self.root, self.options, is_alive)
+
+    def available(self) -> bool:
+        return (self.root / "sessions").is_dir() or (self.root / "projects").is_dir()
+
+    def sessions(self, now: float) -> list[Session]:
+        return self._reader.sessions(now)
+
+    def usage_limits(self, now: float) -> UsageLimits | None:
+        return limits.load(self.id, self.name, self.limits_file)
+
+    def commands(self) -> dict[str, Command]:
+        return {"statusline": statusline.main}

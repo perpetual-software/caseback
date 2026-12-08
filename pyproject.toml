@@ -1,0 +1,112 @@
+[project]
+name = "caseback"
+dynamic = ["version"]
+description = "A see-through caseback for your coding agents: a live terminal view of every session on your machine, starting with Claude Code."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Perpetual Software Ltd" }]
+requires-python = ">=3.11"
+dependencies = []
+keywords = ["coding-agents", "claude-code", "ai", "terminal", "dashboard", "tui", "monitoring"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Topic :: Software Development",
+    "Topic :: System :: Monitoring",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/perpetual-software/caseback"
+Issues = "https://github.com/perpetual-software/caseback/issues"
+Changelog = "https://github.com/perpetual-software/caseback/blob/main/CHANGELOG.md"
+
+[project.scripts]
+caseback = "caseback.cli:main"
+
+[dependency-groups]
+dev = [
+    "mypy>=1.13",
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "rich>=13.9",  # scripts/screenshot.py only: ANSI -> SVG
+    "ruff>=0.8",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/caseback/__init__.py"
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "docs", "README.md", "CHANGELOG.md", "LICENSE"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests", "scripts"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F",  # pycodestyle, pyflakes
+    "I",            # isort
+    "UP",           # pyupgrade
+    "B",            # bugbear
+    "SIM",          # simplify
+    "C4",           # comprehensions
+    "PT",           # pytest style
+    "RET",          # returns
+    "PTH",          # pathlib
+    "PL",           # pylint
+    "RUF",
+]
+ignore = [
+    "PLR0912",  # too many branches: the transcript parser is one flat dispatch on purpose
+    "PLR0913",  # too many arguments
+    "PLR0915",  # too many statements
+    "PLR2004",  # magic values: layout breakpoints read better inline
+    "RUF001",   # ambiguous unicode: the UI is drawn with box and status glyphs
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["caseback"]
+known-local-folder = ["conftest", "plugin_agents"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["PLC0415"]
+
+[tool.mypy]
+strict = true
+python_version = "3.11"
+files = ["src", "tests", "scripts"]
+
+[[tool.mypy.overrides]]
+module = ["rich.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--strict-markers", "--strict-config", "-ra"]
+xfail_strict = true
+
+[tool.coverage.run]
+source = ["caseback"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+exclude_also = ["if TYPE_CHECKING:", "raise AssertionError", "if __name__ == .__main__.:"]

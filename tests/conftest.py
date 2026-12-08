@@ -1,0 +1,173 @@
+"""Shared helpers: build Claude Code session files and transcripts by hand.
+
+Fixtures are written from scratch, never copied from real transcripts, which
+carry account ids and private prompts.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from caseback.agents.claude.sessions import encode_cwd
+
+NOW = 1_800_000_000.0  # 2027-01-15 08:00:00 UTC
+Record = dict[str, Any]
+
+
+def iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, UTC).isoformat().replace("+00:00", "Z")
+
+
+def prompt(text: str, at: float = NOW - 60, **extra: Any) -> Record:
+    return {
+        "type": "user",
+        "timestamp": iso(at),
+        "message": {"role": "user", "content": text},
+        **extra,
+    }
+
+
+def tool_use(
+    tool_id: str,
+    name: str,
+    tool_input: dict[str, Any],
+    at: float = NOW - 50,
+    *,
+    msg_id: str | None = None,
+    usage: dict[str, int] | None = None,
+    model: str = "claude-opus-5-5",
+    **extra: Any,
+) -> Record:
+    return {
+        "type": "assistant",
+        "timestamp": iso(at),
+        "message": {
+            "id": msg_id or f"msg_{tool_id}",
+            "model": model,
+            "content": [{"type": "tool_use", "id": tool_id, "name": name, "input": tool_input}],
+            "usage": usage or {"input_tokens": 10, "output_tokens": 100},
+        },
+        **extra,
+    }
+
+
+def tool_result(
+    tool_id: str, *, error: bool = False, content: str = "ok", at: float = NOW - 45
+) -> Record:
+    return {
+        "type": "user",
+        "timestamp": iso(at),
+        "message": {
+            "role": "user",
+            "content": [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": tool_id,
+                    "is_error": error,
+                    "content": content,
+                }
+            ],
+        },
+    }
+
+
+def said(text: str, at: float = NOW - 40, msg_id: str = "msg_said") -> Record:
+    return {
+        "type": "assistant",
+        "timestamp": iso(at),
+        "message": {
+            "id": msg_id,
+            "model": "claude-opus-5-5",
+            "content": [{"type": "text", "text": text}],
+            "usage": {"input_tokens": 5, "output_tokens": 20},
+        },
+    }
+
+
+def write_jsonl(path: Path, records: list[Record], *, append: bool = False) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a" if append else "w") as fh:
+        for r in records:
+            fh.write(json.dumps(r) + "\n")
+
+
+class FakeClaude:
+    """A throwaway `~/.claude` with session files and transcripts."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        (root / "sessions").mkdir(parents=True)
+        (root / "projects").mkdir()
+        self.alive: set[int] = set()
+
+    def session(
+        self,
+        pid: int,
+        session_id: str,
+        cwd: str,
+        *,
+        status: str | None = "idle",
+        alive: bool = True,
+        entrypoint: str = "cli",
+        **extra: Any,
+    ) -> None:
+        data: Record = {
+            "pid": pid,
+            "sessionId": session_id,
+            "cwd": cwd,
+            "startedAt": int((NOW - 3600) * 1000),
+            "entrypoint": entrypoint,
+            "version": "2.1.0",
+            **extra,
+        }
+        if status is not None:
+            data["status"] = status
+            data["statusUpdatedAt"] = int((NOW - 30) * 1000)
+        (self.root / "sessions" / f"{pid}.json").write_text(json.dumps(data))
+        if alive:
+            self.alive.add(pid)
+
+    def transcript(self, cwd: str, session_id: str, records: list[Record]) -> Path:
+        path = self.root / "projects" / encode_cwd(cwd) / f"{session_id}.jsonl"
+        write_jsonl(path, records)
+        return path
+
+    def is_alive(self, pid: int) -> bool:
+        return pid in self.alive
+
+
+@pytest.fixture
+def fake_claude(tmp_path: Path) -> FakeClaude:
+    return FakeClaude(tmp_path / "claude")
+
+
+@pytest.fixture
+def isolated_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
+    return cache
+
+
+SnapshotCheck = Callable[[str, str], None]
+
+
+@pytest.fixture
+def snapshot(request: pytest.FixtureRequest) -> SnapshotCheck:
+    """Compare text to tests/snapshots/<name>; UPDATE_SNAPSHOTS=1 rewrites it."""
+    import os
+
+    def check(name: str, actual: str) -> None:
+        path = Path(request.path).parent / "snapshots" / name
+        if os.environ.get("UPDATE_SNAPSHOTS") == "1" or not path.exists():
+            path.write_text(actual)
+            if os.environ.get("UPDATE_SNAPSHOTS") != "1":
+                pytest.fail(f"snapshot {name} was missing and has been written; re-run")
+        assert actual == path.read_text(), f"{name} changed; re-run with UPDATE_SNAPSHOTS=1"
+
+    return check

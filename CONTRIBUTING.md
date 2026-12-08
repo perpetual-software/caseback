@@ -1,0 +1,88 @@
+# Contributing to caseback
+
+Thanks for helping. Bug reports, fixes and small improvements are all welcome. For anything
+bigger, such as a new view or support for another coding agent, please open an issue first so
+we can agree the approach before you put the time in.
+
+Everyone taking part agrees to follow our [code of conduct](CODE_OF_CONDUCT.md).
+
+## Set up
+
+You need [uv](https://docs.astral.sh/uv/).
+
+```sh
+git clone https://github.com/perpetual-software/caseback
+cd caseback
+uv sync
+uv run caseback --demo
+```
+
+## Check your change
+
+CI runs these on macOS and Linux, Python 3.11 to 3.15:
+
+```sh
+uv run pytest            # tests
+uv run ruff format .     # formatting
+uv run ruff check .      # lint
+uv run mypy              # types (strict)
+```
+
+The tests include a snapshot of the demo screen in `tests/snapshots/`. If you change how
+something is drawn on purpose, update it with `UPDATE_SNAPSHOTS=1 uv run pytest` and check
+the diff. If the change shows in the README screenshot, run
+`uv run python scripts/screenshot.py` too.
+
+## How the code is laid out
+
+```
+src/caseback/
+  model.py           Session, Activity, UsageLimits, Snapshot: the agent-neutral types
+  agents/
+    base.py          Agent: the interface every adapter implements
+    registry.py      finds adapters: built-in, and plugins via entry points
+    contract.py      check_agent(): the checks every adapter must pass
+    process.py       helpers adapters share
+    claude/          the Claude Code adapter (sessions, transcripts, limits, status line)
+  collect.py         gathers one Snapshot from every agent, isolating failures
+  export.py          the --json format
+  ui/text.py         terminal width, safe text, styled segments
+  ui/view.py         cards and header; pure functions of a Snapshot
+  ui/live.py         the interactive loop
+  demo.py            a made-up agent for --demo, the screenshot and tests
+  cli.py             command line
+```
+
+A few rules keep it maintainable:
+
+- **No runtime dependencies.** caseback is standard library only. Dev tools are fine.
+- **Agent knowledge stays in its adapter.** Nothing outside `agents/<id>/` reads an
+  agent's files or knows its formats. Views, the CLI and the JSON output see only the types
+  in `model.py`. To support another agent, add an adapter
+  ([adding an agent](docs/adding-an-agent.md)). Don't add special cases elsewhere.
+- **Never fail on odd input.** Agents' files are undocumented and change. Skip what you
+  don't recognise.
+- **Hand-written fixtures only.** Don't copy real transcripts into tests or issues. They hold
+  prompts, paths and account ids.
+- **Everything on screen goes through `Painter`**, which strips control characters and keeps
+  the layout aligned with wide characters.
+
+## Send a change
+
+1. Fork, branch from `main`, and keep the change focused.
+2. Add or update tests.
+3. Add a line under "Unreleased" in `CHANGELOG.md` if users will notice the change.
+4. Open a pull request. CI must pass. Pull requests are squash-merged, so the PR title becomes
+   the commit message: write it as a short sentence saying what changes.
+
+## Releases
+
+Maintainers release by bumping `__version__` in `src/caseback/__init__.py`, moving the
+changelog entries under the new version, and pushing a `vX.Y.Z` tag. The Release workflow
+then:
+
+1. builds the package and checks the tag matches the version;
+2. waits for a maintainer to approve the `pypi` environment;
+3. publishes to PyPI with Trusted Publishing (no stored token) and signed PEP 740
+   attestations;
+4. creates the GitHub release, with that version's changelog as its notes.

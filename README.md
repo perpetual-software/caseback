@@ -1,0 +1,163 @@
+# caseback
+
+**A see-through caseback for your coding agents.**
+
+[![CI](https://github.com/perpetual-software/caseback/actions/workflows/ci.yml/badge.svg)](https://github.com/perpetual-software/caseback/actions/workflows/ci.yml)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-6366F1)
+![No dependencies](https://img.shields.io/badge/dependencies-none-6366F1)
+[![MIT licence](https://img.shields.io/badge/licence-MIT-6366F1)](LICENSE)
+
+A watch with an exhibition caseback has a glass back, so you can watch the movement run.
+caseback does the same for the coding agents on your machine. It shows every session in one
+terminal view, live: which one needs you, what each is doing, and how full its context is.
+
+It supports Claude Code today. Each agent is read through its own adapter, so others can be
+added without changing the rest of caseback ([supported agents](#supported-agents)).
+
+![caseback showing five coding-agent sessions: one waiting for approval, two busy, one idle and one new](docs/screenshot.svg)
+
+<sub>The screenshot is `caseback --demo`, which shows made-up sessions.</sub>
+
+## Why
+
+If you run several agent sessions at once, you spend a lot of time cycling through
+terminals to find the one waiting on a permission prompt. caseback puts them side by side and
+sorts them so the sessions that need you come first.
+
+## What it shows
+
+For each session:
+
+- **State.** Waiting on you, busy, idle, or just started, and for how long. A session that
+  stopped on a tool call is flagged as *needs you*, with the call it's waiting on.
+- **Context.** How full the context window is, as a gauge.
+- **Activity.** Tool calls per minute over the last half hour, as a sparkline.
+- **The thread.** The last prompt, what the agent is doing right now, and its recap when a
+  session goes quiet (Claude Code writes one).
+- **Work done.** Tool calls by type, errors, files edited, turns, and tokens.
+- **Where.** The folder, git branch, model and permission mode.
+
+Across all sessions, the header shows totals and, optionally,
+[your plan's usage limits](#plan-usage-limits). When more than one agent is running, each
+card says which agent it is.
+
+## Supported agents
+
+| Agent | Reads | Usage limits |
+| ----- | ----- | ------------ |
+| [Claude Code](https://code.claude.com) | `~/.claude` (or `$CLAUDE_CONFIG_DIR`) | 5-hour and weekly, [via the status line](#plan-usage-limits) |
+
+Other agents that keep their conversations on disk, such as OpenAI's Codex CLI or Google's
+Gemini CLI, can be added with an adapter. See [adding an agent](docs/adding-an-agent.md).
+An adapter can live in caseback or ship as its own package, and `caseback agents` lists
+the ones installed. The adapter interface is new and may change before 1.0.
+
+## Install
+
+caseback needs Python 3.11 or newer on macOS or Linux. It has no dependencies.
+
+```sh
+uv tool install caseback     # or: pipx install caseback
+```
+
+To try it without installing anything:
+
+```sh
+uvx caseback --demo
+```
+
+## Use
+
+```sh
+caseback              # live view of every agent found, refreshed every 2 seconds
+caseback -a claude    # only Claude Code (repeat -a to pick several agents)
+caseback agents       # which agents caseback can read, and which it found here
+caseback --bell       # also ring the terminal bell when a session finishes or needs you
+caseback --all        # include sessions that have exited
+caseback --once       # print one snapshot and exit
+caseback --json       # print one snapshot as JSON, for scripts
+caseback --demo       # made-up sessions, safe to screenshot
+```
+
+Run `caseback --help` for the rest.
+
+| Key            | Does                                              |
+| -------------- | ------------------------------------------------- |
+| `↑` `↓` `j` `k` | Select a session                                 |
+| `Enter`        | Show details: edited files and recent activity    |
+| `o`            | Open the session's folder                         |
+| `g` `G`        | Jump to the first or last session                 |
+| `PgUp` `PgDn`  | Scroll                                            |
+| `q`            | Quit                                              |
+
+### Plan usage limits
+
+Claude Code shares your plan's 5-hour and weekly usage only with its
+[status line](https://code.claude.com/docs/en/statusline) command. To show them
+in caseback, make caseback that command. In `~/.claude/settings.json`:
+
+```json
+{
+  "statusLine": { "type": "command", "command": "caseback claude statusline" }
+}
+```
+
+Claude Code then shows a short status line (model, context used, and both limits), and
+caseback saves the limits for the dashboard. This replaces any status line you already have.
+
+### JSON output
+
+`caseback --json` prints every session, from every agent, with its state and activity, plus
+usage limits and any agent that couldn't be read. The output has a
+`schema_version`, which goes up when a field is removed or changes meaning. New fields can
+appear at any time.
+
+## How it works
+
+Each agent has an adapter that reads the files the agent already keeps on disk and turns
+them into one common shape. The dashboard only ever sees that shape. If an adapter fails,
+for example after an agent changes its file format, the dashboard reports it and still shows
+the other agents.
+
+The Claude Code adapter reads the small file Claude Code keeps for each running session in
+`~/.claude/sessions/`, and each conversation's transcript in `~/.claude/projects/`. It reads
+each transcript in full once, then reads only what has been added since, so it stays fast on
+long sessions.
+
+### What it touches
+
+- **No network.** caseback makes no network requests.
+- **Read-only.** caseback never writes to an agent's files. `caseback claude statusline`
+  writes one file of its own: `~/.cache/caseback/claude/limits.json`.
+- **No credentials.** Claude Code keeps credentials in `*.key` files next to the session
+  files. caseback never opens them.
+- **Safe display.** All text is stripped of control characters before it is drawn, so a
+  tool's output can't send escape sequences to your terminal.
+
+### Compatibility
+
+The files caseback reads are internal to each agent and aren't documented. They can change
+in any release, and caseback may then show less until it catches up. Adapters skip anything
+they don't recognise rather than failing. The Claude Code adapter is tested against Claude
+Code 2.1. If something looks wrong after an agent update, please
+[open an issue](https://github.com/perpetual-software/caseback/issues).
+
+Windows isn't supported yet.
+
+caseback is an independent project. It is not made or endorsed by Anthropic or any other
+agent vendor.
+
+## Contributing
+
+Bug reports and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to
+set up, test and send a change. To add support for another agent, start with
+[adding an agent](docs/adding-an-agent.md) and open an issue so we can agree the approach.
+
+## Licence
+
+[MIT](LICENSE) © Perpetual Software Ltd
+
+---
+
+Built and maintained by [Perpetual](https://perpetual.software). We build, ship and run
+production software, with AI where it fits.

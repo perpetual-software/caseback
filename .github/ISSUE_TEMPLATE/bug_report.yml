@@ -1,0 +1,45 @@
+name: Bug report
+description: Something shows the wrong thing, or caseback crashes.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. Please don't paste prompts, paths or transcript
+        content you wouldn't want public. `caseback --demo` is safe to screenshot.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you saw, and what you expected to see.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      placeholder: |
+        1. Start two Claude Code sessions
+        2. Run `caseback`
+        3. ...
+  - type: input
+    id: caseback
+    attributes:
+      label: caseback version
+      description: Output of `caseback --version`.
+    validations:
+      required: true
+  - type: input
+    id: claude
+    attributes:
+      label: Claude Code version
+      description: Output of `claude --version`. caseback reads Claude Code's local files, so this matters.
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: OS, terminal and Python version
+      placeholder: macOS 26.2, Ghostty, Python 3.13
+    validations:
+      required: true

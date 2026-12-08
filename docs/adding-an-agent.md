@@ -1,0 +1,150 @@
+# Adding an agent
+
+caseback reads each coding agent through an **adapter**: a small class that knows where
+one agent keeps its state and turns it into caseback's own types. The dashboard, the JSON
+output and the tests know nothing about any particular agent, so a new agent needs only a
+new adapter.
+
+Claude Code is the only adapter so far. Good candidates are agents that keep their
+conversations on disk, such as OpenAI's Codex CLI (`~/.codex/sessions/`) or Google's Gemini
+CLI (`~/.gemini/tmp/<project>/chats/`).
+
+> **The adapter interface is new and may change before caseback 1.0.** If you are writing
+> an adapter, please open an issue so we can keep it working through any changes.
+
+## How it fits together
+
+```
+  agent's files on disk           adapter                         everything else
+ ──────────────────────    ─────────────────────────    ──────────────────────────────────
+  ~/.claude/sessions/  ──▶  caseback.agents.claude    ─┐
+  ~/.claude/projects/       ClaudeCode(Agent)          │   gather()      view / live / --json
+                                                       ├──▶ Snapshot ──▶  (agent-neutral)
+  ~/.youragent/...     ──▶  your adapter              ─┘   sessions,
+                            YourAgent(Agent)                limits, problems
+```
+
+- **`caseback.model`** holds the agent-neutral types: `Session`, `Activity`, `Status`,
+  `UsageLimits` and `Snapshot`.
+- **`caseback.agents.base.Agent`** is the interface.
+- **`caseback.agents.registry`** finds adapters: the built-in ones, and plugins declared
+  through Python entry points.
+- **`caseback.collect.gather`** asks every adapter for its sessions. If one adapter raises,
+  the dashboard shows the error and the other agents still appear.
+
+## Write the adapter
+
+Implement `available()` and `sessions()`. The rest is optional.
+
+```python
+from pathlib import Path
+
+from caseback.agents.base import Agent, AgentOptions
+from caseback.agents.process import pid_alive
+from caseback.model import Activity, Session, Status
+
+
+class ExampleAgent(Agent):
+    id = "example"  # lowercase; used in `caseback --agent example` and in JSON
+    name = "Example Agent"  # shown to people
+
+    def __init__(self, options: AgentOptions | None = None, *, root: Path | None = None):
+        super().__init__(options)
+        self.root = root or Path.home() / ".example-agent"
+
+    def available(self) -> bool:
+        # Cheap check: has this agent been used on this machine?
+        return self.root.is_dir()
+
+    def sessions(self, now: float) -> list[Session]:
+        # Called every refresh. Read what you need, skip what you don't understand,
+        # and never raise because of an odd file.
+        found = []
+        for pid_file in sorted(self.root.glob("*.pid")):
+            try:
+                pid = int(pid_file.read_text())
+            except (OSError, ValueError):
+                continue
+            alive = pid_alive(pid)
+            if not alive and not self.options.include_exited:
+                continue
+            found.append(
+                Session(
+                    agent=self.id,
+                    agent_name=self.name,
+                    session_id=pid_file.stem,
+                    pid=pid,
+                    cwd=str(self.root),
+                    status=Status.BUSY if alive else Status.EXITED,
+                    raw_status="running" if alive else "gone",
+                    alive=alive,
+                    started_at=pid_file.stat().st_mtime,
+                    status_since=pid_file.stat().st_mtime,
+                    activity=Activity(model="example-1"),
+                )
+            )
+        return found
+```
+
+Fill in as much of `Activity` as the agent records: last prompt, current action, tool
+calls, edited files, tokens, context size. Anything you leave at its default is left off
+the card. If the agent has account-wide limits, return them from `usage_limits()`. If it
+needs its own command, for example a hook the agent calls, return it from `commands()`.
+Users run it as `caseback <id> <command>`.
+
+### When the agent doesn't record running sessions
+
+Claude Code keeps a file for each running process, with its pid and state. Many agents
+only write the conversation. For those, the adapter decides what counts as live:
+
+- **Running or not.** Look for the agent's processes (the pid and working folder can tie
+  a process to a conversation), or treat a conversation updated in the last few minutes
+  as live. Leave `pid` at 0 if you can't find it.
+- **State.** Infer it from the conversation's end. A pending tool call means `WAITING`, a
+  reply still streaming means `BUSY`, and a finished reply means `IDLE`. Put a short note
+  of what you inferred in `raw_status`.
+- **History.** Agents often keep weeks of old conversations. Return only live sessions,
+  plus recently finished ones when `options.include_exited` is set.
+
+### Rules that keep the dashboard reliable
+
+- **Never raise for bad input.** Agents change their file formats without warning. Skip
+  what you don't recognise.
+- **Be cheap.** `sessions()` runs every 2 seconds. Cache parsed files and read only what
+  has changed. The Claude Code adapter reads each transcript once, then only the bytes
+  appended since.
+- **Read only.** Don't write to the agent's files. Don't open credentials. Make no network
+  requests.
+- **Map states honestly.** Use `Status.WAITING` only when the session really needs the
+  user. Use `Status.OTHER`, with `raw_status` set, for a state you can't place.
+
+## Check it against the contract
+
+`check_agent` runs the checks every adapter must pass, using only the public interface:
+
+```python
+from caseback.agents.contract import check_agent
+
+assert check_agent(ExampleAgent(root=Path("/tmp/nothing-here"))) == []
+```
+
+Also write tests from hand-made fixture files, as `tests/test_claude_*.py` does. Never copy
+real session files into a repository: they hold prompts, paths and account ids.
+
+## Ship it
+
+**In caseback itself.** Put the adapter in `src/caseback/agents/<id>/`, add it to `BUILT_IN`
+in `src/caseback/agents/registry.py`, add its tests, and add a line to the README's
+supported-agents table. Please open an issue first so we can agree the approach.
+
+**As a separate package.** Declare an entry point, and caseback finds the adapter once the
+package is installed:
+
+```toml
+[project.entry-points."caseback.agents"]
+example = "caseback_example:ExampleAgent"
+```
+
+`caseback agents` lists every adapter it found and whether its agent is on this machine.
+A plugin that fails to load is reported there and in the dashboard. It never stops
+caseback starting.

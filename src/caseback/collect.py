@@ -1,0 +1,37 @@
+"""Gathers one `Snapshot` from every agent being watched."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+from caseback.agents.base import Agent
+from caseback.model import Snapshot, sort_sessions
+
+
+def gather(agents: Sequence[Agent], now: float, problems: dict[str, str] | None = None) -> Snapshot:
+    """Sessions and limits from every agent.
+
+    `problems` carries earlier ones, such as adapters that failed to load (keyed by id,
+    since they have no name yet). Problems found here are keyed by the agent's name.
+
+    An adapter that raises is reported under `problems` and the rest carry on:
+    one agent changing its file format must not blank the whole dashboard.
+    """
+    snap = Snapshot(taken_at=now, watching=[a.name for a in agents], problems=dict(problems or {}))
+    for agent in agents:
+        errors = []
+        try:
+            snap.sessions += agent.sessions(now)
+        except Exception as exc:
+            errors.append(f"couldn't read sessions: {exc}")
+        try:
+            limits = agent.usage_limits(now)
+        except Exception as exc:
+            errors.append(f"couldn't read usage limits: {exc}")
+        else:
+            if limits is not None and limits.windows:
+                snap.limits.append(limits)
+        if errors:
+            snap.problems[agent.name] = "; ".join(errors)
+    snap.sessions = sort_sessions(snap.sessions)
+    return snap

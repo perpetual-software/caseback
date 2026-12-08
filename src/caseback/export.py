@@ -1,0 +1,77 @@
+"""The `--json` snapshot format.
+
+`schema_version` goes up when a field is removed or changes meaning. New
+fields can appear without a version change.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from caseback.model import Session, Snapshot
+
+SCHEMA_VERSION = 1
+
+
+def session_json(s: Session) -> dict[str, Any]:
+    d: dict[str, Any] = {
+        "agent": s.agent,
+        "agent_name": s.agent_name,
+        "session_id": s.session_id,
+        "pid": s.pid,
+        "title": s.label,
+        "cwd": s.cwd,
+        "status": s.status.value,
+        "reported_status": s.raw_status,
+        "alive": s.alive,
+        "started_at": s.started_at,
+        "status_since": s.status_since,
+        "entrypoint": s.entrypoint,
+        "agent_version": s.version,
+        "activity": None,
+    }
+    a = s.activity
+    if a is not None:
+        d["activity"] = {
+            "model": a.model_id or a.model,
+            "permission_mode": a.permission_mode,
+            "git_branch": a.git_branch,
+            "context_tokens": a.context_tokens,
+            "peak_context_tokens": a.peak_context_tokens,
+            "context_window": a.context_window or None,
+            "tokens": vars(a.tokens),
+            "tools": dict(a.tools.most_common()),
+            "errors": a.errors,
+            "files_edited": list(reversed(a.files)),
+            "turns": len(a.turn_durations_ms),
+            "last_prompt": a.last_prompt,
+            "last_prompt_at": a.last_prompt_at,
+            "last_action": a.last_action,
+            "waiting_on": a.waiting_on,
+            "agents_running": a.agents_running,
+            "recap": a.recap,
+        }
+    return d
+
+
+def snapshot_json(snap: Snapshot) -> str:
+    data = {
+        "schema_version": SCHEMA_VERSION,
+        "generated_at": snap.taken_at,
+        "watching": snap.watching,
+        "sessions": [session_json(s) for s in snap.sessions],
+        "usage_limits": [
+            {
+                "agent": lim.agent,
+                "captured_at": lim.captured_at,
+                "windows": [
+                    {"label": w.label, "used_percent": w.used_percent, "resets_at": w.resets_at}
+                    for w in lim.windows
+                ],
+            }
+            for lim in snap.limits
+        ],
+        "problems": snap.problems,
+    }
+    return json.dumps(data, indent=2)

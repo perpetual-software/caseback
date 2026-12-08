@@ -1,0 +1,69 @@
+"""The interface every agent adapter implements.
+
+An adapter knows one coding agent (Claude Code, and later others such as
+OpenAI Codex or Gemini CLI): where it keeps its state and how to read it. It
+turns that state into the agent-neutral types in `caseback.model`. Nothing
+outside the adapter's own package reads agent files.
+
+The smallest useful adapter sets `id` and `name` and implements `available`
+and `sessions`. See docs/adding-an-agent.md.
+"""
+
+from __future__ import annotations
+
+import re
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+
+from caseback.model import Session, UsageLimits
+
+AGENT_ID = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
+
+Command = Callable[[Sequence[str]], int]
+"""An agent-specific CLI command: takes its arguments, returns an exit code."""
+
+
+@dataclass(frozen=True)
+class AgentOptions:
+    """Choices the user makes once, which every adapter honours where it can."""
+
+    include_exited: bool = False  # also list sessions whose process has gone
+    include_desktop: bool = False  # also list sessions run by a desktop app, not a terminal
+
+
+class Agent(ABC):
+    """Base class for agent adapters."""
+
+    id: str = ""  # short, lowercase, stable: used on the command line and in JSON
+    name: str = ""  # for people: "Claude Code"
+
+    def __init__(self, options: AgentOptions | None = None) -> None:
+        self.options = options or AgentOptions()
+
+    @abstractmethod
+    def available(self) -> bool:
+        """True if this agent has been used on this machine (its state folder exists).
+
+        Must be cheap: it decides which agents the dashboard watches by default.
+        """
+
+    @abstractmethod
+    def sessions(self, now: float) -> list[Session]:
+        """The agent's sessions right now.
+
+        Called every refresh (every 2 seconds by default), so cache what you can.
+        Skip files you don't understand instead of raising: agents change
+        their formats without notice.
+        """
+
+    def usage_limits(self, now: float) -> UsageLimits | None:
+        """Account-wide usage limits, if the agent exposes them."""
+        return None
+
+    def commands(self) -> dict[str, Command]:
+        """Extra CLI commands, run as `caseback <id> <command>`."""
+        return {}
+
+
+AgentFactory = Callable[[AgentOptions], Agent]

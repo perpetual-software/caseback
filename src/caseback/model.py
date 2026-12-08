@@ -1,0 +1,153 @@
+"""The agent-neutral data every view draws from.
+
+Agents (Claude Code today) are adapters in `caseback.agents`. Each one turns
+whatever its agent leaves on disk into these types. Views and the CLI only
+ever see these types, so they never need to know which agent a session
+belongs to.
+
+Fields an agent can't provide keep their empty default ("" or 0), and views
+leave them out.
+"""
+
+from __future__ import annotations
+
+from collections import Counter, deque
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Literal
+
+RECENT_EVENTS = 12
+
+EventKind = Literal["prompt", "tool", "said", "error"]
+
+
+class Status(StrEnum):
+    WAITING = "waiting"  # blocked on the user, usually a permission prompt
+    BUSY = "busy"  # working on a turn
+    IDLE = "idle"  # finished its turn, ready for the next prompt
+    NEW = "new"  # running, but no conversation yet
+    EXITED = "exited"  # the process has gone
+    OTHER = "other"  # a state caseback doesn't know; `Session.raw_status` says what
+
+
+# How sessions are ordered on screen: the ones that need you first.
+STATUS_ORDER = {s: i for i, s in enumerate(Status)}
+
+
+@dataclass(frozen=True)
+class Event:
+    at: float
+    kind: EventKind
+    text: str
+
+
+@dataclass
+class Tokens:
+    input: int = 0
+    output: int = 0
+    cache_read: int = 0  # input served from the provider's prompt cache
+    cache_write: int = 0  # input written to the prompt cache
+
+
+@dataclass
+class Activity:
+    """What a session has done so far."""
+
+    model: str = ""  # short display name, e.g. "opus-5-5"
+    model_id: str = ""  # the provider's full model id
+    permission_mode: str = ""
+    git_branch: str = ""
+    context_tokens: int = 0  # size of the most recent request
+    peak_context_tokens: int = 0
+    context_window: int = 0  # the model's window if the agent knows it; 0 = guess
+    tokens: Tokens = field(default_factory=Tokens)
+    tools: Counter[str] = field(default_factory=Counter)
+    errors: int = 0
+    files: dict[str, float] = field(default_factory=dict)  # edited path -> last edit; newest last
+    turn_durations_ms: list[int] = field(default_factory=list)
+    last_turn_end: float = 0.0
+    last_prompt: str = ""
+    last_prompt_at: float = 0.0
+    last_action: str = ""
+    waiting_on: str = ""  # what the session needs the user for
+    agents_running: int = 0  # sub-agents working for this session
+    recap: str = ""  # the agent's own summary of the session, if it writes one
+    recap_at: float = 0.0
+    tool_calls_per_minute: Counter[int] = field(default_factory=Counter)  # epoch minute -> calls
+    recent: deque[Event] = field(default_factory=lambda: deque(maxlen=RECENT_EVENTS))
+
+    def sparkline(self, minutes: int, now: float) -> list[int]:
+        """Tool calls in each of the last `minutes` minutes, oldest first."""
+        current = int(now // 60)
+        return [self.tool_calls_per_minute.get(current - i, 0) for i in range(minutes - 1, -1, -1)]
+
+
+@dataclass
+class Session:
+    """One agent session.
+
+    Some agents record which sessions are running and in what state (Claude Code
+    keeps a file per process). Others only write conversation files; their
+    adapters infer `alive` and `status`, for example from how recently the file
+    changed, and leave `pid` at 0.
+    """
+
+    agent: str  # the adapter's id, e.g. "claude"
+    agent_name: str  # for people, e.g. "Claude Code"
+    session_id: str
+    pid: int  # 0 if the agent doesn't record it
+    cwd: str
+    status: Status
+    raw_status: str  # what the agent itself reported, or what the adapter inferred
+    alive: bool  # the agent's process is (as far as the adapter can tell) still running
+    started_at: float
+    status_since: float
+    name: str = ""
+    entrypoint: str = ""  # how it was started, if not from a terminal (e.g. an IDE)
+    version: str = ""  # the agent's version
+    title: str = ""
+    activity: Activity | None = None
+
+    @property
+    def key(self) -> str:
+        """Unique across agents, stable across refreshes."""
+        return f"{self.agent}:{self.session_id or self.pid}"
+
+    @property
+    def label(self) -> str:
+        return self.title or self.name or self.session_id[:8] or f"pid {self.pid}"
+
+
+@dataclass(frozen=True)
+class LimitWindow:
+    """One usage allowance, such as a plan's 5-hour or weekly limit."""
+
+    label: str  # short, for the header: "5h", "week"
+    used_percent: float
+    resets_at: float = 0.0  # epoch seconds; 0 if unknown
+
+
+@dataclass(frozen=True)
+class UsageLimits:
+    """An agent's account-wide usage limits, as last reported."""
+
+    agent: str
+    agent_name: str
+    captured_at: float
+    windows: tuple[LimitWindow, ...]
+
+
+@dataclass
+class Snapshot:
+    """Everything the dashboard shows at one moment, from every agent."""
+
+    taken_at: float
+    sessions: list[Session] = field(default_factory=list)
+    limits: list[UsageLimits] = field(default_factory=list)
+    watching: list[str] = field(default_factory=list)  # names of the agents being read
+    problems: dict[str, str] = field(default_factory=dict)  # agent name -> what went wrong
+
+
+def sort_sessions(sessions: list[Session]) -> list[Session]:
+    """Sessions that need attention first, then newest first."""
+    return sorted(sessions, key=lambda s: (STATUS_ORDER[s.status], -s.started_at))

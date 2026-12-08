@@ -1,0 +1,111 @@
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+
+import pytest
+
+from caseback import __version__
+from caseback.cli import main
+
+from conftest import FakeClaude, prompt
+
+
+def test_version(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--version"])
+    assert exit_info.value.code == 0
+    assert capsys.readouterr().out.strip() == f"caseback {__version__}"
+
+
+def test_demo_json_has_a_stable_shape(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["--demo", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["schema_version"] == 1
+    assert data["watching"] == ["Claude Code (demo)"]
+    assert [s["status"] for s in data["sessions"]] == ["waiting", "busy", "busy", "idle", "new"]
+    assert data["sessions"][0]["activity"]["waiting_on"] == "Bash: ./deploy.sh staging"
+    assert data["sessions"][4]["activity"] is None
+    [limits] = data["usage_limits"]
+    assert [w["label"] for w in limits["windows"]] == ["5h", "week"]
+    assert data["problems"] == {}
+
+
+def test_once_prints_plain_text_to_a_pipe(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("FORCE_COLOR", raising=False)
+    assert main(["--demo", "--once"]) == 0
+    out = capsys.readouterr().out
+    assert "caseback" in out
+    assert "Add rate limiting to the public API" in out
+    assert "\x1b[" not in out
+
+
+def test_force_color(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    assert main(["--demo", "--once"]) == 0
+    assert "\x1b[" in capsys.readouterr().out
+
+
+def test_real_sessions_as_json(
+    fake_claude: FakeClaude,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    isolated_cache: Path,
+) -> None:
+    import os
+
+    fake_claude.session(os.getpid(), "s-1", "/work/app", status="busy")
+    fake_claude.transcript("/work/app", "s-1", [prompt("ship it")])
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(fake_claude.root))
+    assert main(["--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    [s] = data["sessions"]
+    assert (s["status"], s["activity"]["last_prompt"]) == ("busy", "ship it")
+    assert data["usage_limits"] == []
+    assert data["watching"] == ["Claude Code"]
+
+
+def test_statusline_command(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], isolated_cache: Path
+) -> None:
+    monkeypatch.setattr("sys.stdin", io.StringIO('{"model": {"display_name": "Opus"}}'))
+    assert main(["claude", "statusline"]) == 0
+    assert capsys.readouterr().out == "Opus\n"
+
+
+def test_live_view_needs_a_terminal(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["--demo"]) == 2
+    assert "needs a terminal" in capsys.readouterr().err
+
+
+def test_once_and_json_are_exclusive() -> None:
+    with pytest.raises(SystemExit):
+        main(["--once", "--json"])
+
+
+def test_agents_lists_the_built_in_adapters(
+    capsys: pytest.CaptureFixture[str], fake_claude: FakeClaude, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(fake_claude.root))
+    assert main(["agents"]) == 0
+    out = capsys.readouterr().out
+    assert "claude  Claude Code  yes" in out
+    assert "statusline" in out
+
+
+def test_unknown_agent_command(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["claude", "nope"]) == 2
+    assert "commands: statusline" in capsys.readouterr().err
+
+
+def test_asking_for_an_unknown_agent_is_reported_not_fatal(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert main(["--agent", "nonesuch", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["watching"] == []
+    assert "no such agent" in data["problems"]["nonesuch"]
