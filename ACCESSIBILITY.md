@@ -1,0 +1,50 @@
+# Accessibility
+
+caseback is a terminal program. We want it to work for everyone who runs coding agents,
+including people who use a screen reader or magnification, or who can't tell some colours
+apart. This page says what works today, what doesn't yet, and how to tell us about a
+barrier.
+
+## What works today
+
+- **Keyboard only.** Everything is done with keys; there is no mouse input. The footer
+  shows the main keys, and the README lists them all.
+- **Colour is never the only signal.** Each session's state is shown as a word (WAITING,
+  BUSY, IDLE, NEW) and a symbol as well as a colour. Every gauge has its number beside it,
+  for example `148k/200k` or `34%`.
+- **Colour can be turned off** with `--no-color` or the `NO_COLOR` environment variable.
+  Output sent to a pipe or file has no colour.
+- **A sound cue.** `caseback --bell` rings the terminal bell when a session finishes its
+  work or starts waiting for you.
+- **Text output.** `caseback --once` prints one snapshot as plain text and exits, and
+  `caseback --json` prints the same information as JSON. Both suit screen readers and
+  other tools better than the live view.
+- caseback uses your terminal's font and text size.
+
+## Known limitations
+
+- **The live view redraws the whole screen** four times a second, and busy sessions have an
+  animated spinner. Screen readers don't follow full-screen redraws well, and the animation
+  can't be turned off yet. Use `--once` or `--json` instead.
+- **Line-drawing and block characters** draw the gauges, the activity graph and the card
+  borders. Screen readers may read them out as symbol names. The activity graph has no text
+  version yet.
+- **The colours are fixed** and chosen for dark terminal backgrounds. They don't follow your
+  terminal's theme, so on a light or high-contrast theme `--no-color` may be easier to read.
+
+## Reporting a barrier
+
+[Open an issue](https://github.com/perpetual-software/caseback/issues/new/choose) and tell us
+what you were trying to do and what got in the way. It helps to include your operating
+system, terminal and any assistive technology you use. You don't need to tell us anything
+about yourself beyond that.
+
+We read every report and reply on the issue. If there's a workaround, we'll tell you while
+we work on a fix.
+
+## For contributors
+
+- Don't carry meaning with colour alone. Pair it with a word, a symbol or a number.
+- Keep every action on the keyboard, and add new keys to the footer or the README.
+- Put new information in `--once` and `--json` too, not only in the live view.
+- Give images in the documentation a text description, as the README's demo does.
