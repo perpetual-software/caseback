@@ -7,9 +7,12 @@
 ![No dependencies](https://img.shields.io/badge/dependencies-none-6366F1)
 [![MIT licence](https://img.shields.io/badge/licence-MIT-6366F1)](LICENSE)
 
-A watch with an exhibition caseback has a glass back, so you can watch the movement run.
-caseback does the same for the coding agents on your machine. It shows every session in one
-terminal view, live: which one needs you, what each is doing, and how full its context is.
+caseback shows every coding-agent session on your machine in one terminal view, live:
+which one needs you, what each is doing, and how full its context is.
+
+> **Why "caseback"?** It's a watchmaking term. Most watches have a solid metal back, but
+> some have an *exhibition caseback*: a glass window that lets you watch the movement work.
+> caseback is that window for your agents.
 
 It supports Claude Code today. Each agent is read through its own adapter, so others can be
 added without changing the rest of caseback ([supported agents](#supported-agents)).
@@ -146,6 +149,12 @@ Windows isn't supported yet.
 
 caseback is an independent project. It is not made or endorsed by Anthropic or any other
 agent vendor.
+
+## Getting help
+
+Questions, bugs and ideas all go in [GitHub issues](https://github.com/perpetual-software/caseback/issues).
+See [SUPPORT.md](SUPPORT.md) for what to include. Please report security issues privately, as
+described in [SECURITY.md](SECURITY.md).
 
 ## Contributing
 
