@@ -19,7 +19,7 @@ uv run caseback --demo
 
 ## Check your change
 
-CI runs these on macOS and Linux, Python 3.11 to 3.15:
+CI runs these on Linux with Python 3.11 to 3.15, and on macOS with 3.11 and 3.15:
 
 ```sh
 uv run pytest            # tests
@@ -30,8 +30,14 @@ uv run mypy              # types (strict)
 
 The tests include a snapshot of the demo screen in `tests/snapshots/`. If you change how
 something is drawn on purpose, update it with `UPDATE_SNAPSHOTS=1 uv run pytest` and check
-the diff. If the change shows in the README screenshot, run
-`uv run python scripts/screenshot.py` too.
+the diff. If the change shows on screen, regenerate the images too. They are all made from
+`--demo`, never from real sessions:
+
+```sh
+uv run python scripts/screenshot.py   # docs/screenshot.svg (static)
+uv run python scripts/demo_gif.py     # docs/demo.gif (README demo; needs Google Chrome)
+scripts/social_card.sh                # docs/social/card.png (GitHub social preview)
+```
 
 ## How the code is laid out
 

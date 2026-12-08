@@ -38,6 +38,7 @@ caseback = "caseback.cli:main"
 [dependency-groups]
 dev = [
     "mypy>=1.13",
+    "pillow>=11.0",  # scripts/demo_gif.py only: frames -> GIF
     "pytest>=8.3",
     "pytest-cov>=6.0",
     "rich>=13.9",  # scripts/screenshot.py only: ANSI -> SVG
@@ -52,7 +53,7 @@ build-backend = "hatchling.build"
 path = "src/caseback/__init__.py"
 
 [tool.hatch.build.targets.sdist]
-include = ["src", "tests", "docs", "README.md", "CHANGELOG.md", "LICENSE"]
+include = ["src", "tests", "docs/*.md", "README.md", "CHANGELOG.md", "LICENSE"]
 
 [tool.ruff]
 line-length = 100
