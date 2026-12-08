@@ -72,6 +72,8 @@ A few rules keep it maintainable:
   prompts, paths and account ids.
 - **Everything on screen goes through `Painter`**, which strips control characters and keeps
   the layout aligned with wide characters.
+- **Don't carry meaning with colour alone.** Pair it with a word, symbol or number, and put
+  new information in `--once` and `--json` too. See [ACCESSIBILITY.md](ACCESSIBILITY.md).
 
 ## Send a change
 

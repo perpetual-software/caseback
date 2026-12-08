@@ -6,7 +6,7 @@
 [![PyPI](https://img.shields.io/pypi/v/caseback?color=6366F1)](https://pypi.org/project/caseback/)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-6366F1)
 ![No dependencies](https://img.shields.io/badge/dependencies-none-6366F1)
-[![MIT licence](https://img.shields.io/badge/licence-MIT-6366F1)](LICENSE)
+[![MIT licence](https://img.shields.io/badge/licence-MIT-6366F1)][licence]
 
 caseback shows every coding-agent session on your machine in one terminal view, live:
 which one needs you, what each is doing, and how full its context is.
@@ -18,7 +18,7 @@ which one needs you, what each is doing, and how full its context is.
 It supports Claude Code today. Each agent is read through its own adapter, so others can be
 added without changing the rest of caseback ([supported agents](#supported-agents)).
 
-![caseback showing five coding-agent sessions: one waiting for approval, two busy, one idle and one new. The selection moves down the list and opens one session's details.](docs/demo.gif)
+![caseback showing five coding-agent sessions: one waiting for approval, two busy, one idle and one new. The selection moves down the list and opens one session's details.][demo]
 
 <sub>Recorded from `caseback --demo`, which shows made-up sessions.</sub>
 
@@ -52,7 +52,7 @@ card says which agent it is.
 | [Claude Code](https://code.claude.com) | `~/.claude` (or `$CLAUDE_CONFIG_DIR`) | 5-hour and weekly, [via the status line](#plan-usage-limits) |
 
 Other agents that keep their conversations on disk, such as OpenAI's Codex CLI or Google's
-Gemini CLI, can be added with an adapter. See [adding an agent](docs/adding-an-agent.md).
+Gemini CLI, can be added with an adapter. See [adding an agent].
 An adapter can live in caseback or ship as its own package, and `caseback agents` lists
 the ones installed. The adapter interface is new and may change before 1.0.
 
@@ -154,20 +154,29 @@ agent vendor.
 ## Getting help
 
 Questions, bugs and ideas all go in [GitHub issues](https://github.com/perpetual-software/caseback/issues).
-See [SUPPORT.md](SUPPORT.md) for what to include. Please report security issues privately, as
-described in [SECURITY.md](SECURITY.md).
+See [SUPPORT.md][support] for what to include. Please report security issues privately, as
+described in [SECURITY.md][security]. [ACCESSIBILITY.md][accessibility] covers screen
+readers, colour and other ways of using caseback.
 
 ## Contributing
 
-Bug reports and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to
+Bug reports and pull requests are welcome. See [CONTRIBUTING.md][contributing] for how to
 set up, test and send a change. To add support for another agent, start with
-[adding an agent](docs/adding-an-agent.md) and open an issue so we can agree the approach.
+[adding an agent] and open an issue so we can agree the approach.
 
 ## Licence
 
-[MIT](LICENSE) © Perpetual Software Ltd
+[MIT][licence] © Perpetual Software Ltd
 
 ---
 
 Built and maintained by [Perpetual](https://perpetual.software). We build, ship and run
 production software, with AI where it fits.
+
+[licence]: https://github.com/perpetual-software/caseback/blob/main/LICENSE
+[demo]: https://raw.githubusercontent.com/perpetual-software/caseback/main/docs/demo.gif
+[adding an agent]: https://github.com/perpetual-software/caseback/blob/main/docs/adding-an-agent.md
+[support]: https://github.com/perpetual-software/caseback/blob/main/SUPPORT.md
+[security]: https://github.com/perpetual-software/caseback/blob/main/SECURITY.md
+[accessibility]: https://github.com/perpetual-software/caseback/blob/main/ACCESSIBILITY.md
+[contributing]: https://github.com/perpetual-software/caseback/blob/main/CONTRIBUTING.md

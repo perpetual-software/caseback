@@ -1,4 +1,5 @@
-"""The example adapter in docs/adding-an-agent.md must keep working."""
+"""Checks on the documentation: the guide's example adapter works, and the README
+renders on PyPI as well as on GitHub."""
 
 from __future__ import annotations
 
@@ -12,7 +13,9 @@ from caseback.model import Status
 
 from conftest import NOW
 
-GUIDE = Path(__file__).resolve().parent.parent / "docs" / "adding-an-agent.md"
+ROOT = Path(__file__).resolve().parent.parent
+GUIDE = ROOT / "docs" / "adding-an-agent.md"
+README = ROOT / "README.md"
 
 
 def example_agent() -> type[Agent]:
@@ -34,3 +37,16 @@ def test_the_documented_example_adapter_works(tmp_path: Path) -> None:
     [session] = agent.sessions(NOW)
     assert (session.agent, session.status) == ("example", Status.BUSY)
     assert check_agent(agent, NOW) == []
+
+
+def test_readme_links_work_on_pypi() -> None:
+    # PyPI shows the README as the project page but can't resolve paths in the repository,
+    # so every link and image must be a full URL or a link to a heading.
+    text = README.read_text()
+    inline = re.findall(r"\]\(([^)\s]+)\)", text)
+    defined = dict(re.findall(r"^\[([^\]]+)\]: (\S+)$", text, re.M))
+    targets = inline + list(defined.values())
+    assert targets
+    assert [t for t in targets if not t.startswith(("https://", "#"))] == []
+    used = set(re.findall(r"\]\[([^\]]+)\]", text))
+    assert used <= defined.keys()
