@@ -94,3 +94,7 @@ then:
 3. publishes to PyPI with Trusted Publishing (no stored token) and signed PEP 740
    attestations;
 4. creates the GitHub release, with that version's changelog as its notes.
+
+Releases are immutable: once published, a release's files and tag can't be changed, and
+`v*` tags can't be moved or deleted, even by admins. If a tag or release is wrong, fix it
+in a new version rather than reusing the number.
