@@ -57,7 +57,7 @@ class Context:
     painter: Painter
     tick: int = 0  # animation frame
     tz: tzinfo | None = None  # None: local time
-    context_window: int = 0  # 0: use what the agent reports (no guessed denominator)
+    context_window: int = 0  # --window; 0: the agent's own, else a guess
     show_agent: bool = False  # name each session's agent (set when several are on screen)
     selected: str | None = None
     expanded: set[str] = field(default_factory=set)
@@ -130,14 +130,14 @@ def brand(text: str, painter: Painter) -> str:
 
 
 def window_for(activity: Activity, configured: int) -> int:
-    """The context window to measure against: the user's (--context-window), the
+    """The context window to measure against: the user's (--window), the
     agent's own if it reports one, else a guess. Neither Claude Code nor agy reports
     one: Gemini models and anything past 200k get 1M, the rest 200k."""
     if configured > 0:
         return configured
     if activity.context_window > 0:
         return activity.context_window
-    big = activity.peak_context_tokens > 200_000 or activity.model_id.startswith("gemini")
+    big = activity.peak_context_tokens > 200_000 or activity.model_id.lower().startswith("gemini")
     return 1_000_000 if big else 200_000
 
 
@@ -528,19 +528,29 @@ def _limits_rows(
                 ]
             else:
                 segs = [("◷ plan", t.bold(t.fg(222)))]
-            for i, cell in enumerate(row_cells):
-                segs.append((gap, ""))
-                segs += cell
-                if i < len(row_cells) - 1:
-                    pad_col = col_ws[i] - _segs_width(cell)
-                    if pad_col > 0:
-                        segs.append((" " * pad_col, ""))
+            note: list[Seg] = []
             stale = ctx.now - lim.captured_at
             if stale > STALE_LIMITS:  # old figures mustn't pass for current ones
-                note = (
-                    f"as of {duration(stale)} ago" if mode != "tight" else f"{duration(stale)} old"
-                )
-                segs.append((f"{gap}{note}", t.MUTED))
+                ago = duration(stale)
+                note = [
+                    (f"{gap}{ago} old" if mode == "tight" else f"{gap}as of {ago} ago", t.MUTED)
+                ]
+            cells: list[list[Seg]] = []
+            for i, cell in enumerate(row_cells):
+                padded = [(gap, ""), *cell]
+                if i < len(row_cells) - 1 and col_ws[i] > _segs_width(cell):
+                    padded.append((" " * (col_ws[i] - _segs_width(cell)), ""))
+                cells.append(padded)
+            if mode == "tight":  # the last resort: leave windows out, and say so
+                more = [(f"{gap}…", t.MUTED)]
+                while (
+                    len(cells) > 1
+                    and _segs_width(segs + [x for c in cells for x in c] + more + note) > max_cells
+                ):
+                    cells.pop()
+                if len(cells) < len(row_cells):
+                    note = more + note
+            segs += [x for c in cells for x in c] + note
             rows.append(segs)
         return rows
 

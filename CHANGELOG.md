@@ -45,11 +45,14 @@ Antigravity CLI support, and a screen that copes with more sessions and smaller 
 - New colours: text uses your terminal's own colour, so cards read well on light themes too.
 - The token line reads `Σ out 38k  cache: read 2.1M, write 150k  turns 1  avg 52s  last 52s`.
 - Usage limits from several agents line up in columns.
+- Sessions are read in the background, so keys never wait for a slow read.
+- The context gauge guesses a 1M window for Gemini models (agy doesn't report it).
 - The screen is redrawn at most once a second, or 4 times a second while a session is busy
   (was always 4).
 - `--window` must be zero or more.
-- Started sessions keep the variables their adapter names (`CLAUDE_CONFIG_DIR` for Claude
-  Code), plus `NO_COLOR`, `FORCE_COLOR`, `COLORTERM`, `XDG_CACHE_HOME` and `REDUCED_MOTION`.
+- When caseback reopens itself in tmux, it keeps `NO_COLOR`, `FORCE_COLOR`, `COLORTERM`,
+  `XDG_CACHE_HOME`, `REDUCED_MOTION` and the variables its adapters name (such as
+  `CLAUDE_CONFIG_DIR`).
 - `check_agent()` checks more of an adapter: `env`, `recent`, `start_command` and
   `resume_command`. An adapter that passed before may now fail it.
 

@@ -15,6 +15,7 @@ up from the past, in a tmux pane of its own (see `caseback.launch`).
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import os
 import select
@@ -262,6 +263,12 @@ class LiveView:
 
         self._fetch_thread = threading.Thread(target=worker, daemon=True)
         self._fetch_thread.start()
+
+    def finish_loading(self, timeout: float = 10) -> None:
+        """Let a background load end before caseback does, so it can't leave a private
+        copy of an agent's database behind."""
+        if self._fetch_thread is not None:
+            self._fetch_thread.join(timeout)
 
     def _consume_async_refresh(self) -> bool:
         with self._fetch_lock:
@@ -728,6 +735,7 @@ class LiveView:
             self.screen(on=False, fd=fd, saved=saved)
             tmux.unbind_back()
             quit_signal = signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+            self.finish_loading()  # this process is about to be replaced
             self.move(start)  # returns only if it couldn't
             signal.signal(signal.SIGQUIT, quit_signal)
             self.screen(on=True, fd=fd, saved=saved)
@@ -817,6 +825,7 @@ class LiveView:
             self._resized = True
 
         previous = signal.signal(signal.SIGTERM, on_term)
+        previous_hup = signal.signal(signal.SIGHUP, on_term)  # terminal or pane closed
         previous_winch = signal.signal(signal.SIGWINCH, on_winch)
         # Ctrl-\\ is the way back from a session; pressed here, it mustn't quit caseback
         previous_quit = signal.signal(signal.SIGQUIT, signal.SIG_IGN)
@@ -870,9 +879,12 @@ class LiveView:
         except KeyboardInterrupt:
             pass
         finally:
-            self.screen(on=False, fd=fd, saved=saved)
+            with contextlib.suppress(OSError):  # the terminal may have gone (SIGHUP)
+                self.screen(on=False, fd=fd, saved=saved)
             if self.tmux:
                 self.tmux.leave()
+            self.finish_loading()
             signal.signal(signal.SIGTERM, previous)
+            signal.signal(signal.SIGHUP, previous_hup)
             signal.signal(signal.SIGWINCH, previous_winch)
             signal.signal(signal.SIGQUIT, previous_quit)

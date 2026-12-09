@@ -525,8 +525,12 @@ def test_starting_from_outside_tmux_moves_caseback_there(
 ) -> None:
     moved: list[Start] = []
     view = launch_view()
+    loading = threading.Thread(target=lambda: threading.Event().wait(0.2))
+    loading.start()
+    view._fetch_thread = loading  # a background load, still copying an agent's database
 
     def move(start: Start) -> bool:
+        assert not loading.is_alive()  # finished before this process is replaced
         moved.append(start)
         return False  # as if tmux refused
 

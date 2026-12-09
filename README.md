@@ -112,7 +112,7 @@ caseback --all        # include sessions that have exited
 caseback --once               # print one snapshot and exit
 caseback --json               # print one snapshot as JSON, for scripts
 caseback --compact            # start with compact 3-line cards
-caseback --no-animation       # static status glyphs, redraw only on changes
+caseback --no-animation       # no spinners; redraw only for changes, keys, once a minute
 caseback --no-usage-commands  # don't run agents' usage-limit commands
 caseback --demo               # made-up multi-agent sessions, safe to screenshot
 ```

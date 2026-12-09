@@ -92,6 +92,11 @@ class ExampleAgent(Agent):
         return found
 ```
 
+caseback calls `sessions()` and `usage_limits()` from a background thread, one call at a
+time, and draws from a copy of what they return, so you can keep updating the objects you
+hand out. `recent()`, `start_command()` and `resume_command()` run on the main thread and
+can overlap with those calls, so keep them free of shared state you change.
+
 Fill in as much of `Activity` as the agent records: last prompt, current action, tool
 calls, edited files, tokens, context size. Anything you leave at its default is left off
 the card. Set `context_window` only if the agent reports its model's window; left at 0,

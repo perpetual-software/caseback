@@ -507,3 +507,19 @@ def test_a_note_from_you_is_not_a_tool_result() -> None:
     t._ingest(result("Command exited with code 2"))
     assert t.waiting_tool == ""
     assert t.activity.errors == 1
+
+
+def test_a_session_looks_the_same_from_one_look_to_the_next(agy: FakeAgy) -> None:
+    # ps gives whole seconds, so each look works out a slightly different start time
+    agy.conversation(A, "Fix the parser", "/w", IDLE)
+    starts = iter([NOW - 600.2, NOW - 599.6, NOW - 600.9])
+    agent = AntigravityCLI(
+        root=agy.root, find=lambda presence: [Process(41, next(starts), "/w", A)]
+    )
+    first = agent.sessions(NOW)
+    assert agent.sessions(NOW + 2) == first  # nothing new: no redraw
+    assert agent.sessions(NOW + 4) == first
+    # the same pid for a process that started later is another session
+    agent = AntigravityCLI(root=agy.root, find=lambda presence: [Process(41, NOW, "/w", A)])
+    agent._reader._started = {41: NOW - 600}
+    assert agent.sessions(NOW)[0].started_at == NOW

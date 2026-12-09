@@ -119,7 +119,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     ap.add_argument(
         "--no-animation",
         action="store_true",
-        help="disable animated spinners and only redraw when something changes",
+        help="no spinners; redraw only for changes, keys, and once a minute",
     )
     ap.add_argument(
         "--here",

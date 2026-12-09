@@ -336,3 +336,25 @@ def test_old_limits_say_so_at_every_width() -> None:
         assert "3h00m" in header, cells
     fresh = replace(old, captured_at=NOW - 60)
     assert " ago" not in render(snap(demo_sessions(), fresh), context(140)).splitlines()[2]
+
+
+def test_old_agy_limits_with_four_windows_say_so_in_narrow_panes() -> None:
+    claude = UsageLimits(
+        "claude", "Claude Code", NOW - 60,
+        (LimitWindow("5h", 40.0, NOW + 3600), LimitWindow("week", 20.0, NOW + 86400)),
+    )  # fmt: skip
+    agy = UsageLimits(
+        "antigravity", "Antigravity CLI", NOW - 3 * 3600,
+        tuple(LimitWindow(f"{group} {w}", 30.0, NOW + 3600)
+              for group in ("gemini", "claude/gpt") for w in ("5h", "week")),
+    )  # fmt: skip
+    shot = Snapshot(
+        taken_at=NOW, sessions=demo_sessions(), limits=[claude, agy],
+        watching=["Claude Code", "Antigravity CLI"], agent_ids=["claude", "antigravity"],
+    )  # fmt: skip
+    for cells in (60, 70, 80, 100, 120):
+        lines = render(shot, context(cells)).splitlines()[:5]
+        [row] = [line for line in lines if "Antigravity CLI" in line and "gemini" in line]
+        assert "3h00m" in row, (cells, row)
+        assert width(row) <= cells
+        assert "claude/gpt week" in row or "…" in row  # a window left out says so

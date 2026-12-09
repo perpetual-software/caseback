@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 from caseback.agents.antigravity import processes, store
@@ -49,6 +50,7 @@ class SessionReader:
         self._since: dict[str, tuple[Status, float]] = {}  # key -> (status, since)
         # conversation -> (its database's stamp, whether it waits for you)
         self._waiting: dict[str, tuple[tuple[int, ...], bool]] = {}
+        self._started: dict[int, float] = {}  # pid -> when it started, as first worked out
 
     def summaries(self) -> dict[str, store.Summary]:
         """agy's conversation list, read again only when it has changed.
@@ -64,8 +66,17 @@ class SessionReader:
                 self._summaries = (now, fresh)
         return self._summaries[1]
 
+    def _steady(self, p: processes.Process) -> processes.Process:
+        """`ps` gives whole seconds, so a start time worked out from it moves by up to a
+        second each look. Keep the first one, unless the pid now names another process."""
+        first = self._started.get(p.pid)
+        if first is not None and abs(first - p.started_at) < 2:
+            return replace(p, started_at=first)
+        return p
+
     def sessions(self, now: float) -> list[Session]:
-        running = self.find(self.root / "presence")
+        running = [self._steady(p) for p in self.find(self.root / "presence")]
+        self._started = {p.pid: p.started_at for p in running}
         need_summaries = self.options.include_exited or any(p.conversation_id for p in running)
         known = self.summaries() if need_summaries else {}
         if not running and not self.options.include_exited:
