@@ -26,8 +26,9 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 from caseback.model import Session
 
@@ -38,6 +39,8 @@ PANE_ID = re.compile(r"%\d+")
 TTY = re.compile(r"/dev/[\w/.-]+")
 BACK_KEY = "C-\\"  # Ctrl-backslash: Claude Code leaves it to the terminal
 BACK_KEY_NAME = "Ctrl-\\"
+WINDOW_NAME = "caseback"
+PASSED_ENV = ("CLAUDE_CONFIG_DIR", "NO_COLOR")  # settings tmux's own environment lacks
 SESSION_ID = re.compile(r"\$\d+")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 MESSAGE_MS = 6000  # how long a message stays on tmux's status line
@@ -267,3 +270,58 @@ class Tmux:
             raw = clean((self.run(["show-options", "-gv", "prefix"]) or "").strip(), 20)
             self._prefix = f"Ctrl-{raw[2:]}" if raw.startswith("C-") else raw or "Ctrl-b"
         return self._prefix
+
+
+def move_into_tmux(
+    argv: Sequence[str],
+    run: Runner = run_tmux,
+    exec_: Callable[[str, list[str]], object] = os.execvp,
+) -> bool:
+    """Reopen caseback in a tmux window of its own, and take this terminal there.
+
+    Used when caseback starts outside tmux while a tmux server is running, so that
+    jumping can put a session beside it. A window already called "caseback" is
+    reused. Returns False, and changes nothing, if there is no tmux to move into;
+    otherwise this process becomes `tmux attach` and never returns.
+    """
+    if not shutil.which("tmux"):
+        return False
+    listing = run(["list-sessions", "-F", "#{session_last_attached}\t#{session_id}"])
+    recent = []
+    for line in (listing or "").splitlines():
+        last, _, session = line.partition("\t")
+        if SESSION_ID.fullmatch(session):
+            recent.append((int(last) if last.isdigit() else 0, session))
+    if not recent:
+        return False
+    session = max(recent)[1]  # the one you used last
+    windows = run(["list-windows", "-t", session, "-F", "#{window_id}\t#{window_name}"]) or ""
+    existing = [w for w, _, name in (ln.partition("\t") for ln in windows.splitlines())
+                if name == WINDOW_NAME]  # fmt: skip
+    if existing:
+        moved = run(["select-window", "-t", existing[0]])
+    else:
+        env = [
+            arg
+            for name in PASSED_ENV
+            if (value := os.environ.get(name))
+            for arg in ("-e", f"{name}={value}")
+        ]
+        command = [sys.executable, "-m", "caseback", *argv]
+        moved = run(
+            [
+                "new-window",
+                "-t",
+                f"{session}:",
+                "-n",
+                WINDOW_NAME,
+                "-c",
+                str(Path.cwd()),
+                *env,
+                *command,
+            ]
+        )
+    if moved is None:
+        return False
+    exec_("tmux", ["tmux", "attach-session", "-t", session])
+    return True

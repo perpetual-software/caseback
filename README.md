@@ -110,12 +110,17 @@ Run `caseback --help` for the rest.
 If your agents run in [tmux] panes, caseback can be the one screen you work from. Select a
 session and press `Enter`:
 
-- **caseback in a tmux window of its own** (recommended): the session's pane moves onto the
+- **caseback in a tmux window of its own:** the session's pane moves onto the
   right half of caseback's window and you're in it, with caseback still on the left. The
   next `Enter` swaps another session in, and the one it replaces goes back to where the new
   one was. To come back, click caseback or press `Ctrl-\`.
-- **caseback outside tmux:** your terminal switches into tmux, showing the session's pane
-  zoomed to fill the window. `Ctrl-\` (or `Ctrl-b d`) comes back to caseback.
+- **caseback outside tmux** (with `--here`, or when tmux isn't running yet): your terminal
+  switches into tmux, showing the session's pane zoomed to fill the window. `Ctrl-\` (or
+  `Ctrl-b d`) comes back to caseback.
+
+You don't need to set this up. Start `caseback` anywhere while tmux is running and it opens
+in a tmux window of its own, in the tmux session you used last, and takes your terminal
+there. Detach and it keeps running; start `caseback` again and you're back in the same window.
 
 When you come back, the session that needs you most is selected, so `Enter` takes you
 straight to the next one. If caseback can't be seen, it says on tmux's status line when

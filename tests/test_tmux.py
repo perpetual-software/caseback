@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import subprocess
 from collections.abc import Sequence
 
@@ -25,7 +26,10 @@ class FakeServer:
         fail: Sequence[str] = (),
         prefix: str | None = "C-b",
         bound: Sequence[str] = (),
+        sessions: str = "",
+        windows: str = "",
     ) -> None:
+        self.sessions, self.windows = sessions, windows
         self.panes, self.clients = list(panes), list(clients)
         self.zoomed, self.count, self.fail, self.prefix = zoomed, count, fail, prefix
         self.bound = set(bound)  # root-table keys someone has bound
@@ -43,6 +47,8 @@ class FakeServer:
             "list-clients": "".join(line + "\n" for line in self.clients),
             "list-keys": f"bind-key -T root {args[-1]} x\n" if args[-1] in self.bound else None,
             "show-options": None if self.prefix is None else self.prefix + "\n",
+            "list-sessions": self.sessions,
+            "list-windows": self.windows,
         }
         return answers.get(command, "")
 
@@ -261,3 +267,52 @@ def test_terminals_are_read_from_ps(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_tests_never_reach_a_real_tmux_server() -> None:
     """conftest points tmux at an empty socket directory."""
     assert tmux_module.run_tmux(["list-sessions"]) is None
+
+
+# ── opening in tmux ─────────────────────────────────────────────────────────
+class Exec:
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+
+    def __call__(self, file: str, args: list[str]) -> None:
+        self.calls.append(args)
+
+
+LAST_USED = "100\t$0\n300\t$4\n"  # last attached, session id
+
+
+@pytest.fixture
+def tmux_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/tmux")
+
+
+def test_caseback_opens_in_a_window_of_its_own_in_your_latest_session(
+    tmux_installed: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/tmp/claude")
+    server, exec_ = FakeServer(sessions=LAST_USED), Exec()
+    assert tmux_module.move_into_tmux(["-i", "1"], run=server, exec_=exec_)
+    [new] = [c for c in server.calls if c[0] == "new-window"]
+    assert new[:5] == ["new-window", "-t", "$4:", "-n", "caseback"]  # the session used last
+    assert new[7:9] == ["-e", "CLAUDE_CONFIG_DIR=/tmp/claude"]
+    assert new[-4:] == ["-m", "caseback", "-i", "1"]
+    assert exec_.calls == [["tmux", "attach-session", "-t", "$4"]]
+
+
+def test_an_open_caseback_window_is_reused(tmux_installed: None) -> None:
+    server = FakeServer(sessions=LAST_USED, windows="@1\tclaude\n@5\tcaseback\n")
+    exec_ = Exec()
+    assert tmux_module.move_into_tmux([], run=server, exec_=exec_)
+    assert ["select-window", "-t", "@5"] in server.calls
+    assert "new-window" not in server.commands()
+
+
+def test_without_tmux_caseback_stays_where_it_is(monkeypatch: pytest.MonkeyPatch) -> None:
+    exec_ = Exec()
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    assert not tmux_module.move_into_tmux([], run=FakeServer(sessions=LAST_USED), exec_=exec_)
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/tmux")
+    assert not tmux_module.move_into_tmux([], run=FakeServer(), exec_=exec_)  # no server
+    failing = FakeServer(sessions=LAST_USED, fail=["new-window"])
+    assert not tmux_module.move_into_tmux([], run=failing, exec_=exec_)
+    assert exec_.calls == []

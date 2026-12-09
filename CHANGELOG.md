@@ -12,6 +12,8 @@ All notable changes to caseback are listed here. The format follows
   selected session on the right half, beside caseback; from outside tmux it takes you into
   the session's pane, zoomed. Click caseback or press `Ctrl-\` to come back, with the
   session that needs you most selected. `Space` now shows details.
+- Started outside tmux while tmux is running, caseback opens in a tmux window of its own
+  (or goes back to the one already open). `--here` keeps it where it is.
 - When caseback is out of sight, tmux's status line says when another session needs you or
   finishes.
 - A session that finishes while you're in it, or beside caseback, isn't marked *done*.

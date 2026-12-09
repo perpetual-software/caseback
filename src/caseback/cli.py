@@ -84,6 +84,12 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         action="store_true",
         help="show made-up sessions instead of real ones (safe to screenshot)",
     )
+    ap.add_argument(
+        "--here",
+        action="store_true",
+        help="stay in this terminal; otherwise, when tmux is running, caseback opens in a "
+        "tmux window of its own, so a session can be put beside it",
+    )
     ap.add_argument("--no-color", action="store_true", help="plain text, no colour")
     ap.add_argument("-V", "--version", action="version", version=f"caseback {__version__}")
     return ap.parse_args(argv)
@@ -143,7 +149,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return list_agents()
     if argv and argv[0] in registry.specs():
         return run_agent_command(argv[0], argv[1:])
-    return dashboard(parse_args(argv))
+    return dashboard(parse_args(argv), argv)
 
 
 def watched_agents(args: argparse.Namespace, home: str) -> tuple[list[Agent], dict[str, str]]:
@@ -157,7 +163,7 @@ def watched_agents(args: argparse.Namespace, home: str) -> tuple[list[Agent], di
     return loaded.agents, loaded.problems
 
 
-def dashboard(args: argparse.Namespace) -> int:
+def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
     home = str(Path.home())
     agents, problems = watched_agents(args, home)
 
@@ -183,7 +189,10 @@ def dashboard(args: argparse.Namespace) -> int:
         return 2
 
     from caseback.ui.live import LiveView  # noqa: PLC0415  (termios: POSIX only)
-    from caseback.ui.tmux import Tmux  # noqa: PLC0415
+    from caseback.ui.tmux import Tmux, move_into_tmux  # noqa: PLC0415
+
+    if not (args.demo or args.here) and "TMUX" not in os.environ:
+        move_into_tmux(argv)  # returns only if there is no tmux to move into
 
     LiveView(
         load,
