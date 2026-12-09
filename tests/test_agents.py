@@ -31,7 +31,7 @@ def plugins(monkeypatch: pytest.MonkeyPatch, **targets: str) -> None:
 def test_plugins_are_found_through_entry_points(monkeypatch: pytest.MonkeyPatch) -> None:
     plugins(monkeypatch, other="plugin_agents:OtherAgent")
     known = registry.specs()
-    assert set(known) == {"claude", "other"}
+    assert set(known) == {"antigravity", "claude", "other"}
     assert known["other"].load() is OtherAgent
 
 

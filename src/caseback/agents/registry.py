@@ -21,6 +21,7 @@ from caseback.agents.base import AGENT_ID, Agent, AgentOptions
 ENTRY_POINT_GROUP = "caseback.agents"
 
 BUILT_IN = {
+    "antigravity": "caseback.agents.antigravity:AntigravityCLI",
     "claude": "caseback.agents.claude:ClaudeCode",
 }
 

@@ -1,0 +1,280 @@
+"""The Antigravity CLI adapter, against agy files made here (never real ones)."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from caseback.agents.antigravity import AntigravityCLI, processes, store
+from caseback.agents.antigravity.processes import Process
+from caseback.agents.antigravity.sessions import transcript_path
+from caseback.agents.contract import check_agent
+from caseback.model import Status, WaitReason
+
+from conftest import NOW
+
+A = "11111111-2222-4333-8444-555555555555"
+B = "66666666-7777-4888-9999-aaaaaaaaaaaa"
+RUNNING, IDLE = store.RUNNING, store.IDLE
+
+
+class FakeAgy:
+    """An `~/.gemini/antigravity-cli` folder and the `agy` processes using it."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        root.mkdir(parents=True)
+        self.running: list[Process] = []
+        db = sqlite3.connect(root / "conversation_summaries.db")
+        db.execute(
+            "CREATE TABLE conversation_summaries (conversation_id text, title text,"
+            " preview text, step_count integer, last_modified_time datetime,"
+            " workspace_uris text, status text, parent_conversation_id text,"
+            " nesting_depth integer, not_fully_idle numeric, killed numeric)"
+        )
+        db.commit()
+        db.close()
+
+    def conversation(
+        self,
+        cid: str,
+        title: str,
+        cwd: str,
+        status: str = IDLE,
+        *,
+        modified: str = "2026-12-09 07:59:00+00:00",
+        not_fully_idle: bool = False,
+        parent: str = "",
+        newest_step: int = 3,
+    ) -> None:
+        db = sqlite3.connect(self.root / "conversation_summaries.db")
+        db.execute(
+            "INSERT INTO conversation_summaries VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, 0)",
+            (cid, title, title, modified, json.dumps([f"file://{cwd.replace(' ', '%20')}"]),
+             status, parent, 1 if parent else 0, int(not_fully_idle)),
+        )  # fmt: skip
+        db.commit()
+        db.close()
+        (self.root / "conversations").mkdir(exist_ok=True)
+        steps = sqlite3.connect(self.root / "conversations" / f"{cid}.db")
+        steps.execute("CREATE TABLE steps (idx integer, step_type integer, status integer)")
+        steps.execute("INSERT INTO steps VALUES (0, 14, 3), (1, 132, ?)", (newest_step,))
+        steps.commit()
+        steps.close()
+
+    def transcript(self, cid: str, steps: list[dict[str, object]]) -> None:
+        path = transcript_path(self.root, cid)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a") as fh:
+            for i, step in enumerate(steps):
+                fh.write(json.dumps({"step_index": i, "status": "DONE", **step}) + "\n")
+
+    def run(self, pid: int, cwd: str, cid: str = "") -> None:
+        self.running.append(Process(pid, NOW - 600, cwd, cid))
+
+    def agent(self) -> AntigravityCLI:
+        return AntigravityCLI(root=self.root, find=lambda presence: list(self.running))
+
+
+def prompt(text: str, at: str = "2026-12-09T07:58:00Z") -> dict[str, object]:
+    return {
+        "source": "USER_EXPLICIT",
+        "type": "USER_INPUT",
+        "created_at": at,
+        "content": f"<USER_REQUEST>\n{text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>x",
+    }
+
+
+def reply(text: str = "", calls: list[tuple[str, dict[str, object]]] = ()) -> dict[str, object]:  # type: ignore[assignment]
+    step: dict[str, object] = {
+        "source": "MODEL",
+        "type": "PLANNER_RESPONSE",
+        "created_at": "2026-12-09T07:58:30Z",
+        "model": "gemini-4-neon-high",
+        "input_tokens": 9000,
+        "cache_read_tokens": 1000,
+        "output_tokens": 200,
+    }
+    if text:
+        step["content"] = text
+    if calls:
+        step["tool_calls"] = [{"name": n, "args": a} for n, a in calls]
+    return step
+
+
+def result(content: str = "Command exited with code 0.") -> dict[str, object]:
+    return {
+        "source": "MODEL",
+        "type": "GENERIC",
+        "created_at": "2026-12-09T07:58:40Z",
+        "content": content,
+    }
+
+
+@pytest.fixture
+def agy(tmp_path: Path) -> FakeAgy:
+    return FakeAgy(tmp_path / "antigravity-cli")
+
+
+def test_a_running_session_with_what_it_has_done(agy: FakeAgy) -> None:
+    agy.conversation(A, "Fix the parser", "/work/my repo", RUNNING)
+    agy.transcript(A, [
+        prompt("fix the failing parser test"),
+        reply(calls=[("read_file", {"Path": "/work/my repo/parse.py"})]),
+        result("Showing lines 1-10"),
+        reply(calls=[("edit_file", {"Path": "/work/my repo/parse.py", "Replacement": "x"})]),
+        result("Made 1 replacement"),
+        reply(calls=[("run_command", {"CommandLine": "pytest"})]),
+        result("Command exited with code 1."),
+        reply("Fixed: the parser now handles empty lines."),
+    ])  # fmt: skip
+    agy.run(41, "/elsewhere", A)
+    (s,) = agy.agent().sessions(NOW)
+    assert (s.key, s.pid, s.status, s.title) == (
+        f"antigravity:{A}",
+        41,
+        Status.BUSY,
+        "Fix the parser",
+    )
+    assert s.cwd == "/work/my repo"  # the conversation's folder, decoded
+    a = s.activity
+    assert a is not None
+    assert a.model == "gemini-4-neon-high"
+    assert a.last_prompt == "fix the failing parser test"
+    assert dict(a.tools) == {"read_file": 1, "edit_file": 1, "run_command": 1}
+    assert list(a.files) == ["/work/my repo/parse.py"]
+    assert a.errors == 1
+    assert (a.tokens.input, a.tokens.cache_read, a.tokens.output) == (36000, 4000, 800)
+    assert a.context_tokens == 10000
+    assert a.recent[-1].text == "Fixed: the parser now handles empty lines."
+
+
+def test_states(agy: FakeAgy) -> None:
+    agy.conversation(A, "idle", "/w", IDLE)
+    agy.conversation(B, "watching", "/w", IDLE, not_fully_idle=True)
+    agy.run(1, "/w", A)
+    agy.run(2, "/w", B)
+    agy.run(3, "/fresh")  # nothing typed yet: no conversation
+    by_pid = {s.pid: s for s in agy.agent().sessions(NOW)}
+    assert by_pid[1].status is Status.IDLE
+    assert by_pid[2].status is Status.WATCHING  # a command it started is still running
+    assert (by_pid[3].status, by_pid[3].cwd, by_pid[3].key) == (
+        Status.NEW,
+        "/fresh",
+        "antigravity:3",
+    )
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "reason", "on"),
+    [
+        ("run_command", {"CommandLine": "curl -I https://example.com"}, WaitReason.PERMISSION,
+         "run_command: curl -I https://example.com"),
+        ("ask_question", {"questions": [{"question": "Which part?"}]}, WaitReason.QUESTION,
+         "asked: Which part?"),
+    ],
+)  # fmt: skip
+def test_waiting_for_you(
+    agy: FakeAgy, tool: str, args: dict[str, object], reason: WaitReason, on: str
+) -> None:
+    agy.conversation(A, "t", "/w", RUNNING, newest_step=store.STEP_WAITING)
+    agy.transcript(A, [prompt("go"), reply(calls=[(tool, args)])])
+    agy.run(1, "/w", A)
+    (s,) = agy.agent().sessions(NOW)
+    assert (s.status, s.waiting_for) == (Status.WAITING, reason)
+    assert s.activity is not None
+    assert s.activity.waiting_on == on
+
+
+def test_a_call_still_running_is_not_waiting(agy: FakeAgy) -> None:
+    agy.conversation(A, "t", "/w", RUNNING, newest_step=2)
+    agy.transcript(A, [prompt("go"), reply(calls=[("run_command", {"CommandLine": "sleep 3"})])])
+    agy.run(1, "/w", A)
+    (s,) = agy.agent().sessions(NOW)
+    assert s.status is Status.BUSY
+
+
+def test_reading_never_changes_agys_folder(agy: FakeAgy) -> None:
+    agy.conversation(A, "t", "/w", RUNNING, newest_step=store.STEP_WAITING)
+    agy.transcript(A, [prompt("go"), reply(calls=[("run_command", {"CommandLine": "x"})])])
+    agy.run(1, "/w", A)
+
+    def listing() -> dict[str, tuple[int, int]]:
+        return {
+            str(p.relative_to(agy.root)): (p.stat().st_size, p.stat().st_mtime_ns)
+            for p in agy.root.rglob("*")
+        }
+
+    before = listing()
+    agent = agy.agent()
+    agent.sessions(NOW)
+    agent.recent(10)
+    assert listing() == before  # no -wal or -shm files, no new times
+
+
+def test_recent_conversations_to_resume(agy: FakeAgy) -> None:
+    agy.conversation(A, "older", "/w/a", modified="2026-12-08 10:00:00+00:00")
+    agy.conversation(B, "newer", "/w/b", modified="2026-12-09 07:00:00+00:00")
+    agy.conversation("cccccccc-2222-4333-8444-555555555555", "sub-agent", "/w", parent=A)
+    agent = agy.agent()
+    recent = agent.recent(10)
+    assert [(c.title, c.cwd) for c in recent] == [("newer", "/w/b"), ("older", "/w/a")]
+    assert agent.resume_command(recent[0]) == ["agy", "--conversation", B]
+    assert agent.start_command("/w") == ["agy"]
+
+
+def test_the_adapter_meets_the_contract(agy: FakeAgy, tmp_path: Path) -> None:
+    agy.conversation(A, "t", "/w", RUNNING)
+    agy.run(1, "/w", A)
+    agy.run(2, "/w")
+    assert check_agent(agy.agent(), NOW) == []
+    missing = AntigravityCLI(root=tmp_path / "missing", find=lambda presence: [])
+    assert not missing.available()
+    assert check_agent(missing, NOW) == []
+
+
+def test_finding_agy_processes_with_lsof() -> None:
+    presence = Path("/home/me/.gemini/antigravity-cli/presence")
+    calls: list[list[str]] = []
+
+    def run(args: object) -> str:
+        calls.append(list(args))  # type: ignore[call-overload]
+        if args[0] == "ps":  # type: ignore[index]
+            return "\n".join([
+                "  41     1   01:02:03 /usr/local/bin/agy",
+                "  42    41      00:05 agy",  # one of agy's own helpers
+                "  43     1 1-00:00:00 agy",
+                "  44     1      00:01 claude",
+            ])  # fmt: skip
+        return "\n".join([
+            "p41", "fcwd", "n/work/a", "f12", f"n{presence}/{A}.lock",
+            "p43", "fcwd", "n/work/b", "f7", "n/dev/ttys001",
+        ])  # fmt: skip
+
+    found = processes.find(presence, run=run, proc=Path("/nonexistent"))
+    assert [(p.pid, p.cwd, p.conversation_id) for p in found] == [
+        (43, "/work/b", ""),
+        (41, "/work/a", A),
+    ]
+    assert calls[1][:4] == ["lsof", "-a", "-p", "41,43"]
+
+
+def test_no_agy_running_means_no_lsof() -> None:
+    calls: list[str] = []
+
+    def run(args: object) -> str:
+        calls.append(args[0])  # type: ignore[index]
+        return "  44     1      00:01 claude\n"
+
+    assert processes.find(Path("/p"), run=run, proc=Path("/nonexistent")) == []
+    assert calls == ["ps"]
+
+
+def test_elapsed_times() -> None:
+    assert processes.elapsed("05") == 5
+    assert processes.elapsed("01:05") == 65
+    assert processes.elapsed("02:01:05") == 7265
+    assert processes.elapsed("3-02:01:05") == 3 * 86400 + 7265
