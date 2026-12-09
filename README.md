@@ -124,7 +124,8 @@ window of its own and takes your terminal there ([why](#work-from-one-screen-tmu
 | `q`             | Quit                                                        |
 
 In the `n` and `r` lists, type to narrow the list, use `↑` `↓` to choose, `Enter` to start,
-`Backspace` to delete what you typed and `Esc` to cancel.
+`Backspace` to delete what you typed and `Esc` to cancel. In the `n` list you can also type a
+path, and `Tab` opens the selected folder.
 
 Cards stay in place while you move between them. caseback re-sorts them 20 seconds after
 your last key press, or when you come back from a session, so whoever needs you most is on
@@ -155,8 +156,10 @@ caseback. Press `Ctrl-\` again to widen the list to the full window, and once mo
 `Enter`) to split it again. When you come back, the session that needs you most is selected,
 so `Enter` takes you straight to the next one.
 
-**New sessions.** `n` offers the folder you started caseback in, then the folders you've
-worked in lately. `r` offers your recent conversations by title, newest first, leaving out
+**New sessions.** `n` offers the folder you started caseback in, the folders you've worked
+in, most recent first, and the folders inside those, such as each of your repos. To go
+anywhere else, type a path such as `~/Code/`: the list shows the folders in it, and `Tab`
+opens the selected one. `r` offers your recent conversations by title, newest first, leaving out
 any already running; for Claude Code it runs `claude --resume <id>` in the folder the
 conversation began in. The session opens on caseback's right, and you're in it. If the agent
 exits with an error, its pane stays open until you press `Enter`, so you can read why.

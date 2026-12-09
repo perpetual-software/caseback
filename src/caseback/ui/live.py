@@ -40,6 +40,9 @@ from caseback.ui.view import WAIT_LABELS, Context, Frame, build
 HELP = "↑↓ jk select   ⏎ details   o open folder   x clear done   g/G top/bottom   q quit"
 HELP_TMUX = "↑↓ jk select   ⏎ jump in   n new   r resume   space details   x clear done   q quit"
 HELP_PICK = "type to filter   ↑↓ select   ⏎ start   esc cancel"
+HELP_FOLDERS = (
+    "type to filter, or a path (~/…)   tab open folder   ↑↓ select   ⏎ start   esc cancel"
+)
 FRAME_SECONDS = 0.25  # redraw rate; also how often keys are read
 HOLD_SECONDS = 20  # after a key press, the cards keep their order this long
 KEYS = {
@@ -62,9 +65,16 @@ class Picker:
     choices: list[Choice]
     typed: str = ""
     index: int = 0
+    browse: Callable[[str], list[Choice]] | None = None  # folders for a typed path
+
+    @property
+    def browsing(self) -> bool:
+        return self.browse is not None and self.typed.startswith(("/", "~", "."))
 
     @property
     def shown(self) -> list[Choice]:
+        if self.browse is not None and self.browsing:
+            return self.browse(self.typed)
         words = self.typed.lower().split()
         return [c for c in self.choices if all(w in f"{c.label} {c.detail}".lower() for w in words)]
 
@@ -278,7 +288,9 @@ class LiveView:
             self.say(f"starting a session {self.no_tmux}")
             return
         if key == "n":
-            self.picker = Picker("Start a new session in", self.launcher.new())
+            self.picker = Picker(
+                "Start a new session in", self.launcher.new(), browse=self.launcher.browse
+            )
             return
         running = {s.key for s in self.sessions if s.alive}
         choices = self.launcher.resume(running)
@@ -301,6 +313,10 @@ class LiveView:
         elif key in ("down", "up", "pgdn", "pgup"):
             step = {"down": 1, "up": -1, "pgdn": page, "pgup": -page}[key]
             picker.index = max(0, min(picker.index + step, len(shown) - 1))
+        elif key == "\t" and picker.browse is not None and shown:
+            # into the selected folder: type on to narrow, or Enter to start there
+            label = shown[min(picker.index, len(shown) - 1)].label
+            picker.typed, picker.index = label.rstrip("/") + "/", 0
         elif key in ("\x7f", "\x08"):
             picker.typed, picker.index = picker.typed[:-1], 0
         elif len(key) == 1 and key.isprintable():
@@ -381,7 +397,7 @@ class LiveView:
         flashing = self.flash and time.time() < self.flash_until
         help_line = HELP_TMUX if self.launcher or (self.tmux and self.tmux.panes) else HELP
         if self.picker is not None:
-            help_line, where = HELP_PICK, ""
+            help_line, where = (HELP_FOLDERS if self.picker.browse else HELP_PICK), ""
         message = (self.flash, t.fg(222)) if flashing else (help_line, t.MUTED)
         text = " " + p.fit([message], room)  # cut to fit, never wrapped
         if where:

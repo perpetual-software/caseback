@@ -4,7 +4,7 @@ import os
 import shlex
 import shutil
 import subprocess
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -642,3 +642,27 @@ def test_without_tmux_enter_says_once_why_it_shows_details() -> None:
     press(view, "\r")
     press(view, "\r")
     assert view.flash == ""  # once is enough
+
+
+def test_tab_opens_the_selected_folder_in_the_new_session_picker(tmp_path: Path) -> None:
+    (tmp_path / "repo" / "src").mkdir(parents=True)
+    view = launch_view()
+    launcher = Launcher([], home=str(tmp_path), here=str(tmp_path))
+
+    def choices(folders: Sequence[tuple[str, str]]) -> list[Choice]:
+        return [Choice(f"~{cwd[len(str(tmp_path)) :]}", n, cwd, ("sh",)) for cwd, n in folders]
+
+    launcher.choices = choices  # type: ignore[method-assign]
+    view.launcher = launcher
+    press(view, "n")
+    for key in "~/re":
+        press(view, key)
+    assert view.picker is not None
+    assert [c.label for c in view.picker.shown] == ["~/repo"]
+    press(view, "\t")
+    assert view.picker.typed == "~/repo/"
+    assert [c.label for c in view.picker.shown] == ["~/repo", "~/repo/src"]
+    press(view, "down")
+    press(view, "\r")
+    assert view.start_with is not None
+    assert view.start_with.cwd == str(tmp_path / "repo" / "src")

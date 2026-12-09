@@ -101,7 +101,8 @@ def test_the_launcher_offers_folders_and_conversations_not_already_running(
     new = launcher.new()
     assert [c.cwd for c in new] == [str(work / "beta"), str(work / "alpha")]
     assert new[0].label == "~/beta"
-    assert "where caseback started" in new[0].detail
+    assert new[0].detail == "where caseback started"
+    assert new[1].detail.startswith("used ")
     assert new[0].command == ("claude",)
     assert new[0].env == ("CLAUDE_CONFIG_DIR",)
     resume = launcher.resume(running={f"claude:{IDS[3]}"})
@@ -128,3 +129,23 @@ def test_a_started_command_is_quoted_and_keeps_its_pane_open_on_failure(
     assert "read _" in line
     monkeypatch.setattr(shutil, "which", lambda name: None)
     assert tmux_module.shell_line(["claude"]) is None
+
+
+def test_new_sessions_can_start_in_folders_inside_the_ones_you_use(
+    fake_claude: FakeClaude, work: Path
+) -> None:
+    for name in ("api", "web", ".git"):
+        (work / "alpha" / name).mkdir()
+    conversation(fake_claude, 1, work / "alpha", [started(work / "alpha")])
+    launcher = Launcher([ClaudeCode(root=fake_claude.root)], home=str(work), here="/nowhere")
+    labels = [c.label for c in launcher.new()]
+    assert labels == ["~/alpha", "~/alpha/api", "~/alpha/web"]  # no hidden ones
+
+
+def test_a_typed_path_lists_the_folders_in_it(work: Path) -> None:
+    (work / "alpha" / "api").mkdir()
+    launcher = Launcher([ClaudeCode(root=work / "none")], home=str(work), here="/nowhere")
+    assert [c.label for c in launcher.browse("~/")] == ["~", "~/alpha", "~/beta"]
+    assert [c.label for c in launcher.browse("~/AL")] == ["~/alpha"]
+    assert [c.label for c in launcher.browse(f"{work}/alpha/")] == ["~/alpha", "~/alpha/api"]
+    assert launcher.browse("~/nothing/here/") == []

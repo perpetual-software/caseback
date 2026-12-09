@@ -17,7 +17,8 @@ One screen to work from: jump into sessions, come back, and start new ones (with
   Click caseback or press `Ctrl-\` to come back, with the session that needs you most
   selected. Pressed on caseback, `Ctrl-\` widens the list to the full window, or splits it
   again. Outside tmux, `Enter` takes your terminal into the session's pane, zoomed.
-- `n` starts a new session in a recent folder, and `r` picks up a past conversation by its
+- `n` starts a new session: in a folder you've used, one inside it (such as a repo), or any
+  folder you type the path of (`Tab` opens a folder). `r` picks up a past conversation by its
   title (`claude --resume`). Each opens beside caseback. If the agent fails to start, its
   pane stays open so you can read why. With no sessions running, caseback says how to start
   one.
