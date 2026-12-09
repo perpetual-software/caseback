@@ -12,6 +12,7 @@ All notable changes to caseback are listed here. The format follows
   selected session on the right half, beside caseback; from outside tmux it takes you into
   the session's pane, zoomed. Click caseback or press `Ctrl-\` to come back, with the
   session that needs you most selected. `Space` now shows details.
+  Pressed on caseback, `Ctrl-\` widens the list to the full window, or splits it again.
 - Start sessions from caseback: `n` starts a new one in a recent folder, `r` picks up a past
   conversation by its title. Each opens in a tmux pane beside caseback. With no sessions
   running, caseback says how to start one.

@@ -222,7 +222,8 @@ def test_ctrl_backslash_takes_only_you_back() -> None:
     [bind] = bind_calls(server)
     assert bind == [
         "bind-key", "-T", "root", BACK_KEY, "if-shell", "-F", "#{==:#{client_tty},/dev/ttys090}",
-        "switch-client -t %7 ; select-pane -t %7",  # you: back to caseback
+        'if-shell -F "#{==:#{pane_id},%7}" "resize-pane -Z -t %7"'  # you, on caseback: widen
+        ' "switch-client -t %7 ; select-pane -t %7"',  # you, in a session: back to caseback
         "send-keys -H 1c",  # anyone else: the key as usual
     ]  # fmt: skip
     tmux.unbind_back()

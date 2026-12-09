@@ -115,7 +115,9 @@ session and press `Enter`:
 - **caseback in a tmux window of its own:** the session's pane moves onto the
   right half of caseback's window and you're in it, with caseback still on the left. The
   next `Enter` swaps another session in, and the one it replaces goes back to where the new
-  one was. To come back, click caseback or press `Ctrl-\`.
+  one was. To come back, click caseback or press `Ctrl-\`. Press `Ctrl-\` again to
+  widen the list to the full window, and once more (or `Enter`) to split it again. The
+  session keeps running either way.
 - **caseback outside tmux** (with `--here`, or when tmux isn't running yet): your terminal
   switches into tmux, showing the session's pane zoomed to fill the window. `Ctrl-\` (or
   `Ctrl-b d`) comes back to caseback.

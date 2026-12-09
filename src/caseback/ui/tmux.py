@@ -306,6 +306,9 @@ class Tmux:
     def bind_back(self, client: str) -> bool:
         """Make Ctrl-\\ take `client` back to caseback, unless the key is already yours.
 
+        Pressed on caseback itself, it widens the list to the full window, or splits it
+        again.
+
         Every other client gets the key passed through, exactly as if unbound.
         """
         if not TTY.fullmatch(client):
@@ -316,7 +319,12 @@ class Tmux:
             self.yours = True  # you have bound it yourself: leave it alone
             return False
         own = self.own
-        back = f"switch-client -t {own.id} ; select-pane -t {own.id}" if own else "detach-client"
+        back = "detach-client"
+        if own is not None:
+            # from a session, back to caseback; on caseback, the list full width or split again
+            on_caseback = f"#{{==:#{{pane_id}},{own.id}}}"
+            go_back = f"switch-client -t {own.id} ; select-pane -t {own.id}"
+            back = f'if-shell -F "{on_caseback}" "resize-pane -Z -t {own.id}" "{go_back}"'
         is_you = f"#{{==:#{{client_tty}},{client}}}"
         bound = self.run(
             ["bind-key", "-T", "root", BACK_KEY, "if-shell", "-F", is_you, back, "send-keys -H 1c"]
