@@ -5,6 +5,7 @@ import shlex
 import shutil
 import subprocess
 from collections.abc import Collection
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -443,7 +444,7 @@ def test_without_tmux_there_is_nothing_to_start_in() -> None:
     view.refresh(NOW)
     press(view, "n")
     assert view.picker is None
-    assert "needs tmux" in view.flash
+    assert view.flash == "starting a session needs tmux"
 
 
 def test_n_opens_a_picker_that_takes_every_key_until_you_choose(terminal: None) -> None:
@@ -614,3 +615,30 @@ def test_a_held_order_puts_new_sessions_last() -> None:
     held = list(reversed(keys[1:]))  # the first one is new since the order was held
     ctx.held = held
     assert build(snap, ctx).order == [*held, keys[0]]
+
+
+def test_finishing_after_watching_a_background_command_counts_as_done() -> None:
+    view = make_view()
+    view.refresh(NOW)
+    key = view.sessions[0].key
+    view._last_status[key] = Status.WATCHING
+    view.load = lambda now: Snapshot(
+        taken_at=now,
+        sessions=[replace(s, status=Status.IDLE) if s.key == key else s
+                  for s in gather([DemoAgent(home="/home/dev", started=NOW)], now).sessions],
+    )  # fmt: skip
+    view.refresh(NOW + 2)
+    assert key in view.done
+
+
+def test_without_tmux_enter_says_once_why_it_shows_details() -> None:
+    view = make_view()
+    view.no_tmux = "needs tmux (brew install tmux)"
+    view.refresh(NOW)
+    view.selected = view.sessions[0].key
+    press(view, "\r")
+    assert view.flash.startswith("jumping into a session needs tmux (brew install tmux), so")
+    view.flash = ""
+    press(view, "\r")
+    press(view, "\r")
+    assert view.flash == ""  # once is enough

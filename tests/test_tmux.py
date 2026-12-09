@@ -7,6 +7,7 @@ from collections.abc import Sequence
 
 import pytest
 
+from caseback import __version__
 from caseback.model import Session, Status
 from caseback.ui import tmux as tmux_module
 from caseback.ui.tmux import BACK_KEY, Tmux, ttys_of
@@ -29,9 +30,9 @@ class FakeServer:
         bound: Sequence[str] = (),
         sessions: str = "",
         windows: str = "",
-        marked: Sequence[str] = (),
+        marked: dict[str, str] | None = None,
     ) -> None:
-        self.sessions, self.windows, self.marked = sessions, windows, set(marked)
+        self.sessions, self.windows, self.marked = sessions, windows, marked or {}
         self.panes, self.clients = list(panes), list(clients)
         self.zoomed, self.count, self.fail, self.prefix = zoomed, count, fail, prefix
         self.bound = set(bound)  # root-table keys someone has bound
@@ -48,8 +49,8 @@ class FakeServer:
             made = {"#{pane_id}": "%9", "#{session_id}": "$7", "#{window_id}": "@9"}
             return "\t".join(made[f] for f in args[args.index("-F") + 1].split("\t")) + "\n"
         if command == "list-panes" and "-s" in args:  # marked: caseback runs there
-            return "".join(f"{int(p.split(chr(9))[0] in self.marked)}\t{p.split(chr(9))[0]}\n"
-                           for p in self.panes)  # fmt: skip
+            ids = [p.split("\t")[0] for p in self.panes]
+            return "".join(f"{self.marked.get(i, '')}\t{i}\n" for i in ids)
         answers = {
             "list-panes": "".join(line + "\n" for line in self.panes),
             "list-clients": "".join(line + "\n" for line in self.clients),
@@ -313,12 +314,13 @@ def test_caseback_opens_in_a_window_of_its_own_in_your_latest_session(
 def test_the_window_caseback_is_running_in_is_reused(tmux_installed: None) -> None:
     server = FakeServer(
         [pane("%5", "/dev/ttys005", "@5"), pane("%6", "/dev/ttys006", "@5")],
-        sessions=LAST_USED, marked=["%6"],
+        sessions=LAST_USED, marked={"%6": __version__},
     )  # fmt: skip
     exec_ = Exec()
     assert tmux_module.move_into_tmux([], run=server, exec_=exec_, beside=START)
     assert ["select-window", "-t", "%6"] in server.calls
     assert "new-window" not in server.commands()
+    assert "respawn-pane" not in server.commands()  # the same version: left running
     [split] = [c for c in server.calls if c[0] == "split-window"]
     assert split[5] == "%6"
 
@@ -371,7 +373,7 @@ def test_caseback_marks_its_pane_and_adopts_the_one_beside_it() -> None:
     tmux.refresh(SESSIONS)
     tmux.refresh(SESSIONS)
     marks = [c for c in server.calls if c[0] == "set-option"]
-    assert marks == [["set-option", "-p", "-t", "%7", "@caseback", "1"]]  # once
+    assert marks == [["set-option", "-p", "-t", "%7", "@caseback", __version__]]  # once
     assert tmux.staged == "%1"
 
 
@@ -431,3 +433,15 @@ def test_your_own_back_key_is_looked_up_once() -> None:
     assert not tmux.bind_back(YOU)
     assert not tmux.bind_back(YOU)
     assert server.commands().count("list-keys") == 1
+
+
+def test_an_older_caseback_is_restarted_as_this_one_in_place(tmux_installed: None) -> None:
+    server = FakeServer(
+        [pane("%6", "/dev/ttys006", "@5")], sessions=LAST_USED, marked={"%6": "0.1"}
+    )
+    exec_ = Exec()
+    assert tmux_module.move_into_tmux(["-i", "1"], run=server, exec_=exec_)
+    [respawn] = [c for c in server.calls if c[0] == "respawn-pane"]
+    assert respawn[:4] == ["respawn-pane", "-k", "-t", "%6"]
+    assert respawn[-5:] == [sys.executable, "-m", "caseback", "-i", "1"]
+    assert exec_.calls == [["tmux", "attach-session", "-t", "$4"]]

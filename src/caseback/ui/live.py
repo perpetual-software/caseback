@@ -50,6 +50,7 @@ SCREEN_ON = "\x1b[?1049h\x1b[?25l\x1b[?1004h"  # alternate screen, hide cursor, 
 SCREEN_OFF = "\x1b[?1004l\x1b[?25h\x1b[?1049l"
 
 Loader = Callable[[float], Snapshot]  # now -> everything to show
+WORKING = (Status.BUSY, Status.WATCHING)  # going from these to idle is finishing
 Mover = Callable[[Start], bool]  # moves caseback into tmux with a session beside it
 
 
@@ -105,6 +106,7 @@ class LiveView:
         tmux: Tmux | None = None,
         launcher: Launcher | None = None,
         move: Mover | None = None,
+        no_tmux: str = "needs tmux",  # why jumping and starting are off, when they are
     ) -> None:
         self.load = load
         self.painter = painter
@@ -130,6 +132,8 @@ class LiveView:
         self.order: list[str] = []  # the order the cards were last drawn in
         self.hold_until = 0.0  # keep that order until then, so cards don't move as you browse
         self.hinted = False  # said how to come back, after being reopened beside a session
+        self.no_tmux = no_tmux
+        self.told_no_tmux = False  # said once why Enter shows details
 
     def say(self, message: str) -> None:
         self.flash, self.flash_until = message, time.time() + 4
@@ -148,14 +152,12 @@ class LiveView:
         status = {s.key: s.status for s in self.sessions}
         before = self._last_status
         if self.bell and any(
-            before.get(key) is Status.BUSY and st in (Status.IDLE, Status.WAITING)
+            before.get(key) in WORKING and st in (Status.IDLE, Status.WAITING)
             for key, st in status.items()
         ):
             sys.stdout.write("\a")
         # finished on its own; idle right after you answered it doesn't count
-        finished = {
-            k for k, st in status.items() if st is Status.IDLE and before.get(k) is Status.BUSY
-        }
+        finished = {k for k, st in status.items() if st is Status.IDLE and before.get(k) in WORKING}
         started_waiting = {
             k for k, st in status.items()
             if st is Status.WAITING and k in before and before[k] is not Status.WAITING
@@ -247,6 +249,9 @@ class LiveView:
                 self.expanded ^= {self.selected}
                 if self.tmux and self.tmux.running:
                     self.say("that session isn't in a tmux pane, so here are its details")
+                elif self.tmux is None and not self.told_no_tmux:
+                    self.say(f"jumping into a session {self.no_tmux}, so here are its details")
+                    self.told_no_tmux = True
         elif key == " " and self.selected:
             self.expanded ^= {self.selected}
             self.look_at(self.selected)
@@ -270,7 +275,7 @@ class LiveView:
 
     def open_picker(self, key: str) -> None:
         if self.launcher is None or self.tmux is None:
-            self.say("starting a session from here needs tmux")
+            self.say(f"starting a session {self.no_tmux}")
             return
         if key == "n":
             self.picker = Picker("Start a new session in", self.launcher.new())

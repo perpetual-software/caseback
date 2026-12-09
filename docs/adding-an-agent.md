@@ -137,7 +137,9 @@ Code's is `CLAUDE_CONFIG_DIR`), so a session started from caseback sees the same
 - **Read only.** Don't write to the agent's files. Don't open credentials. Make no network
   requests.
 - **Map states honestly.** Use `Status.WAITING` only when the session really needs the
-  user. Use `Status.OTHER`, with `raw_status` set, for a state you can't place.
+  user. Use `Status.WATCHING` for a session that has finished its turn but will wake when a
+  command it left running reports. Use `Status.OTHER`, with `raw_status` set, for a state you
+  can't place.
 
 ## Check it against the contract
 

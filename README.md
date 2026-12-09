@@ -44,7 +44,8 @@ For each session:
 
 - **State.** Waiting on you, done, busy, idle, or just started, and for how long. A session
   whose sub-agents are still working in the background counts as busy, because the agent
-  carries on by itself when they report back.
+  carries on by itself when they report back. One that has finished its turn but left a
+  command running, such as a watch on CI, is *watching*: it wakes when the command reports.
 - **Context.** How full the context window is, as a gauge.
 - **Activity.** Tool calls per minute over the last half hour, as a sparkline.
 - **The thread.** The last prompt, what the agent is doing right now, and its recap when a
@@ -74,6 +75,9 @@ caseback needs Python 3.11 or newer on macOS or Linux. It has no dependencies.
 ```sh
 uv tool install caseback     # or: pipx install caseback
 ```
+
+To upgrade, run `uv tool upgrade caseback` (or `pipx upgrade caseback`), then `caseback`. If
+an older caseback is running in tmux, it restarts as the new one, in the same place.
 
 To try it without installing anything:
 

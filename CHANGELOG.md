@@ -25,7 +25,13 @@ One screen to work from: jump into sessions, come back, and start new ones (with
   goes back to the one it is already running in. `--here` keeps it where it is.
 - When caseback is out of sight, tmux's status line says when another session needs you or
   finishes.
-- Sessions with no tmux pane say *not in tmux* on their card.
+- Sessions with no tmux pane say *not in tmux* on their card. Without tmux installed,
+  caseback says how to get it the first time you press `Enter`, `n` or `r`.
+- A new state, *watching*: the session has finished its turn but left a command running in
+  the background, such as a watch on CI, and wakes when it reports. Claude Code reports this
+  as `shell`, which caseback used to show as "? shell".
+- Running `caseback` after an upgrade restarts an older caseback running in tmux as the new
+  one, in the same place.
 - Windows that caseback moves sessions into are named after them.
 - Adapters can say how to start and resume their agent's sessions (`start_command`,
   `resume_command`) and list past conversations (`recent`). All three are optional.

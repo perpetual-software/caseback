@@ -163,6 +163,15 @@ def watched_agents(args: argparse.Namespace, home: str) -> tuple[list[Agent], di
     return loaded.agents, loaded.problems
 
 
+def no_tmux_reason(demo: bool) -> str:
+    """Why caseback can't jump into or start sessions, said after "jumping into a session"."""
+    if demo:
+        return "is off in --demo, whose sessions are made up"
+    if sys.platform == "darwin":
+        return "needs tmux (brew install tmux)"
+    return "needs tmux (install it with your package manager)"
+
+
 def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
     home = str(Path.home())
     agents, problems = watched_agents(args, home)
@@ -209,5 +218,6 @@ def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
         tmux=tmux,
         launcher=Launcher(agents, home, str(Path.cwd())) if tmux else None,
         move=None if args.here else move,
+        no_tmux=no_tmux_reason(args.demo),
     ).run()
     return 0

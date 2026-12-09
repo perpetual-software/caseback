@@ -238,7 +238,7 @@ def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
         else:
             rows.append([("↳ ", colour), (clean(a.last_action), t.MUTED)])
 
-    resting = s.status in (Status.IDLE, Status.WAITING, Status.EXITED)
+    resting = s.status in (Status.IDLE, Status.WAITING, Status.WATCHING, Status.EXITED)
     if resting and a.recap and a.recap_at >= a.last_turn_end - 1:
         rows.append([("⟲ ", t.RECAP), (clean(a.recap), f"{t.ITALIC};{t.RECAP}")])
 

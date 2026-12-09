@@ -31,6 +31,7 @@ ITALIC = "3"
 STATUS_STYLE: dict[Status, tuple[str, str]] = {  # colour, glyph
     Status.WAITING: (fg(177), "◆"),
     Status.BUSY: (fg(214), "●"),
+    Status.WATCHING: (fg(180), "◑"),
     Status.IDLE: (fg(114), "○"),
     Status.NEW: (fg(110), "◌"),
     Status.EXITED: (fg(203), "✕"),

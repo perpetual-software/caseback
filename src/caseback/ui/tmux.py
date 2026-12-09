@@ -31,6 +31,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from caseback import __version__
 from caseback.model import Session
 
 Runner = Callable[[list[str]], "str | None"]
@@ -41,7 +42,7 @@ TTY = re.compile(r"/dev/[\w/.-]+")
 BACK_KEY = "C-\\"  # Ctrl-backslash: Claude Code leaves it to the terminal
 BACK_KEY_NAME = "Ctrl-\\"
 WINDOW_NAME = "caseback"
-MARK = "@caseback"  # a pane option set on the pane caseback runs in
+MARK = "@caseback"  # a pane option on the pane caseback runs in: its version
 FAILED = shlex.quote("caseback: that ended with an error. Press Enter to close.")
 PASSED_ENV = ("CLAUDE_CONFIG_DIR", "NO_COLOR")  # settings tmux's own environment lacks
 SESSION_ID = re.compile(r"\$\d+")
@@ -178,7 +179,7 @@ class Tmux:
                 self.own_window.add(pane.window)
         self.own = by_tty.get(self.tty or "")
         if self.own is not None and self.marked != self.own.id:
-            self.run(["set-option", "-p", "-t", self.own.id, MARK, "1"])
+            self.run(["set-option", "-p", "-t", self.own.id, MARK, __version__])
             self.marked = self.own.id
         live = [s for s in sessions if s.alive and s.pid > 0]
         ttys = self.ttys([s.pid for s in live]) if by_tty else {}
@@ -426,7 +427,8 @@ def move_into_tmux(
     Used when caseback starts outside tmux while a tmux server is running, so that
     jumping can put a session beside it, and when you start a session from
     caseback outside tmux (`beside`: the session to start on its right; tmux is
-    started if it isn't running). A window already called "caseback" is reused.
+    started if it isn't running). If caseback is already running in tmux, that
+    window is reused, and an older version there is restarted as this one.
     Returns False, having changed nothing, if there is no tmux to move into;
     otherwise this process becomes `tmux attach` and never returns.
     """
@@ -447,10 +449,12 @@ def move_into_tmux(
         own, _, session = (made or "").strip().partition("\t")
     else:
         panes = run(["list-panes", "-s", "-t", session, "-F", f"#{{{MARK}}}\t#{{pane_id}}"]) or ""
-        running = [pane for mark, _, pane in (ln.partition("\t") for ln in panes.splitlines())
-                   if mark == "1"]  # fmt: skip
-        if running and run(["select-window", "-t", running[0]]) is not None:
-            own = running[0]  # caseback is already running there
+        marks = (line.partition("\t") for line in panes.splitlines())
+        running = [(pane, mark) for mark, _, pane in marks if mark]
+        if running and run(["select-window", "-t", running[0][0]]) is not None:
+            own, version = running[0]  # caseback is already running there
+            if version != __version__:  # an older one: restart it as this one, in place
+                run(["respawn-pane", "-k", "-t", own, "-c", here, *passed_env(), *caseback])
         else:
             made = run(
                 ["new-window", "-t", f"{session}:", "-n", WINDOW_NAME, "-c", here,

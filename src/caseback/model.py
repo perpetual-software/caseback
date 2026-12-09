@@ -25,6 +25,7 @@ EventKind = Literal["prompt", "tool", "said", "error"]
 class Status(StrEnum):
     WAITING = "waiting"  # blocked on the user, usually a permission prompt
     BUSY = "busy"  # working on a turn
+    WATCHING = "watching"  # turn over, but a command it left running will wake it
     IDLE = "idle"  # finished its turn, ready for the next prompt
     NEW = "new"  # running, but no conversation yet
     EXITED = "exited"  # the process has gone
