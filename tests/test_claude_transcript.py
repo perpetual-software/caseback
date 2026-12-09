@@ -218,3 +218,99 @@ def test_tool_names_and_summaries() -> None:
     )
     assert summarize_tool("TodoWrite", {"todos": []}) == "TodoWrite"
     assert summarize_tool("Read", None) == "Read"
+
+
+# ── background agents ───────────────────────────────────────────────────────
+LAUNCHED = "Async agent launched successfully.\nagentId: a1b2c3 (internal ID)"
+
+
+def notice(tool_id: str, status: str = "completed") -> str:
+    return (
+        f"<task-notification>\n<task-id>a1b2c3</task-id>\n<tool-use-id>{tool_id}</tool-use-id>\n"
+        f"<status>{status}</status>\n</task-notification>"
+    )
+
+
+def launch(tool_id: str = "bg1", at: float = NOW - 50) -> list[dict[str, object]]:
+    return [
+        tool_use(tool_id, "Agent", {"description": "survey the docs"}, at=at),
+        tool_result(tool_id, content=LAUNCHED, at=at + 1),
+    ]
+
+
+def test_a_background_agent_counts_until_it_reports_back(tmp_path: Path) -> None:
+    path = tmp_path / "t.jsonl"
+    tr = parse(path, launch())
+    assert (tr.activity.agents_running, tr.activity.background_agents) == (1, 1)
+    assert tr.activity.waiting_on == ""  # nothing is waiting on the user
+
+    write_jsonl(path, [prompt(notice("bg1"), at=NOW - 10)], append=True)
+    tr.update(NOW)
+    assert (tr.activity.agents_running, tr.activity.background_agents) == (0, 0)
+
+
+def test_reports_are_recognised_however_they_arrive(tmp_path: Path) -> None:
+    """Claude Code delivers the notice as a message, a queued command or a queue record."""
+    shapes: list[dict[str, object]] = [
+        {"type": "queue-operation", "operation": "enqueue", "content": notice("bg1")},
+        {"type": "attachment", "attachment": {"type": "queued_command", "prompt": notice("bg2")}},
+        prompt(notice("bg3"), origin={"kind": "task-notification"}),
+    ]
+    tr = parse(tmp_path / "t.jsonl", [*launch("bg1"), *launch("bg2"), *launch("bg3"), *shapes])
+    assert tr.activity.background_agents == 0
+
+
+def test_a_stopped_background_agent_stops_counting(tmp_path: Path) -> None:
+    stop = tool_use("s1", "TaskStop", {"task_id": "a1b2c3"}, at=NOW - 20)
+    tr = parse(tmp_path / "t.jsonl", [*launch(), stop])
+    assert tr.activity.background_agents == 0
+
+
+def test_background_agents_from_an_earlier_process_or_long_silent_are_ignored(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "t.jsonl"
+    write_jsonl(path, [*launch("old", at=NOW - 3600), *launch("new", at=NOW - 60)])
+    tr = Transcript(path)
+    tr.update(NOW, process_started=NOW - 600)  # resumed ten minutes ago
+    assert tr.activity.background_agents == 1
+    tr.update(NOW + 7 * 3600, process_started=NOW - 600)  # no word for hours
+    assert tr.activity.background_agents == 0
+
+
+def test_a_quoted_notice_cannot_add_or_misfire(tmp_path: Path) -> None:
+    quoted = said("The format is <task-notification><tool-use-id>(.*?)</tool-use-id>")
+    tr = parse(tmp_path / "t.jsonl", [*launch(), quoted, prompt(notice("someone-else"))])
+    assert tr.activity.background_agents == 1
+
+
+def test_an_agent_that_answered_in_its_turn_is_not_in_the_background(tmp_path: Path) -> None:
+    tr = parse(
+        tmp_path / "t.jsonl",
+        [
+            tool_use("t1", "Agent", {"description": "search"}),
+            tool_result("t1", content="Found three callers of applyDiscount."),
+        ],
+    )
+    assert (tr.activity.agents_running, tr.activity.background_agents) == (0, 0)
+
+
+# ── what the session waits on ───────────────────────────────────────────────
+def test_a_question_is_waited_on_by_its_text(tmp_path: Path) -> None:
+    ask = {"questions": [{"question": "Tea or coffee?", "header": "Drink", "options": []}]}
+    tr = parse(tmp_path / "t.jsonl", [tool_use("q1", "AskUserQuestion", ask)])
+    assert tr.waiting_tool == "AskUserQuestion"
+    assert tr.activity.waiting_on == "Tea or coffee?"
+    assert tr.activity.last_action == "asked: Tea or coffee?"
+
+
+def test_a_plan_is_waited_on_by_its_first_line(tmp_path: Path) -> None:
+    plan = {"plan": "\n# Rate limiting\n\n1. Add the middleware\n2. Roll out"}
+    tr = parse(tmp_path / "t.jsonl", [tool_use("p1", "ExitPlanMode", plan)])
+    assert tr.waiting_tool == "ExitPlanMode"
+    assert tr.activity.waiting_on == "Rate limiting"
+
+
+def test_odd_question_and_plan_inputs_fall_back_to_the_tool_name() -> None:
+    assert summarize_tool("AskUserQuestion", {"questions": "?"}) == "AskUserQuestion"
+    assert summarize_tool("ExitPlanMode", {"plan": 3}) == "ExitPlanMode"

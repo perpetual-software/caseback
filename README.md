@@ -18,22 +18,31 @@ which one needs you, what each is doing, and how full its context is.
 It supports Claude Code today. Each agent is read through its own adapter, so others can be
 added without changing the rest of caseback ([supported agents](#supported-agents)).
 
-![caseback showing five coding-agent sessions: one waiting for approval, two busy, one idle and one new. The selection moves down the list and opens one session's details.][demo]
+![caseback showing six coding-agent sessions. Two need you, one with a plan to approve and one with a permission prompt, and the longest wait comes first. A busy session finishes and is marked done; selecting it turns it back to idle, and its details open.][demo]
 
 <sub>Recorded from `caseback --demo`, which shows made-up sessions.</sub>
 
 ## Why
 
 If you run several agent sessions at once, you spend a lot of time cycling through
-terminals to find the one waiting on a permission prompt. caseback puts them side by side and
-sorts them so the sessions that need you come first.
+terminals to find the one waiting on a permission prompt, or the one that finished an hour
+ago. caseback puts them side by side and sorts them so the sessions that need you come first.
 
 ## What it shows
 
+- **Who needs you, and since when.** Sessions waiting on you come first, the longest wait
+  first, and say what they need: permission for a tool call, an answer to a question, or a
+  plan to approve, with the plan's title. The header counts them and shows the longest wait.
+- **What finished while you were away.** In the live view, a session that finishes its work
+  is marked *done* until you look at it. Selecting it or opening it counts as looking, and
+  `x` clears them all. caseback can't see you reading a session in its own terminal, and it
+  doesn't save these marks, so a restart clears them.
+
 For each session:
 
-- **State.** Waiting on you, busy, idle, or just started, and for how long. A session that
-  stopped on a tool call is flagged as *needs you*, with the call it's waiting on.
+- **State.** Waiting on you, done, busy, idle, or just started, and for how long. A session
+  whose sub-agents are still working in the background counts as busy, because the agent
+  carries on by itself when they report back.
 - **Context.** How full the context window is, as a gauge.
 - **Activity.** Tool calls per minute over the last half hour, as a sparkline.
 - **The thread.** The last prompt, what the agent is doing right now, and its recap when a
@@ -90,6 +99,7 @@ Run `caseback --help` for the rest.
 | `↑` `↓` `j` `k` | Select a session                                 |
 | `Enter`        | Show details: edited files and recent activity    |
 | `o`            | Open the session's folder                         |
+| `x`            | Clear every *done* mark                           |
 | `g` `G`        | Jump to the first or last session                 |
 | `PgUp` `PgDn`  | Scroll                                            |
 | `q`            | Quit                                              |
@@ -124,7 +134,9 @@ for example after an agent changes its file format, the dashboard reports it and
 the other agents.
 
 The Claude Code adapter reads the small file Claude Code keeps for each running session in
-`~/.claude/sessions/`, and each conversation's transcript in `~/.claude/projects/`. It reads
+`~/.claude/sessions/` (whether a session is busy, idle or waiting, and why; in our checks it
+matched what `claude agents --json` prints), and each conversation's transcript in
+`~/.claude/projects/`. It reads
 each transcript in full once, then reads only what has been added since, so it stays fast on
 long sessions.
 

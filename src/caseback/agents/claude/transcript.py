@@ -6,6 +6,13 @@ appended since, so full-history totals stay cheap on multi-megabyte transcripts.
 The format is Claude Code's internal one and is not documented. The parser
 reads only the fields it needs, skips anything it does not recognise, and
 never raises on odd input.
+
+Sub-agents started in the background answer their tool call at once ("Async
+agent launched") and report back later in a `<task-notification>`, which can
+arrive as a user message, a queued command or a queue record. They are
+counted from the launch until that notice, a stop request, the session's
+process restarting, or `BACKGROUND_AGENT_TIMEOUT`, whichever comes first, so
+a lost notice can never keep a session busy for good.
 """
 
 from __future__ import annotations
@@ -21,10 +28,19 @@ from caseback.model import Activity, Event, EventKind, Tokens
 
 AGENT_TOOLS = frozenset({"Task", "Agent"})
 EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
+STOP_TOOLS = frozenset({"TaskStop", "KillShell", "KillBash"})
+QUESTION_TOOL = "AskUserQuestion"
+PLAN_TOOL = "ExitPlanMode"
 SPARK_HISTORY_MINUTES = 120
+BACKGROUND_AGENT_TIMEOUT = 6 * 3600  # no word from a background agent for this long: assume lost
 _SEEN_MESSAGES = 256  # message ids remembered for de-duplicating usage
 _RECAP_SUFFIX = re.compile(r"\s*\(disable recaps in /config\)\s*$")
 _SUMMARY_KEYS = ("command", "file_path", "path", "pattern", "url", "query", "description", "prompt")
+_ASYNC_LAUNCH = "Async agent launched"
+_AGENT_ID = re.compile(r"agentId:\s*([\w-]+)")
+# only ever used to forget launches we know about, so text that merely quotes a
+# notice can't add anything
+_NOTICE = re.compile(rb"<task-notification>.*?<tool-use-id>([\w-]{1,100})</tool-use-id>")
 
 Record = dict[str, Any]
 
@@ -52,6 +68,9 @@ def short_model(model_id: str) -> str:
 
 def summarize_tool(name: str, tool_input: object) -> str:
     """One line for a tool call: its name plus the most telling argument."""
+    asks = _ask_text(name, tool_input)
+    if asks:
+        return f"{'asked' if name == QUESTION_TOOL else 'plan'}: {asks}"
     label = short_tool(name)
     if isinstance(tool_input, dict):
         for key in _SUMMARY_KEYS:
@@ -59,6 +78,22 @@ def summarize_tool(name: str, tool_input: object) -> str:
             if isinstance(value, str) and value:
                 return f"{label}: {value}"
     return label
+
+
+def _ask_text(name: str, tool_input: object) -> str:
+    """The question asked, or the plan's first line, for the tools that ask the user."""
+    if not isinstance(tool_input, dict):
+        return ""
+    if name == QUESTION_TOOL:
+        questions = tool_input.get("questions")
+        first = questions[0] if isinstance(questions, list) and questions else None
+        question = first.get("question") if isinstance(first, dict) else None
+        return question if isinstance(question, str) else ""
+    plan = tool_input.get("plan") if name == PLAN_TOOL else None
+    if isinstance(plan, str):
+        lines = (line.strip("# ").strip() for line in plan.splitlines())
+        return next((line for line in lines if line), "")
+    return ""
 
 
 def _text_of(content: object) -> str:
@@ -86,8 +121,10 @@ class Transcript:
         self.title = ""
         self.custom_title = ""
         self.activity = Activity()
-        # tool_use id -> (tool name, one-line summary), for calls with no result yet
+        # tool_use id -> (tool name, what it waits on), for calls with no result yet
         self._pending: dict[str, tuple[str, str]] = {}
+        # tool_use id -> (launched at, agent id), for background sub-agents still working
+        self._background: dict[str, tuple[float, str]] = {}
         # message id -> usage already counted (Claude Code repeats it on every content block)
         self._counted: OrderedDict[str, Tokens] = OrderedDict()
 
@@ -95,9 +132,22 @@ class Transcript:
     def display_title(self) -> str:
         return self.custom_title or self.title
 
+    @property
+    def waiting_tool(self) -> str:
+        """The tool of the newest call still waiting for its result, if any."""
+        return next((n for n, _ in reversed(self._pending.values()) if n not in AGENT_TOOLS), "")
+
     # ── reading ─────────────────────────────────────────────────────────────
-    def update(self, now: float) -> None:
-        """Parse whatever has been appended since the last call."""
+    def update(self, now: float, process_started: float = 0.0) -> None:
+        """Parse whatever has been appended since the last call.
+
+        `process_started` is when the session's current process began. Background
+        agents launched before it died with the previous process.
+        """
+        self._read()
+        self._derive(now, process_started)
+
+    def _read(self) -> None:
         try:
             size = self.path.stat().st_size
         except OSError:
@@ -117,17 +167,25 @@ class Transcript:
             return  # only part of a line so far; wait for the rest
         self.offset += end + 1
         for raw in data[: end + 1].splitlines():
+            if b"<task-notification>" in raw:
+                for tool_id in _NOTICE.findall(raw):
+                    self._background.pop(tool_id.decode(), None)
             try:
                 record = json.loads(raw)
             except (json.JSONDecodeError, UnicodeDecodeError):
                 continue
             if isinstance(record, dict):
                 self._ingest(record)
-        self._derive(now)
 
-    def _derive(self, now: float) -> None:
+    def _derive(self, now: float, process_started: float) -> None:
         a = self.activity
-        a.agents_running = sum(1 for name, _ in self._pending.values() if name in AGENT_TOOLS)
+        a.background_agents = sum(
+            1
+            for at, _ in self._background.values()
+            if at >= process_started and now - at < BACKGROUND_AGENT_TIMEOUT
+        )
+        in_turn = sum(1 for name, _ in self._pending.values() if name in AGENT_TOOLS)
+        a.agents_running = in_turn + a.background_agents
         a.waiting_on = next(
             (s for name, s in reversed(self._pending.values()) if name not in AGENT_TOOLS), ""
         )
@@ -224,7 +282,12 @@ class Transcript:
                 name = str(block.get("name") or "tool")
                 tool_input = block.get("input")
                 summary = summarize_tool(name, tool_input)
-                self._pending[str(block.get("id") or "")] = (name, summary)
+                self._pending[str(block.get("id") or "")] = (
+                    name,
+                    _ask_text(name, tool_input) or summary,
+                )
+                if name in STOP_TOOLS and isinstance(tool_input, dict):
+                    self._stopped(tool_input)
                 if name in EDIT_TOOLS and isinstance(tool_input, dict):
                     path = tool_input.get("file_path") or tool_input.get("notebook_path")
                     if isinstance(path, str) and path:
@@ -249,7 +312,13 @@ class Transcript:
         for block in content if isinstance(content, list) else []:
             if not isinstance(block, dict) or block.get("type") != "tool_result":
                 continue
-            tool = self._pending.pop(str(block.get("tool_use_id") or ""), None)
+            tool_id = str(block.get("tool_use_id") or "")
+            tool = self._pending.pop(tool_id, None)
+            if tool and tool[0] in AGENT_TOOLS and not side:
+                result = _text_of(block.get("content"))
+                if result.lstrip().startswith(_ASYNC_LAUNCH):
+                    found = _AGENT_ID.search(result)
+                    self._background[tool_id] = (ts, found.group(1) if found else "")
             if block.get("is_error"):
                 a.errors += 1
                 if not side:
@@ -263,6 +332,15 @@ class Transcript:
             a.last_prompt = text  # a later `last-prompt` record, if any, has the final word
             a.last_prompt_at = ts
             self._event(ts, "prompt", text)
+
+    def _stopped(self, tool_input: Record) -> None:
+        """A request to stop a background task: forget it if it is one of our agents."""
+        ids = (tool_input.get(k) for k in ("task_id", "agent_id", "shell_id"))
+        target = next((v for v in ids if isinstance(v, str) and v), "")
+        if target:
+            for tool_id, (_, agent_id) in list(self._background.items()):
+                if agent_id == target:
+                    del self._background[tool_id]
 
     def _event(self, ts: float, kind: EventKind, text: str) -> None:
         self.activity.recent.append(Event(ts, kind, text))

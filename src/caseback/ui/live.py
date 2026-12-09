@@ -1,4 +1,11 @@
-"""The interactive full-screen view."""
+"""The interactive full-screen view.
+
+Besides drawing, it keeps the one piece of state a snapshot can't: which
+sessions finished while you were watching and haven't been looked at since.
+A session is marked done when it goes from busy to idle, and stops being done
+when you select it, open it, press `x`, or it starts working again. Nothing is
+saved, so a restart forgets them.
+"""
 
 from __future__ import annotations
 
@@ -17,10 +24,10 @@ from types import FrameType
 
 from caseback.model import Session, Snapshot, Status
 from caseback.ui import theme as t
-from caseback.ui.text import Painter, short_home, width
+from caseback.ui.text import Painter, short_home
 from caseback.ui.view import Context, Frame, build
 
-HELP = "↑↓ jk select   ⏎ details   o open folder   g/G top/bottom   q quit"
+HELP = "↑↓ jk select   ⏎ details   o open folder   x clear done   g/G top/bottom   q quit"
 FRAME_SECONDS = 0.25  # redraw rate; also how often keys are read
 KEYS = {"A": "up", "B": "down", "H": "home", "F": "end", "5": "pgup", "6": "pgdn"}
 
@@ -70,6 +77,7 @@ class LiveView:
         self.flash = ""
         self.flash_until = 0.0
         self.snapshot = Snapshot(taken_at=0.0)
+        self.done: set[str] = set()  # finished while watched, not looked at since
         self._last_status: dict[str, Status] = {}
 
     def say(self, message: str) -> None:
@@ -83,12 +91,22 @@ class LiveView:
     def refresh(self, now: float) -> None:
         self.snapshot = self.load(now)
         status = {s.key: s.status for s in self.sessions}
+        before = self._last_status
         if self.bell and any(
-            self._last_status.get(key) is Status.BUSY and st in (Status.IDLE, Status.WAITING)
+            before.get(key) is Status.BUSY and st in (Status.IDLE, Status.WAITING)
             for key, st in status.items()
         ):
             sys.stdout.write("\a")
+        # finished on its own; idle right after you answered it doesn't count
+        self.done |= {
+            k for k, st in status.items() if st is Status.IDLE and before.get(k) is Status.BUSY
+        }
+        self.done = {k for k in self.done if status.get(k) is Status.IDLE}
         self._last_status = status
+
+    def look_at(self, key: str | None) -> None:
+        """The user has seen this session, so it is no longer waiting to be looked at."""
+        self.done.discard(key or "")
 
     # ── input ───────────────────────────────────────────────────────────────
     def handle(self, key: str, frame: Frame, page: int) -> bool:
@@ -99,6 +117,7 @@ class LiveView:
         if not order:
             return True
         idx = order.index(self.selected) if self.selected in order else 0
+        before = self.selected
         if key in ("j", "down"):
             self.selected = order[min(idx + 1, len(order) - 1)]
         elif key in ("k", "up"):
@@ -113,14 +132,21 @@ class LiveView:
             self.scroll = max(self.scroll - page, 0)
         elif key in ("\n", "\r", " ") and self.selected:
             self.expanded ^= {self.selected}
+            self.look_at(self.selected)
         elif key == "\x1b" and self.selected:
             self.expanded.discard(self.selected)
         elif key == "o" and self.selected:
+            self.look_at(self.selected)
             session = next((s for s in self.sessions if s.key == self.selected), None)
             if session and open_folder(session.cwd):
                 self.say(f"opened {short_home(session.cwd, str(Path.home()))}")
             else:
                 self.say("can't open that folder here")
+        elif key == "x":
+            n, self.done = len(self.done), set()
+            self.say(f"cleared {n} done" if n else "nothing marked done")
+        if self.selected != before:
+            self.look_at(self.selected)  # only a key press counts as looking
         return True
 
     # ── drawing ─────────────────────────────────────────────────────────────
@@ -129,7 +155,7 @@ class LiveView:
         ctx = Context(
             now=time.time(), width=cols - 1, home=str(Path.home()), painter=self.painter,
             tick=tick, context_window=self.context_window, selected=self.selected,
-            expanded=self.expanded,
+            expanded=self.expanded, done=frozenset(self.done),
         )  # fmt: skip
         frame = build(self.snapshot, ctx)
         if self.selected not in frame.order:
@@ -154,13 +180,15 @@ class LiveView:
 
     def footer(self, cols: int, total: int, view: int) -> str:
         p = self.painter
-        if self.flash and time.time() < self.flash_until:
-            text = " " + p.paint(self.flash, t.fg(222))
-        else:
-            text = " " + p.paint(HELP, t.MUTED)
+        where = ""
         if total > view:
             where = f"{self.scroll + 1}-{min(self.scroll + view, total)}/{total}"
-            text += " " * max(cols - width(text) - len(where) - 2, 1) + p.paint(where, t.MUTED)
+        room = max(cols - 2 - (len(where) + 1 if where else 0), 0)
+        flashing = self.flash and time.time() < self.flash_until
+        message = (self.flash, t.fg(222)) if flashing else (HELP, t.MUTED)
+        text = " " + p.fit([message], room)  # cut to fit, never wrapped
+        if where:
+            text += " " + p.paint(where, t.MUTED)
         return text
 
     # ── loop ────────────────────────────────────────────────────────────────

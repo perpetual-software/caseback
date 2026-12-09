@@ -5,6 +5,12 @@ Claude Code keeps one small JSON file per running process in
 and the conversation itself in `~/.claude/projects/<encoded cwd>/<session>.jsonl`.
 Both are read, never written. The `*.key` files beside the session JSON hold
 credentials and are never opened.
+
+The session file matched what `claude agents --json` prints when we compared
+them (Claude Code 2.1.340), which Claude Code documents as the way to read
+session state from outside: `status` is busy, idle or waiting, and
+`waitingFor` says why. While a permission prompt or a question is open, the
+transcript doesn't have the call yet; a plan to approve is already there.
 """
 
 from __future__ import annotations
@@ -16,9 +22,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 from caseback.agents.base import AgentOptions
-from caseback.agents.claude.transcript import Transcript
+from caseback.agents.claude.transcript import PLAN_TOOL, QUESTION_TOOL, Transcript
 from caseback.agents.process import pid_alive
-from caseback.model import Session, Status
+from caseback.model import Session, Status, WaitReason
 
 AGENT_ID = "claude"
 AGENT_NAME = "Claude Code"
@@ -28,6 +34,14 @@ AGENT_NAME = "Claude Code"
 DESKTOP_ENTRYPOINTS = frozenset({"claude-desktop"})
 
 _KNOWN_STATUS = {"busy": Status.BUSY, "idle": Status.IDLE, "waiting": Status.WAITING}
+# Claude Code's `waitingFor` values; anything else is shown as plain "needs you"
+_WAITING_FOR = {
+    "permission prompt": WaitReason.PERMISSION,
+    "sandbox request": WaitReason.PERMISSION,
+    "worker request": WaitReason.PERMISSION,
+    "input needed": WaitReason.QUESTION,
+}
+_TOOL_REASON = {QUESTION_TOOL: WaitReason.QUESTION, PLAN_TOOL: WaitReason.PLAN}
 
 
 def config_dir() -> Path:
@@ -117,16 +131,27 @@ class SessionReader:
         )
 
         transcript = self._transcript(session)
+        tool = ""
         if transcript is not None:
-            transcript.update(now)
-            session.activity = transcript.activity
+            transcript.update(now, process_started=started)
+            session.activity = activity = transcript.activity
             session.title = transcript.display_title
-            # idle with a tool call still unanswered is, in practice, a permission prompt
-            if session.status is Status.IDLE and transcript.activity.waiting_on:
-                session.status = Status.WAITING
+            tool = transcript.waiting_tool
+            if session.status is Status.IDLE:
+                if tool:
+                    # older versions report "idle" at a permission prompt
+                    session.status = Status.WAITING
+                elif activity.background_agents:
+                    # the turn has ended but its background agents are still working,
+                    # and Claude carries on when they report back
+                    session.status = Status.BUSY
         elif alive and session.status is Status.OTHER and not raw_status:
             # no transcript and no status: at the resume picker, or nothing typed yet
             session.status = Status.NEW
+        if session.status is Status.WAITING:
+            session.waiting_for = _wait_reason(str(d.get("waitingFor") or ""), tool)
+            if session.activity and session.waiting_for is not _reason_of_tool(tool):
+                session.activity.waiting_on = ""  # the unanswered call is not what it waits on
         return session
 
     def _transcript(self, session: Session) -> Transcript | None:
@@ -144,6 +169,20 @@ class SessionReader:
         if transcript is None:
             transcript = self._transcripts[path] = Transcript(path)
         return transcript
+
+
+def _reason_of_tool(tool: str) -> WaitReason | None:
+    if not tool:
+        return None
+    return _TOOL_REASON.get(tool, WaitReason.PERMISSION)
+
+
+def _wait_reason(waiting_for: str, tool: str) -> WaitReason:
+    """Why a session waits: a plan beats what Claude reports, which beats the open call."""
+    by_tool = _reason_of_tool(tool)
+    if by_tool is WaitReason.PLAN:
+        return by_tool
+    return _WAITING_FOR.get(waiting_for) or by_tool or WaitReason.INPUT
 
 
 def _ms(value: object) -> float:

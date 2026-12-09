@@ -27,6 +27,7 @@ from rich.text import Text
 
 from caseback.collect import gather
 from caseback.demo import DemoAgent
+from caseback.ui import live
 from caseback.ui.live import LiveView
 from caseback.ui.text import Painter
 
@@ -39,20 +40,35 @@ OUT = Path(__file__).resolve().parent.parent / "docs" / "demo.gif"
 CHROME = os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 BATCH = 8  # frames per Chrome screenshot (a tall page, cut up afterwards)
 
-# (key, caption shown in the footer, frames to hold)
+# (key, caption shown in the footer, frames to hold). The docs session finishes
+# 6 seconds into the demo, which the refresh at frame 24 picks up.
 SCRIPT = [
     ("", "", 8),
-    ("j", "j · next session", 6),
-    ("j", "j · next session", 6),
-    ("\r", "⏎ · details: edited files and recent activity", 14),
-    ("\x1b", "esc · close details", 6),
-    ("k", "k · previous session", 4),
-    ("k", "k · back to the session that needs you", 10),
+    ("", "two sessions need you: the longest wait comes first", 12),
+    ("", "", 4),
+    ("", "a session just finished: it stays done until you look at it", 12),
+    ("j", "j · next session", 4),
+    ("j", "j · selecting it counts as looking, so it's just idle again", 12),
+    ("\r", "⏎ · details: edited files and recent activity", 10),
+    ("\x1b", "esc · close details", 4),
+    ("g", "g · back to the session that has waited longest", 8),
 ]
+
+
+class _Clock:
+    """Recording time: one frame every FRAME_MS, however long rendering takes."""
+
+    def __init__(self, start: float) -> None:
+        self.now = start
+
+    def time(self) -> float:
+        return self.now
 
 
 def frames() -> list[str]:
     now = time.time()
+    clock = _Clock(now)
+    live.time = clock  # type: ignore[assignment,attr-defined]  # the view reads this clock
     agent = DemoAgent(home=str(Path.home()), started=now - 1)  # shown as ~/src/...
     view = LiveView(
         lambda t: gather([agent], t),
@@ -70,9 +86,10 @@ def frames() -> list[str]:
         if key:
             view.handle(key, frame, page)
         for i in range(hold):
+            clock.now = now + tick * FRAME_MS / 1000
             if i % 4 == 0:
-                view.refresh(now + tick * FRAME_MS / 1000)
-            view.flash, view.flash_until = caption, (time.time() + 60 if caption else 0)
+                view.refresh(clock.now)
+            view.flash, view.flash_until = caption, (clock.now + 60 if caption else 0)
             buf = io.StringIO()
             with redirect_stdout(buf):
                 frame, page = view.draw(tick)
