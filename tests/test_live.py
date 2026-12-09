@@ -4,6 +4,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import threading
 from collections.abc import Collection, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -49,7 +50,19 @@ def test_keys_from_raw_input() -> None:
     r, w = os.pipe()
     os.write(w, b"jk\x1b[A\x1b[B\x1b[C\x1b[D\x1b[5~\x1b[6~\x1b[H\x1bOA\x1bOB\x1bOFq")
     assert read_keys(r) == [
-        "j", "k", "up", "down", "right", "left", "pgup", "pgdn", "home", "up", "down", "end", "q"
+        "j",
+        "k",
+        "up",
+        "down",
+        "right",
+        "left",
+        "pgup",
+        "pgdn",
+        "home",
+        "up",
+        "down",
+        "end",
+        "q",
     ]
     os.close(r)
     os.close(w)
@@ -787,3 +800,49 @@ def test_async_refresh_delivers_snapshot() -> None:
     assert view._consume_async_refresh()
     assert len(view.sessions) == 6
     assert not view._consume_async_refresh()
+
+
+def test_the_screen_never_shares_objects_with_an_adapter() -> None:
+    # adapters keep updating the objects they hand out, from the background load
+    agent = DemoAgent(home="/home/dev", started=NOW)
+    handed_out: list[Snapshot] = []
+
+    def load(now: float) -> Snapshot:
+        handed_out.append(gather([agent], now))
+        return handed_out[-1]
+
+    view = LiveView(load, Painter(color=False), interval=2, bell=False, context_window=0)
+    view.refresh(NOW)
+    view._start_async_refresh(NOW)
+    assert view._fetch_thread is not None
+    view._fetch_thread.join(timeout=2)
+    assert view._consume_async_refresh()
+    for theirs in handed_out:
+        for mine, original in zip(view.sessions, theirs.sessions, strict=True):
+            assert mine is not original
+            if original.activity is not None:
+                assert mine.activity is not original.activity
+                assert mine.activity is not None
+                assert mine.activity.recent is not original.activity.recent
+
+
+def test_a_background_load_never_lands_on_top_of_a_newer_one() -> None:
+    started, release = threading.Event(), threading.Event()
+    calls: list[float] = []
+
+    def load(now: float) -> Snapshot:
+        calls.append(now)
+        if len(calls) == 1:  # the background one: slow
+            started.set()
+            release.wait(2)
+        return Snapshot(taken_at=now)
+
+    view = LiveView(load, Painter(color=False), interval=2, bell=False, context_window=0)
+    view._start_async_refresh(1.0)
+    started.wait(2)
+    threading.Timer(0.05, release.set).start()
+    view.refresh(2.0)  # waits for the background load, never runs beside it
+    assert calls == [1.0, 2.0]
+    assert view.snapshot.taken_at == 2.0
+    assert not view._consume_async_refresh()  # the older one is dropped
+    assert view.snapshot.taken_at == 2.0

@@ -159,7 +159,7 @@ def test_a_running_session_with_what_it_has_done(agy: FakeAgy) -> None:
     assert any(e.kind == "error" and "run_command" in e.text for e in a.recent)
     assert (a.tokens.input, a.tokens.cache_read, a.tokens.output) == (36000, 4000, 800)
     assert a.context_tokens == 10000
-    assert a.context_window == 1_000_000
+    assert a.context_window == 0  # agy doesn't say; the card guesses 1M for Gemini
     assert a.turn_durations_ms == [30_000]
     assert a.recent[-1].text == "Fixed: the parser now handles empty lines."
     assert a.last_action == "said: Fixed: the parser now handles empty lines."

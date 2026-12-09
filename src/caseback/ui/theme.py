@@ -63,14 +63,14 @@ GRADIENT = ((255, 128, 181), (144, 137, 252))
 # The agent's name is always written too: colour only helps.
 _AGENT_PALETTE = (
     fg(209),  # warm coral
-    fg(69),   # sky blue
+    fg(69),  # sky blue
     fg(141),  # lavender
-    fg(75),   # azure
-    fg(72),   # sage
+    fg(75),  # azure
+    fg(72),  # sage
     fg(176),  # orchid
     fg(216),  # peach
     fg(179),  # ochre
-    fg(74),   # teal
+    fg(74),  # teal
     fg(114),  # leaf
     fg(211),  # rose
     fg(110),  # steel

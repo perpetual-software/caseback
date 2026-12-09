@@ -13,7 +13,7 @@ from caseback.agents.claude import ClaudeCode
 from caseback.agents.contract import check_agent
 from caseback.collect import gather
 from caseback.demo import DemoAgent
-from caseback.model import Status, UsageLimits
+from caseback.model import Activity, Status, UsageLimits
 from caseback.ui.text import Painter
 from caseback.ui.view import Context, render
 
@@ -222,3 +222,28 @@ def test_gather_fills_git_branch_from_cwd_for_any_adapter(tmp_path: Path) -> Non
     snap = gather([RepoAgent()], NOW)
     assert snap.sessions[0].activity is not None
     assert snap.sessions[0].activity.git_branch == "feat/uniform"
+
+
+def test_a_branch_switch_shows_and_the_adapters_own_activity_is_untouched(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / ".git").mkdir()
+    head = tmp_path / ".git" / "HEAD"
+    head.write_text("ref: refs/heads/main\n")
+    kept = Activity()  # adapters hand out the same activity on every refresh
+
+    class Persistent(OtherAgent):
+        def sessions(self, now: float) -> list:  # type: ignore[type-arg]
+            [s] = super().sessions(now)
+            s.cwd, s.activity = str(tmp_path), kept
+            return [s]
+
+    agent = Persistent()
+    first = gather([agent], NOW).sessions[0].activity
+    assert first is not None
+    assert first.git_branch == "main"
+    head.write_text("ref: refs/heads/fix\n")
+    second = gather([agent], NOW).sessions[0].activity
+    assert second is not None
+    assert second.git_branch == "fix"
+    assert kept.git_branch == ""

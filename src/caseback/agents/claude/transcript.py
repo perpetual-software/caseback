@@ -176,9 +176,6 @@ class Transcript:
         a.waiting_on = next(
             (s for name, s in reversed(self._pending.values()) if name not in AGENT_TOOLS), ""
         )
-        if a.peak_context_tokens:
-            # Claude models use either 200k or 1M context windows
-            a.context_window = 1_000_000 if a.peak_context_tokens > 200_000 else 200_000
         prune_sparkline(a.tool_calls_per_minute, now, SPARK_HISTORY_MINUTES)
 
     # ── records ─────────────────────────────────────────────────────────────

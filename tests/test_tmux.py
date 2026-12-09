@@ -309,10 +309,11 @@ def test_caseback_opens_in_a_window_of_its_own_in_your_latest_session(
     )
     [new] = [c for c in server.calls if c[0] == "new-window"]
     assert new[:5] == ["new-window", "-t", "$4:", "-n", "caseback"]  # the session used last
-    assert "-e" in new
-    assert "NO_COLOR=1" in new
-    assert "CUSTOM_AGENT_HOME=/tmp/custom" in new
-    assert new[-5:] == [sys.executable, "-m", "caseback", "-i", "1"]
+    *options, python, m, caseback, i, one = new[new.index("#{pane_id}") + 1 :]
+    assert [python, m, caseback, i, one] == [sys.executable, "-m", "caseback", "-i", "1"]
+    pairs = list(zip(options[0::2], options[1::2], strict=True))
+    assert ("-e", "NO_COLOR=1") in pairs
+    assert ("-e", "CUSTOM_AGENT_HOME=/tmp/custom") in pairs
     assert "split-window" not in server.commands()  # nothing to start beside it
     assert exec_.calls == [["tmux", "attach-session", "-t", "$4"]]
 
@@ -451,38 +452,3 @@ def test_an_older_caseback_is_restarted_as_this_one_in_place(tmux_installed: Non
     assert respawn[:4] == ["respawn-pane", "-k", "-t", "%6"]
     assert respawn[-5:] == [sys.executable, "-m", "caseback", "-i", "1"]
     assert exec_.calls == [["tmux", "attach-session", "-t", "$4"]]
-
-
-def test_an_orphaned_caseback_back_binding_is_recovered() -> None:
-    class OrphanServer(FakeServer):
-        def __call__(self, args: list[str]) -> str | None:
-            if args[0] == "list-keys":
-                self.calls.append(args)
-                return (
-                    'bind-key -T root C-\\ if-shell -F "#{==:#{client_tty},/dev/old}" '
-                    'detach-client "send-keys -H 1c"\n'
-                )
-            return super().__call__(args)
-
-    server = OrphanServer([pane("%7", YOU, "@9")], ["/dev/ttys090\t%7"])
-    tmux = make(server)
-    tmux.refresh(SESSIONS)
-    assert tmux.bind_back("/dev/ttys090")
-    assert not tmux.yours
-    assert bind_calls(server)
-
-
-def test_unbind_keeps_back_key_when_another_caseback_is_running() -> None:
-    class MultiServer(FakeServer):
-        def __call__(self, args: list[str]) -> str | None:
-            if args[0] == "list-panes" and "-F" in args and "#{@caseback}" in args[-1]:
-                self.calls.append(args)
-                return f"{__version__}\t%7\n{__version__}\t%8\n"
-            return super().__call__(args)
-
-    server = MultiServer([pane("%7", YOU, "@9")], ["/dev/ttys090\t%7"])
-    tmux = make(server)
-    tmux.refresh(SESSIONS)
-    assert tmux.bind_back("/dev/ttys090")
-    tmux.unbind_back()
-    assert "unbind-key" not in server.commands()

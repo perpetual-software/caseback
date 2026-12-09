@@ -130,10 +130,15 @@ def brand(text: str, painter: Painter) -> str:
 
 
 def window_for(activity: Activity, configured: int) -> int:
-    """The context window to measure against: the user's or the agent's; 0 if unknown."""
+    """The context window to measure against: the user's (--context-window), the
+    agent's own if it reports one, else a guess. Neither Claude Code nor agy reports
+    one: Gemini models and anything past 200k get 1M, the rest 200k."""
     if configured > 0:
         return configured
-    return max(activity.context_window, 0)
+    if activity.context_window > 0:
+        return activity.context_window
+    big = activity.peak_context_tokens > 200_000 or activity.model_id.startswith("gemini")
+    return 1_000_000 if big else 200_000
 
 
 # ── card ────────────────────────────────────────────────────────────────────
@@ -509,8 +514,7 @@ def _limits_rows(
             ]
             grid.append(row_cells)
         col_ws = [
-            max((_segs_width(r[i]) for r in grid if i < len(r)), default=0)
-            for i in range(max_cols)
+            max((_segs_width(r[i]) for r in grid if i < len(r)), default=0) for i in range(max_cols)
         ]
         rows: list[list[Seg]] = []
         for lim, row_cells in zip(all_limits, grid, strict=True):

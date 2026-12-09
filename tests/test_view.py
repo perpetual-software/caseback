@@ -249,15 +249,18 @@ def test_compact_cards_and_no_animation() -> None:
     assert len(expanded.body) > len(frame.body)
 
 
-def test_unknown_context_window_and_cacheless_tokens() -> None:
+def test_unknown_context_window_is_guessed_and_cacheless_tokens() -> None:
     s = demo_sessions()[0]
     assert s.activity is not None
-    s.activity.context_window = 0
+    s.activity.context_window = 0  # neither Claude Code nor agy reports one
     s.activity.tokens.cache_write = 0
     text = render(snap([s]), context(100))
-    assert "ctx 61k" in text
-    assert "/200k" not in text
+    assert "61k/200k" in text
     assert "0 write" not in text
+    s.activity.model_id = "gemini-4-neon-high"
+    assert "61k/1.0M" in render(snap([s]), context(100))
+    s.activity.context_window = 128_000  # an adapter that knows it
+    assert "61k/128k" in render(snap([s]), context(100))
 
     # Input-only tokens still display
     s.activity.tokens.output = 0

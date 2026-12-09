@@ -328,13 +328,9 @@ class Tmux:
             return False
         if self.yours:
             return False
-        if not self.bound:
-            existing = self.run(["list-keys", "-T", "root", BACK_KEY])
-            # Leave a user's own binding alone, but recover if an earlier caseback
-            # left our conditional binding behind (or another instance owns it).
-            if existing is not None and not _is_caseback_binding(existing):
-                self.yours = True  # you have bound it yourself: leave it alone
-                return False
+        if not self.bound and self.run(["list-keys", "-T", "root", BACK_KEY]) is not None:
+            self.yours = True  # you (or another caseback) bound it: leave it alone
+            return False
         own = self.own
         back = "detach-client"
         if own is not None:
@@ -376,19 +372,8 @@ class Tmux:
 
     def unbind_back(self) -> None:
         if self.bound:
-            if not self._other_caseback_panes():
-                self.run(["unbind-key", "-T", "root", BACK_KEY])
+            self.run(["unbind-key", "-T", "root", BACK_KEY])
             self.bound, self.bound_for = False, None
-
-    def _other_caseback_panes(self) -> bool:
-        """True if another pane on the tmux server is currently marked with `@caseback`."""
-        own_id = self.own.id if self.own is not None else ""
-        listing = self.run(["list-panes", "-a", "-F", f"#{{{MARK}}}\t#{{pane_id}}"])
-        for line in (listing or "").splitlines():
-            mark, _, pane_id = line.partition("\t")
-            if mark and pane_id != own_id and PANE_ID.fullmatch(pane_id):
-                return True
-        return False
 
     def tell(self, client: str, message: str) -> bool:
         """A short message on one client's status line. `-l`: never expanded as a format."""
@@ -412,11 +397,6 @@ def latest_session(run: Runner) -> str | None:
         if SESSION_ID.fullmatch(session):
             recent.append((int(last) if last.isdigit() else 0, session))
     return max(recent)[1] if recent else None
-
-
-def _is_caseback_binding(listing: str) -> bool:
-    """True if `list-keys` output is a conditional binding created by caseback."""
-    return "#{client_tty}" in listing and "send-keys -H 1c" in listing
 
 
 def passed_env(names: Iterable[str] = BASE_ENV) -> list[str]:

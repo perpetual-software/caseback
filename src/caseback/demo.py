@@ -42,7 +42,7 @@ def _activity(
     branch: str,
     context: int,
     peak: int,
-    window: int = 200_000,
+    window: int = 0,  # 0: unknown, as Claude Code and agy leave it
     tools: dict[str, int],
     errors: int,
     files: list[str],
@@ -170,7 +170,6 @@ def sessions(now: float, home: str, started: float | None = None, tick: int = 0)
     )  # fmt: skip
     background.activity = _activity(
         t0, model="claude-opus-5-5", branch="pricing-v2", context=412_000, peak=430_000,
-        window=1_000_000,
         tools={"Read": 88, "Edit": 41, "Bash": 33, "Agent": 4, "Grep": 27, "Glob": 9}, errors=0,
         files=["src/pricing/client.ts", "src/checkout/cart.ts", "src/checkout/summary.tsx",
                "src/checkout/cart.test.ts"],
@@ -227,7 +226,6 @@ def peer_sessions(now: float, home: str, started: float | None = None) -> list[S
     )  # fmt: skip
     background.activity = _activity(
         t0, model="gemini-4-neon", branch="pricing-v2", context=412_000, peak=430_000,
-        window=1_000_000,
         tools={"read_file": 88, "edit_file": 41, "run_command": 33, "invoke_subagent": 4},
         errors=0,
         files=["src/pricing/client.ts", "src/checkout/cart.ts", "src/checkout/summary.tsx",

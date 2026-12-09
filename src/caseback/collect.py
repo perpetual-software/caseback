@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 
 from caseback.agents.base import Agent
 from caseback.agents.io import git_branch
@@ -39,12 +40,15 @@ def gather(agents: Sequence[Agent], now: float, problems: dict[str, str] | None 
                 snap.limits.append(limits)
         if errors:
             snap.problems[agent.name] = "; ".join(errors)
-    # Fill git branch uniformly for any adapter that doesn't record it in its own files
+    # The git branch, for adapters whose agent doesn't record it (agy): read from
+    # .git/HEAD on every refresh, so a branch switch shows. Set on a copy: the
+    # adapter keeps its own activity, and would otherwise never be asked again.
     branches: dict[str, str] = {}
     for s in snap.sessions:
         if s.activity is not None and not s.activity.git_branch and s.cwd:
             if s.cwd not in branches:
                 branches[s.cwd] = git_branch(s.cwd)
-            s.activity.git_branch = branches[s.cwd]
+            if branches[s.cwd]:
+                s.activity = replace(s.activity, git_branch=branches[s.cwd])
     snap.sessions = sort_sessions(snap.sessions)
     return snap

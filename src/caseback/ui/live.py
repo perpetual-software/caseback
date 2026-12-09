@@ -15,6 +15,7 @@ up from the past, in a tmux pane of its own (see `caseback.launch`).
 
 from __future__ import annotations
 
+import copy
 import os
 import select
 import shutil
@@ -48,9 +49,7 @@ HELP_TMUX_WIDE = (
 )
 HELP_TMUX_NARROW = "⏎ jump in  n new  r resume  c compact  / filter  ? help  q quit"
 HELP_PICK = "type to filter   ↑↓/^N^P select   ⏎ start   esc back/cancel"
-HELP_FOLDERS = (
-    "type to filter or path (~/…)   tab open folder   ↑↓ select   ⏎ start   esc cancel"
-)
+HELP_FOLDERS = "type to filter or path (~/…)   tab open folder   ↑↓ select   ⏎ start   esc cancel"
 HELP_FILTER = "type to filter sessions   ⏎ keep   esc clear"
 FRAME_SECONDS = 0.25  # spinner rate; also poll granularity
 HOLD_SECONDS = 20  # after a key press, the cards keep their order this long
@@ -222,6 +221,7 @@ class LiveView:
         self._dirty = True
         self._resized = False
         self._fetch_lock = threading.Lock()
+        self._load_lock = threading.Lock()  # one load at a time: adapters aren't thread-safe
         self._fetched: Snapshot | None = None
         self._fetch_thread: threading.Thread | None = None
 
@@ -235,7 +235,16 @@ class LiveView:
         return self.snapshot.sessions
 
     def refresh(self, now: float) -> None:
-        self._apply_snapshot(self.load(now))
+        with self._load_lock:  # waits for a background load, then makes it out of date
+            snap = self._load(now)
+            with self._fetch_lock:
+                self._fetched = None
+        self._apply_snapshot(snap)
+
+    def _load(self, now: float) -> Snapshot:
+        """A snapshot of our own: adapters keep updating the objects they return, and
+        the screen mustn't be drawn from them while a background load changes them."""
+        return copy.deepcopy(self.load(now))
 
     def _start_async_refresh(self, now: float) -> None:
         """Fetch the next snapshot on a worker thread so slow adapters never stall keys."""
@@ -243,9 +252,10 @@ class LiveView:
             return
 
         def worker() -> None:
-            snap = self.load(now)
-            with self._fetch_lock:
-                self._fetched = snap
+            with self._load_lock:  # handed over before the lock goes: refresh() then drops it
+                snap = self._load(now)
+                with self._fetch_lock:
+                    self._fetched = snap
 
         self._fetch_thread = threading.Thread(target=worker, daemon=True)
         self._fetch_thread.start()
@@ -631,9 +641,7 @@ class LiveView:
             lines.append(" " + p.fit([("   nothing matches", t.MUTED)], cols - 2))
         return lines[:view]
 
-    def footer(
-        self, cols: int, total: int, view: int, order: list[str] | None = None
-    ) -> str:
+    def footer(self, cols: int, total: int, view: int, order: list[str] | None = None) -> str:
         p = self.painter
         where = ""
         if total > view:
@@ -837,9 +845,7 @@ class LiveView:
                         tick += 1
                 timeout = FRAME_SECONDS if self._has_busy_spinner() else min(1.0, self.interval)
                 try:
-                    ready, _, _ = select.select(
-                        [sys.stdin] if interactive else [], [], [], timeout
-                    )
+                    ready, _, _ = select.select([sys.stdin] if interactive else [], [], [], timeout)
                 except InterruptedError:
                     continue
                 if ready and not all(self.handle(k, frame, view) for k in read_keys(fd)):

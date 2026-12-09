@@ -151,7 +151,6 @@ class Transcript:
         if fresh or cached:
             a.context_tokens = fresh + cached
             a.peak_context_tokens = max(a.peak_context_tokens, a.context_tokens)
-        a.context_window = _context_window(a.model_id, a.peak_context_tokens)
         said = str(d.get("content") or "").strip()
         if said:
             self._event(ts, "said", said)
@@ -181,16 +180,6 @@ class Transcript:
 
     def _event(self, ts: float, kind: EventKind, text: str) -> None:
         self.activity.recent.append(Event(ts, kind, text))
-
-
-def _context_window(model_id: str, peak: int) -> int:
-    """Known context window sizes for models Antigravity CLI serves; 0 if unknown."""
-    lower = model_id.lower()
-    if lower.startswith("gemini") or peak > 200_000:
-        return 1_000_000
-    if "claude" in lower:
-        return 200_000
-    return 0
 
 
 def _int(value: object) -> int:
