@@ -9,7 +9,8 @@
 [![MIT licence](https://img.shields.io/badge/licence-MIT-6366F1)][licence]
 
 caseback shows every coding-agent session on your machine in one terminal view, live:
-which one needs you, what each is doing, and how full its context is.
+which one needs you, what each is doing, and how full its context is. With tmux, it's also
+where you work from: jump into a session, come back, and start new ones from the same screen.
 
 > **Why "caseback"?** It's a watchmaking term. Most watches have a solid metal back, but
 > some have an *exhibition caseback*: a glass window that lets you watch the movement work.
@@ -26,7 +27,8 @@ added without changing the rest of caseback ([supported agents](#supported-agent
 
 If you run several agent sessions at once, you spend a lot of time cycling through
 terminals to find the one waiting on a permission prompt, or the one that finished an hour
-ago. caseback puts them side by side and sorts them so the sessions that need you come first.
+ago. caseback puts them side by side and sorts them so the sessions that need you come first,
+and with tmux, `Enter` takes you straight to one.
 
 ## What it shows
 
@@ -107,56 +109,58 @@ Run `caseback --help` for the rest.
 | `PgUp` `PgDn`  | Scroll                                            |
 | `q`            | Quit                                              |
 
-### Jump in and out (tmux)
+Cards stay in place while you move between them. caseback re-sorts them 20 seconds after
+your last key press, so whoever needs you most comes back to the top.
 
-If your agents run in [tmux] panes, caseback can be the one screen you work from. Select a
-session and press `Enter`:
+### Work from one screen (tmux)
 
-- **caseback in a tmux window of its own:** the session's pane moves onto the
-  right half of caseback's window and you're in it, with caseback still on the left. The
-  next `Enter` swaps another session in, and the one it replaces goes back to where the new
-  one was. To come back, click caseback or press `Ctrl-\`. Press `Ctrl-\` again to
-  widen the list to the full window, and once more (or `Enter`) to split it again. The
-  session keeps running either way.
-- **caseback outside tmux** (with `--here`, or when tmux isn't running yet): your terminal
-  switches into tmux, showing the session's pane zoomed to fill the window. `Ctrl-\` (or
-  `Ctrl-b d`) comes back to caseback.
+If you use [tmux], caseback becomes the one screen you work from: jump into a session, come
+back, and start new ones.
 
-You don't need to set this up. Start `caseback` anywhere while tmux is running and it opens
-in a tmux window of its own, in the tmux session you used last, and takes your terminal
-there. Detach and it keeps running; start `caseback` again and you're back in the same window.
+**Getting there.** Start `caseback` while tmux is running and it opens in a tmux window of
+its own, in the tmux session you used last, and takes your terminal there. Detach and it
+keeps running; start `caseback` again and you're back in the same window. `--here` keeps it
+in the terminal you started it from.
 
-While you move between cards they stay in place; caseback re-sorts them 20 seconds after
-your last key press. When you come back, the session that needs you most is selected, so `Enter` takes you
-straight to the next one. If caseback can't be seen, it says on tmux's status line when
-another session needs you or finishes. A session that finishes while you're in it, or
-beside caseback, isn't marked *done*: you saw it.
+**In and out.** Select a session and press `Enter`. Its pane moves onto the right half of
+caseback's window, and you're in it. The next `Enter` swaps another session in, and the one
+it replaces goes back to where the new one was. To come back, click caseback or press
+`Ctrl-\`. Press `Ctrl-\` again to widen the list to the full window, and once more (or
+`Enter`) to split it again. Sessions keep running throughout. When you come back, the
+session that needs you most is selected, so `Enter` takes you straight to the next one.
 
-`Ctrl-\` is a key Claude Code leaves alone. caseback binds it in tmux only while it runs,
-only for the terminal you use caseback from, and never if you've bound it yourself; in any
-other terminal the key does what it always did.
-
-caseback finds each session's pane by its terminal, so this works for any agent, however
-you started it. Sessions outside tmux, such as the Claude desktop app's, show their details
-instead.
-
-### Start sessions from caseback
-
-Press `n` to start a new session, or `r` to pick up a past conversation. Type to narrow the
-list, then press `Enter`:
+**New sessions.** Press `n` to start a new session, or `r` to pick up a past conversation.
+Type to narrow the list, then press `Enter`.
 
 - **`n`** offers the folder you started caseback in, then the folders you've worked in lately.
 - **`r`** offers your recent conversations by title, newest first, leaving out any already
   running. For Claude Code this runs `claude --resume <id>` in the folder the conversation
   began in.
 
-The new session opens in a tmux pane on caseback's right, and you're in it. The session that
-was there moves to a tmux window of its own, so nothing is closed. Started outside tmux,
-caseback moves into tmux first, starting tmux if it isn't running. With `--here`, the session
-opens in a tmux window of its own instead, and `Ctrl-\` comes back.
+The new session opens on caseback's right, and you're in it. If the agent exits with an
+error, its pane stays open until you press `Enter`, so you can read why. With no sessions
+running, caseback says how to start one.
 
-If the agent exits with an error, its pane stays open until you press `Enter`, so you can
-read why. With no sessions running, caseback says how to start one.
+**Nothing is closed.** A session that caseback moves out of the way goes to a tmux window
+of its own, named after it. When you quit caseback, its window is named after the session
+left in it.
+
+**While you're away.** If caseback can't be seen, tmux's status line says when another
+session needs you or finishes. A session that finishes while you're in it, or beside
+caseback, isn't marked *done*: you saw it.
+
+**Which sessions.** caseback finds each session's pane by its terminal, so this works for any
+agent, however you started it. A session running outside tmux, in a plain terminal tab, says
+*not in tmux* on its card, and `Enter` shows its details instead.
+
+**Outside tmux.** With `--here`, or if tmux isn't running when caseback starts, `Enter`
+switches your terminal into tmux, showing the session's pane zoomed to fill the window, and
+`Ctrl-\` (or `Ctrl-b d`) comes back. `n` and `r` move caseback into tmux first, starting tmux
+if needed; with `--here` the new session gets a tmux window of its own instead.
+
+**About `Ctrl-\`.** Claude Code leaves this key alone. caseback binds it in tmux only while it
+runs, only for the terminal you use caseback from, and never if you've bound it yourself; in
+any other terminal the key does what it always did.
 
 ### Plan usage limits
 
@@ -197,16 +201,18 @@ long sessions.
 ### What it touches
 
 - **No network.** caseback makes no network requests.
-- **Read-only.** caseback never writes to an agent's files, and never types into a
-  session. It starts a session only when you press `n` or `r`, by running the agent's own
-  command (`claude`, or `claude --resume <id>`) in a new tmux pane. `caseback claude statusline`
-  writes one file of its own: `~/.cache/caseback/claude/limits.json`.
+- **Agents' files are read, never written.** caseback never writes to an agent's files and
+  never types into a session. It starts a session only when you press `n` or `r`, by running
+  the agent's own command (`claude`, or `claude --resume <id>`) in a new tmux pane.
+  `caseback claude statusline` writes one file of its own:
+  `~/.cache/caseback/claude/limits.json`.
 - **No credentials.** Claude Code keeps credentials in `*.key` files next to the session
   files. caseback never opens them.
-- **tmux, when you jump.** `Enter` asks tmux to move or zoom the session's pane and take
-  you to it, `n` and `r` ask it for a new pane, caseback binds `Ctrl-\` while it runs inside
-  tmux, and it shows short messages on tmux's status line. Messages are sent
-  as plain text, so a session's title can't run tmux commands or restyle the status line.
+- **tmux, when you use it.** caseback asks tmux to move, zoom, swap and open panes, names the
+  windows it moves sessions into, marks its own pane (a `@caseback` pane option) so it can
+  find itself again, binds `Ctrl-\` while it runs inside tmux, and shows short messages on
+  tmux's status line. Messages and window names are sent as plain text, so a session's title
+  can't run tmux commands or restyle the status line.
 - **Safe display.** All text is stripped of control characters before it is drawn, so a
   tool's output can't send escape sequences to your terminal.
 

@@ -6,22 +6,35 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - unreleased
+
+One screen to work from: jump into sessions, come back, and start new ones (with tmux).
+
 ### Added
 
-- Jump in and out of sessions with tmux. With caseback in a tmux window, `Enter` puts the
-  selected session on the right half, beside caseback; from outside tmux it takes you into
-  the session's pane, zoomed. Click caseback or press `Ctrl-\` to come back, with the
-  session that needs you most selected. `Space` now shows details.
-  Pressed on caseback, `Ctrl-\` widens the list to the full window, or splits it again.
-- Start sessions from caseback: `n` starts a new one in a recent folder, `r` picks up a past
-  conversation by its title. Each opens in a tmux pane beside caseback. With no sessions
-  running, caseback says how to start one.
-- Started outside tmux while tmux is running, caseback opens in a tmux window of its own
-  (or goes back to the one already open). `--here` keeps it where it is.
-- While you move between cards, they keep their order. caseback re-sorts 20 seconds after
-  your last key press, or when you come back from a session.
+- `Enter` jumps into the selected session. With caseback in a tmux window, the session's
+  pane moves onto the right half, beside caseback; the next `Enter` swaps another one in.
+  Click caseback or press `Ctrl-\` to come back, with the session that needs you most
+  selected. Pressed on caseback, `Ctrl-\` widens the list to the full window, or splits it
+  again. Outside tmux, `Enter` takes your terminal into the session's pane, zoomed.
+- `n` starts a new session in a recent folder, and `r` picks up a past conversation by its
+  title (`claude --resume`). Each opens beside caseback. If the agent fails to start, its
+  pane stays open so you can read why. With no sessions running, caseback says how to start
+  one.
+- Started outside tmux while tmux is running, caseback opens in a tmux window of its own, or
+  goes back to the one it is already running in. `--here` keeps it where it is.
 - When caseback is out of sight, tmux's status line says when another session needs you or
   finishes.
+- Sessions with no tmux pane say *not in tmux* on their card.
+- Windows that caseback moves sessions into are named after them.
+- Adapters can say how to start and resume their agent's sessions (`start_command`,
+  `resume_command`) and list past conversations (`recent`). All three are optional.
+
+### Changed
+
+- `Space` shows a session's details; `Enter` shows them only when there's no pane to jump to.
+- Cards keep their order while you move between them. caseback re-sorts 20 seconds after
+  your last key press, or when you come back from a session.
 - A session that finishes while you're in it, or beside caseback, isn't marked *done*.
 
 ## [0.2.0] - 2026-12-09
@@ -79,7 +92,8 @@ First release.
 - `--once` and `--json` snapshots, and a `--demo` mode with made-up sessions.
 - Keyboard navigation, a details view, and opening a session's folder.
 
-[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/perpetual-software/caseback/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/perpetual-software/caseback/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/perpetual-software/caseback/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/perpetual-software/caseback/releases/tag/v0.1.0

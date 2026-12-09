@@ -6,6 +6,8 @@ from datetime import UTC
 import pytest
 
 from caseback import __version__, demo
+from caseback.collect import gather
+from caseback.demo import DemoAgent
 from caseback.model import Event, LimitWindow, Session, Snapshot, Status, UsageLimits, WaitReason
 from caseback.ui.text import Painter, width
 from caseback.ui.view import Context, build, render
@@ -185,3 +187,14 @@ def test_no_field_can_inject_escape_sequences() -> None:
             plain = re.sub(r"\x1b\[[0-9;]*m", "", line)  # our own colour codes
             assert not re.search(r"[\x00-\x1f\x7f-\x9f]", plain), repr(line)
             assert width(line) == 120
+
+
+def test_a_session_with_no_tmux_pane_says_so() -> None:
+    snap = gather([DemoAgent(home="/home/dev", started=NOW)], NOW)
+    key = snap.sessions[0].key
+    ctx = Context(now=NOW, width=100, home="/home/dev", painter=Painter(color=False))
+    assert "not in tmux" not in "\n".join(build(snap, ctx).body)
+    ctx.untracked = {key}
+    body = build(snap, ctx)
+    first, last = body.spans[key]
+    assert "not in tmux" in "\n".join(body.body[first : last + 1])

@@ -308,7 +308,7 @@ class LiveView:
             now=time.time(), width=cols - 1, home=str(Path.home()), painter=self.painter,
             tick=tick, context_window=self.context_window, selected=self.selected,
             expanded=self.expanded, done=frozenset(self.done),
-            held=self.order if time.time() < self.hold_until else (),
+            held=self.order if time.time() < self.hold_until else (), untracked=self.untracked(),
         )  # fmt: skip
         frame = build(self.snapshot, ctx)
         self.order = frame.order
@@ -337,6 +337,13 @@ class LiveView:
         sys.stdout.write("\x1b[H" + "\x1b[K\n".join(lines) + "\x1b[K\x1b[J")
         sys.stdout.flush()
         return frame, view
+
+    def untracked(self) -> set[str]:
+        """Running sessions Enter can't jump to, when tmux is running to jump with."""
+        tmux = self.tmux
+        if tmux is None or not tmux.running:
+            return set()
+        return {s.key for s in self.sessions if s.alive and s.pid > 0 and s.key not in tmux.panes}
 
     def picker_lines(self, picker: Picker, cols: int, view: int) -> list[str]:
         p = self.painter

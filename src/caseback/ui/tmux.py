@@ -139,6 +139,7 @@ class Tmux:
         self.bound_for: str | None = None  # the client it takes back
         self.yours = False  # you bound the back key yourself, so caseback never does
         self.marked: str | None = None  # the pane marked as caseback's
+        self.labels: dict[str, str] = {}  # pane id -> the name of the session in it
         self._prefix = ""
 
     @classmethod
@@ -182,6 +183,7 @@ class Tmux:
         live = [s for s in sessions if s.alive and s.pid > 0]
         ttys = self.ttys([s.pid for s in live]) if by_tty else {}
         self.panes = {s.key: by_tty[t] for s in live if (t := ttys.get(s.pid, "")) in by_tty}
+        self.labels = {self.panes[s.key].id: s.label for s in live if s.key in self.panes}
 
         clients = self.run(["list-clients", "-F", "#{client_tty}\t#{pane_id}"]) if by_tty else None
         self.clients = {}
@@ -255,7 +257,10 @@ class Tmux:
             self.run(["resize-pane", "-Z", "-t", own.id])  # unzoom, to make room
         if target.window != own.window:
             if self.staged and self.staged != target.id:
+                alone = [p for p in self.layout.values() if p.window == target.window] == [target]
                 moved = self.run(["swap-pane", "-s", target.id, "-t", self.staged])
+                if moved is not None and alone:
+                    self.name_window(target.window, self.staged)  # it now holds that session
             else:
                 moved = self.run(["join-pane", "-h", "-l", "50%", "-s", target.id, "-t", own.id])
             if moved is None:
@@ -276,7 +281,8 @@ class Tmux:
         if own.window in self.zoomed:
             self.run(["resize-pane", "-Z", "-t", own.id])
         if self.staged in self.layout and self.layout[self.staged].window == own.window:
-            self.run(["break-pane", "-d", "-s", self.staged])  # to a window of its own
+            # to a window of its own, named after its session
+            self.run(["break-pane", "-d", "-s", self.staged, *self.name_option(self.staged)])
         made = self.run(
             ["split-window", "-h", "-l", "50%", "-t", own.id, "-c", start.cwd,
              "-P", "-F", "#{pane_id}", *passed_env(start.env), "sh", "-c", start.line]
@@ -338,9 +344,24 @@ class Tmux:
         """caseback is quitting: tidy up what it changed in tmux."""
         self.unbind_back()
         own = self.own
-        if own is not None and own.window in self.own_window:
-            # the session left beside caseback names the window from now on
+        if own is None or own.window not in self.own_window:
+            return
+        # the window is the session's now: name it after the session left in it
+        if not (self.staged and self.name_window(own.window, self.staged)):
             self.run(["set-option", "-w", "-t", own.window, "automatic-rename", "on"])
+
+    def window_name(self, pane: str) -> str | None:
+        """A tmux window name for the session in `pane`, if it is one."""
+        label = clean(self.labels.get(pane, ""), 30).replace("#", "").strip()
+        return label or None
+
+    def name_option(self, pane: str) -> list[str]:
+        name = self.window_name(pane)
+        return ["-n", name] if name else []
+
+    def name_window(self, window: str, pane: str) -> bool:
+        name = self.window_name(pane)
+        return name is not None and self.run(["rename-window", "-t", window, name]) is not None
 
     def unbind_back(self) -> None:
         if self.bound:

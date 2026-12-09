@@ -389,7 +389,40 @@ def test_on_quit_the_window_is_handed_back_to_its_session() -> None:
     tmux = make(server)
     tmux.refresh(SESSIONS)
     tmux.leave()
-    assert ["set-option", "-w", "-t", "@2", "automatic-rename", "on"] in server.calls
+    assert server.calls[-1] == ["rename-window", "-t", "@2", "s100"]  # its session's name
+
+
+def test_on_quit_a_window_with_no_known_session_names_itself() -> None:
+    server = FakeServer([
+        pane("%7", YOU, "@2", name="caseback"), pane("%1", "/dev/ttys077", "@2", name="caseback"),
+    ])  # fmt: skip
+    tmux = make(server)
+    tmux.refresh(SESSIONS)
+    tmux.leave()
+    assert server.calls[-1] == ["set-option", "-w", "-t", "@2", "automatic-rename", "on"]
+
+
+def test_a_session_moved_to_a_window_of_its_own_names_it() -> None:
+    server = FakeServer([
+        pane("%7", YOU, "@2", name="caseback"), pane("%1", "/dev/ttys001", "@2", name="caseback"),
+    ], clients=["/dev/ttys090\t%7"])  # fmt: skip
+    tmux = make(server)
+    tmux.refresh(SESSIONS)
+    start = tmux_module.Start("x", "/w")
+    assert tmux.start_beside(start) == "/dev/ttys090"
+    assert ["break-pane", "-d", "-s", "%1", "-n", "s100"] in server.calls
+
+
+def test_a_swap_into_a_lone_window_renames_it_after_its_new_session() -> None:
+    server = FakeServer([
+        pane("%7", YOU, "@2", name="caseback"), pane("%1", "/dev/ttys001", "@2", name="caseback"),
+        pane("%2", "/dev/ttys002", "@4", name="s200"),
+    ], clients=["/dev/ttys090\t%7"])  # fmt: skip
+    tmux = make(server)
+    tmux.refresh(SESSIONS)
+    assert tmux.beside("x:s200") == "/dev/ttys090"
+    assert ["swap-pane", "-s", "%2", "-t", "%1"] in server.calls
+    assert ["rename-window", "-t", "@4", "s100"] in server.calls
 
 
 def test_your_own_back_key_is_looked_up_once() -> None:
