@@ -38,7 +38,8 @@ from caseback.ui.text import (
 )
 
 SPARK_MINUTES = 30
-TWO_COLUMNS_FROM = 190  # terminal width at which cards sit side by side
+TWO_COLUMNS_FROM = 160  # terminal width at which cards sit side by side
+NARROW_CARD = 62  # inner card width below which sparkline moves out of the ctx row
 STALE_LIMITS = 15 * 60
 WAIT_LABELS = {  # what a waiting session needs from you: glyph, words
     WaitReason.PERMISSION: ("⏸", "needs permission"),
@@ -56,13 +57,17 @@ class Context:
     painter: Painter
     tick: int = 0  # animation frame
     tz: tzinfo | None = None  # None: local time
-    context_window: int = 0  # 0: what the agent reports, else a guess from the peak seen
+    context_window: int = 0  # 0: use what the agent reports (no guessed denominator)
     show_agent: bool = False  # name each session's agent (set when several are on screen)
     selected: str | None = None
     expanded: set[str] = field(default_factory=set)
     done: Collection[str] = ()  # sessions seen to finish that the viewer hasn't looked at yet
     held: Sequence[str] = ()  # an order to keep (the viewer is moving around); new ones go last
     untracked: Collection[str] = ()  # running sessions with no tmux pane to jump to
+    compact: bool = False  # 3-line summary cards so more sessions fit on screen
+    animate: bool = True  # animate busy spinners
+    filter_text: str = ""  # active live filter, shown in the header
+    order_held: bool = False  # subtle cue that auto-sorting is paused while browsing
 
     def clock(self, ts: float, fmt: str) -> str:
         return datetime.fromtimestamp(ts, self.tz).strftime(fmt)
@@ -125,12 +130,10 @@ def brand(text: str, painter: Painter) -> str:
 
 
 def window_for(activity: Activity, configured: int) -> int:
-    """The context window to measure against: the user's, the agent's, or a guess."""
-    if configured:
+    """The context window to measure against: the user's or the agent's; 0 if unknown."""
+    if configured > 0:
         return configured
-    if activity.context_window:
-        return activity.context_window
-    return 1_000_000 if activity.peak_context_tokens > 200_000 else 200_000
+    return max(activity.context_window, 0)
 
 
 # ── card ────────────────────────────────────────────────────────────────────
@@ -141,7 +144,7 @@ def card(s: Session, cells: int, ctx: Context) -> list[str]:
     """One session as a box exactly `cells` wide."""
     p = ctx.painter
     colour, glyph = t.STATUS_STYLE[s.status]
-    if s.status is Status.BUSY:
+    if s.status is Status.BUSY and ctx.animate:
         glyph = t.SPINNER[ctx.tick % len(t.SPINNER)]
     state = (s.raw_status or "unknown") if s.status is Status.OTHER else s.status.value
     done = is_done(s, ctx)
@@ -176,11 +179,46 @@ def card(s: Session, cells: int, ctx: Context) -> list[str]:
     fill = cells - sum(width(x) for x, _ in left + right)
     top = p.join([*left, (h * max(fill, 0), border), *right])
 
-    rows = _card_rows(s, inner, ctx, colour)
+    if ctx.compact and s.key not in ctx.expanded:
+        rows = _compact_card_rows(s, ctx, colour)
+    else:
+        rows = _card_rows(s, inner, ctx, colour)
     lines = [top]
     lines += [f"{p.paint(v, border)} {_fit(p, row, inner)} {p.paint(v, border)}" for row in rows]
     lines.append(p.paint(f"{bl}{h * (cells - 2)}{br}", border))
     return lines
+
+
+def _compact_card_rows(s: Session, ctx: Context, colour: str) -> list[Row]:
+    """One dense line for compact mode: where it is, context %, and what it needs/does."""
+    a = s.activity
+    row: list[Seg] = [(short_home(s.cwd, ctx.home), t.ACCENT)]
+    if a and a.git_branch and a.git_branch != "HEAD":
+        row += [(" ⎇ ", t.MUTED), (clean(a.git_branch), t.TEXT)]
+    if a and a.peak_context_tokens:
+        window = window_for(a, ctx.context_window)
+        if window:
+            frac = a.context_tokens / window
+            row += [("  ", ""), (f"{frac * 100:.0f}%", t.level(frac))]
+        else:
+            row += [("  ", ""), (f"ctx {tokens(a.context_tokens)}", t.TEXT)]
+    if s.key in ctx.untracked:
+        row += [("  not in tmux", t.MUTED)]
+    if s.status is Status.WAITING:
+        glyph, words = WAIT_LABELS[s.waiting_for or WaitReason.INPUT]
+        row += [("  ", ""), (f"{glyph} {words}", t.bold(colour))]
+        detail = (a.waiting_on if a else "") or (a.last_action if a else "")
+        if detail:
+            row += [(" ", ""), (clean(detail), t.TEXT)]
+    elif a is None:
+        note = "no conversation yet" if s.status is Status.NEW else "no activity found"
+        row += [("  ", ""), (note, t.MUTED)]
+    elif a.last_action:
+        style = t.TEXT if s.status is Status.BUSY else t.MUTED
+        row += [("  ↳ ", colour), (clean(a.last_action), style)]
+    elif a.last_prompt:
+        row += [("  ❯ ", t.ACCENT), (clean(a.last_prompt), t.TEXT)]
+    return [row]
 
 
 def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
@@ -210,24 +248,45 @@ def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
         return rows
 
     # ctx ━━━━━━━───── 74k/200k     ··▂▅█▃· 30m   (each half only if the agent reports it)
+    show_spark = inner >= NARROW_CARD
     spark_cells = min(SPARK_MINUTES, max(inner // 4, 10))
     spark: list[Seg] = []
-    if a.tools or a.tool_calls_per_minute:
+    if show_spark and (a.tools or a.tool_calls_per_minute):
         spark = [*sparkline(a.sparkline(spark_cells, ctx.now)), (f" {spark_cells}m", t.MUTED)]
     if a.peak_context_tokens:
         window = window_for(a, ctx.context_window)
-        gauge_cells = max(inner - spark_cells - 30, 8)
-        rows.append(
-            [
+        if window:
+            reserved = (spark_cells + 30) if spark else 20
+            gauge_cells = max(inner - reserved, 8)
+            ctx_row: list[Seg] = [
                 ("ctx ", t.MUTED),
                 *gauge(a.context_tokens / window, gauge_cells),
                 (f" {tokens(a.context_tokens)}/{tokens(window)}".ljust(12), t.TEXT),
-                ("   ", ""),
-                *spark,
             ]
-        )
-    elif spark:
-        rows.append([("activity ", t.MUTED), *spark])
+            if spark:
+                ctx_row += [("   ", ""), *spark]
+            rows.append(ctx_row)
+        else:
+            ctx_row = [("ctx ", t.MUTED), (tokens(a.context_tokens), t.TEXT)]
+            if a.peak_context_tokens > a.context_tokens:
+                ctx_row += [
+                    (" (peak ", t.MUTED),
+                    (tokens(a.peak_context_tokens), t.TEXT),
+                    (")", t.MUTED),
+                ]
+            if spark:
+                ctx_row += [("   ", ""), *spark]
+            rows.append(ctx_row)
+    elif a.tools or a.tool_calls_per_minute:
+        cells_for_spark = min(SPARK_MINUTES, max(inner - 14, 6))
+        if cells_for_spark >= 6:
+            rows.append(
+                [
+                    ("activity ", t.MUTED),
+                    *sparkline(a.sparkline(cells_for_spark, ctx.now)),
+                    (f" {cells_for_spark}m", t.MUTED),
+                ]
+            )
 
     if a.last_prompt:
         ago = f"  {duration(ctx.now - a.last_prompt_at)} ago" if a.last_prompt_at else ""
@@ -278,19 +337,33 @@ def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
 
     tok = a.tokens
     stats: list[Seg] = []
-    if tok.output or tok.cache_read or tok.cache_write:
-        stats += [
-            ("Σ ", t.TOKENS), ("out ", t.MUTED), (tokens(tok.output), t.TEXT),
-            ("  cache ", t.MUTED), (tokens(tok.cache_read), t.TEXT), (" read ", t.MUTED),
-            (tokens(tok.cache_write), t.TEXT), (" write  ", t.MUTED),
-        ]  # fmt: skip
+    if tok.input or tok.output or tok.cache_read or tok.cache_write:
+        stats.append(("Σ ", t.TOKENS))
+        if tok.output:
+            stats += [("out ", t.MUTED), (tokens(tok.output), t.TEXT), ("  ", "")]
+        elif tok.input:
+            stats += [("in ", t.MUTED), (tokens(tok.input), t.TEXT), ("  ", "")]
+        if tok.cache_read or tok.cache_write:
+            stats.append(("cache: ", t.MUTED))
+            cache_parts: list[list[Seg]] = []
+            if tok.cache_read:
+                cache_parts.append([("read ", t.MUTED), (tokens(tok.cache_read), t.TEXT)])
+            if tok.cache_write:
+                cache_parts.append([("write ", t.MUTED), (tokens(tok.cache_write), t.TEXT)])
+            for i, part in enumerate(cache_parts):
+                if i:
+                    stats.append((", ", t.MUTED))
+                stats += part
+            stats.append(("  ", ""))
+        elif tok.output and tok.input:
+            stats += [("in ", t.MUTED), (tokens(tok.input), t.TEXT), ("  ", "")]
     if a.turn_durations_ms:
         turns = a.turn_durations_ms
         avg = sum(turns) / len(turns) / 1000
         stats += [
             ("turns ", t.MUTED), (str(len(turns)), t.TEXT),
-            (" avg ", t.MUTED), (duration(avg), t.TEXT),
-            (" last ", t.MUTED), (duration(turns[-1] / 1000), t.TEXT),
+            ("  avg ", t.MUTED), (duration(avg), t.TEXT),
+            ("  last ", t.MUTED), (duration(turns[-1] / 1000), t.TEXT),
         ]  # fmt: skip
     if stats:
         rows.append(stats)
@@ -343,29 +416,133 @@ def _expanded_rows(s: Session, a: Activity, ctx: Context) -> list[Row]:
 
 
 # ── header ──────────────────────────────────────────────────────────────────
-def _limits_row(limits: UsageLimits, ctx: Context) -> list[Seg]:
-    if ctx.show_agent:
-        segs: list[Seg] = [
-            ("◷ ", t.bold(t.fg(222))),
-            (limits.agent_name, t.bold(t.agent_colour(limits.agent))),
-        ]
+def _segs_width(segs: list[Seg]) -> int:
+    return sum(width(text) for text, _ in segs)
+
+
+def _limit_window_segs(
+    w_label: str,
+    used_percent: float,
+    resets_at: float,
+    ctx: Context,
+    *,
+    mode: str,
+    label_w: int,
+    pct_w: int,
+) -> list[Seg]:
+    """One window cell in a usage-limits row (`full`, `medium`, or `tight`)."""
+    pad_label = " " * max(label_w - width(w_label), 0)
+    segs: list[Seg] = [(f"{w_label}{pad_label} ", t.bold(t.TEXT))]
+    if resets_at and resets_at <= ctx.now:
+        if mode == "full":
+            segs += [("reset ✓", t.bold(t.OK)), (f" (was {used_percent:.0f}%)", t.MUTED)]
+        elif mode == "medium":
+            segs.append(("reset ✓", t.bold(t.OK)))
+        else:
+            segs.append(("✓", t.bold(t.OK)))
+        return segs
+    pct_text = f"{used_percent:.0f}%".rjust(pct_w)
+    pct_style = t.bold(t.level(used_percent / 100))
+    if mode == "full":
+        segs += gauge(used_percent / 100, 10)
+        segs.append((f" {pct_text}", pct_style))
+        if resets_at:
+            segs += [
+                ("  ↻ ", t.MUTED),
+                (_when(resets_at, ctx), t.TEXT),
+                (f" ({duration(resets_at - ctx.now)})", t.MUTED),
+            ]
+    elif mode == "medium":
+        segs.append((pct_text, pct_style))
+        if resets_at:
+            segs.append((f" ↻{duration(resets_at - ctx.now)}", t.MUTED))
     else:
-        segs = [("◷ plan", t.bold(t.fg(222)))]
-    for w in limits.windows:
-        segs.append((f"   {w.label} ", t.bold(t.TEXT)))
-        if w.resets_at and w.resets_at <= ctx.now:
-            # the window rolled over since the snapshot; the next reply refreshes it
-            segs += [("reset ✓", t.bold(t.OK)), (f" (was {w.used_percent:.0f}%)", t.MUTED)]
-            continue
-        segs += gauge(w.used_percent / 100, 10)
-        segs.append((f" {w.used_percent:.0f}%", t.bold(t.level(w.used_percent / 100))))
-        if w.resets_at:
-            segs += [("  ↻ ", t.MUTED), (_when(w.resets_at, ctx), t.TEXT),
-                     (f" ({duration(w.resets_at - ctx.now)})", t.MUTED)]  # fmt: skip
-    stale = ctx.now - limits.captured_at
-    if stale > STALE_LIMITS:
-        segs.append((f"   as of {duration(stale)} ago", t.MUTED))
+        segs.append((pct_text, pct_style))
     return segs
+
+
+def _limits_rows(
+    all_limits: Sequence[UsageLimits], ctx: Context, max_cells: int
+) -> list[list[Seg]]:
+    """Format every agent's usage limits as aligned columns across rows."""
+    if not all_limits:
+        return []
+    name_w = max(
+        (width(clean(lim.agent_name)) if ctx.show_agent else width("plan")) for lim in all_limits
+    )
+    max_cols = max(len(lim.windows) for lim in all_limits)
+    label_ws = [
+        max(
+            (width(clean(lim.windows[i].label)) for lim in all_limits if i < len(lim.windows)),
+            default=0,
+        )
+        for i in range(max_cols)
+    ]
+    pct_ws = [
+        max(
+            (
+                len(f"{lim.windows[i].used_percent:.0f}%")
+                for lim in all_limits
+                if i < len(lim.windows)
+            ),
+            default=0,
+        )
+        for i in range(max_cols)
+    ]
+
+    def build_mode(mode: str) -> list[list[Seg]]:
+        gap = "   " if mode == "full" else "  "
+        # First build every window cell so we know each column's width across all rows
+        grid: list[list[list[Seg]]] = []
+        for lim in all_limits:
+            row_cells = [
+                _limit_window_segs(
+                    clean(w.label),
+                    w.used_percent,
+                    w.resets_at,
+                    ctx,
+                    mode=mode,
+                    label_w=label_ws[i],
+                    pct_w=pct_ws[i],
+                )
+                for i, w in enumerate(lim.windows)
+            ]
+            grid.append(row_cells)
+        col_ws = [
+            max((_segs_width(r[i]) for r in grid if i < len(r)), default=0)
+            for i in range(max_cols)
+        ]
+        rows: list[list[Seg]] = []
+        for lim, row_cells in zip(all_limits, grid, strict=True):
+            if ctx.show_agent:
+                agent_text = clean(lim.agent_name)
+                pad = " " * max(name_w - width(agent_text), 0)
+                segs: list[Seg] = [
+                    ("◷ ", t.bold(t.fg(222))),
+                    (agent_text, t.bold(t.agent_colour(lim.agent))),
+                    (pad, ""),
+                ]
+            else:
+                segs = [("◷ plan", t.bold(t.fg(222)))]
+            for i, cell in enumerate(row_cells):
+                segs.append((gap, ""))
+                segs += cell
+                if i < len(row_cells) - 1:
+                    pad_col = col_ws[i] - _segs_width(cell)
+                    if pad_col > 0:
+                        segs.append((" " * pad_col, ""))
+            if mode == "full":
+                stale = ctx.now - lim.captured_at
+                if stale > STALE_LIMITS:
+                    segs.append((f"   as of {duration(stale)} ago", t.MUTED))
+            rows.append(segs)
+        return rows
+
+    for mode in ("full", "medium", "tight"):
+        built = build_mode(mode)
+        if max(_segs_width(r) for r in built) <= max_cells or mode == "tight":
+            return built
+    return []
 
 
 def _when(ts: float, ctx: Context) -> str:
@@ -376,53 +553,96 @@ def _when(ts: float, ctx: Context) -> str:
     return f"{day}{then:%H:%M}"
 
 
+def _status_summary(
+    sessions: list[Session], done: int, counts: Counter[Status], ctx: Context, *, compact: bool
+) -> list[Seg]:
+    if not sessions:
+        return [("no running sessions", t.MUTED)]
+    status: list[Seg] = []
+    waiting = [s.status_since for s in sessions if s.status is Status.WAITING]
+    if waiting:
+        colour, glyph = t.STATUS_STYLE[Status.WAITING]
+        wait_age = duration(ctx.now - min(waiting))
+        if compact:
+            status += [(f"{glyph} {len(waiting)}", t.bold(colour)), (f" ({wait_age})  ", t.MUTED)]
+        else:
+            status += [
+                (f"{glyph} {len(waiting)}", t.bold(colour)),
+                (" need you · ", t.MUTED),
+                (f"longest {wait_age}", t.bold(colour)),
+                ("  ", ""),
+            ]
+    if done:
+        colour, glyph = t.DONE_STYLE
+        status += [(f"{glyph} {done}", t.bold(colour)), (" " if compact else " done  ", t.MUTED)]
+    for st in Status:
+        if counts[st] and st is not Status.WAITING:
+            colour, glyph = t.STATUS_STYLE[st]
+            tail = "  " if compact else f" {st.value}  "
+            status += [(f"{glyph} {counts[st]}", t.bold(colour)), (tail, t.MUTED)]
+    return status
+
+
 def header(snap: Snapshot, ctx: Context) -> list[str]:
     p = ctx.painter
     sessions = snap.sessions
     done = sum(1 for s in sessions if is_done(s, ctx))
     counts = Counter(s.status for s in sessions)
     counts[Status.IDLE] -= done
-    status: list[Seg] = []
-    waiting = [s.status_since for s in sessions if s.status is Status.WAITING]
-    if waiting:
-        colour, glyph = t.STATUS_STYLE[Status.WAITING]
-        status += [
-            (f"{glyph} {len(waiting)}", t.bold(colour)),
-            (" need you · ", t.MUTED),
-            (f"longest {duration(ctx.now - min(waiting))}", t.bold(colour)),
-            ("  ", ""),
-        ]
-    if done:
-        colour, glyph = t.DONE_STYLE
-        status += [(f"{glyph} {done}", t.bold(colour)), (" done  ", t.MUTED)]
-    for st in Status:
-        if counts[st] and st is not Status.WAITING:
-            colour, glyph = t.STATUS_STYLE[st]
-            status += [(f"{glyph} {counts[st]}", t.bold(colour)), (f" {st.value}  ", t.MUTED)]
-    if not sessions:
-        status = [("no running sessions", t.MUTED)]
     clock = ctx.clock(ctx.now, "%H:%M:%S")
     title = f" {brand('caseback', p)} {p.paint(__version__, t.MUTED)}   "
-    room = ctx.width - width(title) - len(clock) - 2
-    line1 = title + p.fit(status, max(room, 0)) + " " + p.paint(clock, t.MUTED) + " "
+    room = max(ctx.width - width(title) - len(clock) - 2, 0)
+    status = _status_summary(sessions, done, counts, ctx, compact=False)
+    if _segs_width(status) > room:
+        status = _status_summary(sessions, done, counts, ctx, compact=True)
+    line1 = title + p.fit(status, room) + " " + p.paint(clock, t.MUTED) + " "
 
     acts = [s.activity for s in sessions if s.activity]
+    out_tok = tokens(sum(a.tokens.output for a in acts))
+    tool_total = str(sum(sum(a.tools.values()) for a in acts))
+    err_total = str(sum(a.errors for a in acts))
+    file_total = str(sum(len(a.files) for a in acts))
     totals: list[Seg] = [
-        ("out ", t.MUTED), (tokens(sum(a.tokens.output for a in acts)), t.TEXT),
-        ("   tools ", t.MUTED), (str(sum(sum(a.tools.values()) for a in acts)), t.TEXT),
-        ("   errors ", t.MUTED), (str(sum(a.errors for a in acts)), t.TEXT),
-        ("   files edited ", t.MUTED), (str(sum(len(a.files) for a in acts)), t.TEXT),
+        ("out ", t.MUTED), (out_tok, t.TEXT),
+        ("   tools ", t.MUTED), (tool_total, t.TEXT),
+        ("   errors ", t.MUTED), (err_total, t.TEXT),
+        ("   files edited ", t.MUTED), (file_total, t.TEXT),
     ]  # fmt: skip
+    watching_segs: list[Seg] = []
     if snap.watching:
-        totals.append(("   watching ", t.MUTED))
+        watching_segs.append(("   watching ", t.MUTED))
         for i, (agent, name) in enumerate(snap.watching_agents):
             colour = t.agent_colour(agent) if len(snap.watching) > 1 else t.TEXT
-            totals += [(", " if i else "", t.MUTED), (name, colour)]
+            watching_segs += [(", " if i else "", t.MUTED), (name, colour)]
     else:
-        totals += [("   no supported agents found on this machine", t.WARN)]
-    lines = [line1, " " + p.fit(totals, ctx.width - 1)]
-    for limits in snap.limits:
-        lines.append(" " + p.fit(_limits_row(limits, ctx), ctx.width - 1))
+        watching_segs += [("   no supported agents found on this machine", t.WARN)]
+    full_totals = totals + watching_segs
+    if _segs_width(full_totals) <= ctx.width - 1:
+        shown_totals = full_totals
+    else:
+        short_totals: list[Seg] = [
+            ("out ", t.MUTED), (out_tok, t.TEXT),
+            ("  tools ", t.MUTED), (tool_total, t.TEXT),
+            ("  err ", t.MUTED), (err_total, t.TEXT),
+            ("  files ", t.MUTED), (file_total, t.TEXT),
+        ]  # fmt: skip
+        shown_totals = (
+            short_totals + watching_segs
+            if _segs_width(short_totals + watching_segs) <= ctx.width - 1 or not snap.watching
+            else short_totals
+        )
+    if ctx.filter_text:
+        shown_totals = [
+            ("filter ", t.MUTED),
+            (clean(ctx.filter_text), t.bold(t.ACCENT)),
+            ("   ", ""),
+            *shown_totals,
+        ]
+    elif ctx.order_held:
+        shown_totals = [*shown_totals, ("   (order held)", t.MUTED)]
+    lines = [line1, " " + p.fit(shown_totals, ctx.width - 1)]
+    for limit_row in _limits_rows(snap.limits, ctx, ctx.width - 1):
+        lines.append(" " + p.fit(limit_row, ctx.width - 1))
     for name, problem in snap.problems.items():
         lines.append(" " + p.fit([("⚠ ", t.ERROR), (f"{name}: ", t.bold(t.ERROR)),
                                   (problem, t.TEXT)], ctx.width - 1))  # fmt: skip

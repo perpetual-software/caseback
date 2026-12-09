@@ -23,15 +23,15 @@ def test_demo_json_has_a_stable_shape(capsys: pytest.CaptureFixture[str]) -> Non
     assert main(["--demo", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["schema_version"] == 1
-    assert data["watching"] == ["Claude Code (demo)"]
+    assert data["watching"] == ["Claude Code (demo)", "Antigravity CLI (demo)"]
     sessions = data["sessions"]
     assert [s["status"] for s in sessions] == ["waiting", "waiting", "busy", "busy", "idle", "new"]
     assert [s["waiting_for"] for s in sessions[:3]] == ["plan", "permission", None]
     assert sessions[0]["activity"]["waiting_on"].startswith("Fix the race")
     assert [s["activity"]["background_agents"] for s in sessions[2:4]] == [2, 0]
     assert sessions[5]["activity"] is None
-    [limits] = data["usage_limits"]
-    assert [w["label"] for w in limits["windows"]] == ["5h", "week"]
+    assert len(data["usage_limits"]) == 2
+    assert [w["label"] for w in data["usage_limits"][0]["windows"]] == ["5h", "week"]
     assert data["problems"] == {}
 
 
@@ -114,3 +114,41 @@ def test_asking_for_an_unknown_agent_is_reported_not_fatal(
     data = json.loads(capsys.readouterr().out)
     assert data["watching"] == []
     assert "no such agent" in data["problems"]["nonesuch"]
+
+
+def test_negative_window_is_rejected() -> None:
+    with pytest.raises(SystemExit):
+        main(["--window", "-100", "--once"])
+
+
+def test_compact_and_no_animation_flags(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["--demo", "--once", "--compact", "--no-animation"]) == 0
+    out = capsys.readouterr().out
+    assert "● BUSY" in out  # static glyph, not spinner
+    assert "caseback" in out
+
+
+def test_no_usage_commands_flag() -> None:
+    from caseback.cli import parse_args
+
+    assert not parse_args([]).no_usage_commands
+    assert parse_args(["--no-usage-commands"]).no_usage_commands
+
+
+def test_agents_reports_unreadable_without_losing_name(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from caseback.agents import registry
+    from caseback.agents.claude import ClaudeCode
+
+    def boom(self: ClaudeCode) -> bool:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(ClaudeCode, "available", boom)
+    spec = registry.AgentSpec("claude", "caseback.agents.claude:ClaudeCode", "built-in")
+    monkeypatch.setattr(registry, "specs", lambda: {"claude": spec})
+    assert main(["agents"]) == 0
+    out = capsys.readouterr().out
+    assert "Claude Code" in out
+    assert "unreadable:" in out
+    assert "statusline" in out

@@ -226,3 +226,97 @@ def test_agent_names_fit_narrow_cards(cells: int) -> None:
     assert all(line.endswith("╮") for line in tops)  # every top line closes its box
     if cells >= 80:
         assert any("Antigravity CLI" in line for line in tops)
+
+
+def test_narrow_60_col_header_keeps_all_usage_limits_and_counts() -> None:
+    text = render(snap(demo_sessions(), demo.plan_limits(NOW)), context(60))
+    lines = text.splitlines()
+    assert "34%" in lines[2]
+    assert "61%" in lines[2]  # both 5h and week limits remain visible
+    assert "● 2" in lines[0]
+    assert "○ 1" in lines[0]  # compact status counts don't clip off
+
+
+def test_compact_cards_and_no_animation() -> None:
+    sessions = demo_sessions()
+    frame = build(snap(sessions), context(80, compact=True, animate=False))
+    # Each compact card is 3 lines tall -> 6 * 3 = 18 body lines
+    assert len(frame.body) == len(sessions) * 3
+    body_text = "\n".join(frame.body)
+    assert "● BUSY" in body_text  # static glyph when animate=False
+    # Expanding a card in compact mode shows full details for that card
+    expanded = build(snap(sessions), context(80, compact=True, expanded={sessions[0].key}))
+    assert len(expanded.body) > len(frame.body)
+
+
+def test_unknown_context_window_and_cacheless_tokens() -> None:
+    s = demo_sessions()[0]
+    assert s.activity is not None
+    s.activity.context_window = 0
+    s.activity.tokens.cache_write = 0
+    text = render(snap([s]), context(100))
+    assert "ctx 61k" in text
+    assert "/200k" not in text
+    assert "0 write" not in text
+
+    # Input-only tokens still display
+    s.activity.tokens.output = 0
+    s.activity.tokens.cache_read = 0
+    s.activity.tokens.input = 4_200
+    text2 = render(snap([s]), context(100))
+    assert "Σ in 4k" in text2
+
+
+def test_two_columns_start_at_160_cols() -> None:
+    sessions = demo_sessions()
+    frame = build(snap(sessions), context(160))
+    first, second = frame.order[:2]
+    assert frame.spans[first][0] == frame.spans[second][0]
+
+
+def test_multi_agent_usage_limit_rows_align_in_columns() -> None:
+    limits = [
+        UsageLimits(
+            "antigravity",
+            "Antigravity CLI",
+            NOW,
+            (
+                LimitWindow("5h", 39.0, NOW + 3 * 3600 + 26 * 60),
+                LimitWindow("week", 9.0, NOW + 6 * 86400 + 22 * 3600),
+            ),
+        ),
+        UsageLimits(
+            "claude",
+            "Claude Code",
+            NOW,
+            (
+                LimitWindow("5h", 8.0, NOW + 4 * 3600 + 21 * 60),
+                LimitWindow("week", 25.0, NOW + 5 * 86400 + 9 * 3600),
+            ),
+        ),
+    ]
+    s = Snapshot(
+        taken_at=NOW,
+        sessions=[],
+        limits=limits,
+        watching=["Antigravity CLI", "Claude Code"],
+        agent_ids=["antigravity", "claude"],
+    )
+    lines = [line for line in render(s, context(120)).splitlines() if "◷" in line]
+    assert len(lines) == 2
+    # Both `5h` and `week` columns start at the exact same horizontal offset across agents
+    assert lines[0].index("5h") == lines[1].index("5h")
+    assert lines[0].index("%") == lines[1].index("%")
+    assert lines[0].index("week") == lines[1].index("week")
+
+
+def test_token_line_uses_unambiguous_label_value_ordering() -> None:
+    s = demo_sessions()[0]
+    assert s.activity is not None
+    text = render(snap([s]), context(100))
+    assert "cache: read 2.1M, write 150k" in text
+    assert "turns 1  avg 52s  last 52s" in text
+    s.activity.tokens.cache_write = 0
+    text_no_write = render(snap([s]), context(100))
+    assert "cache: read 2.1M  " in text_no_write
+    assert "write" not in text_no_write

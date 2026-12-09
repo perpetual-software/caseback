@@ -6,11 +6,12 @@ how to start or resume a session, so `n` and `r` in caseback can offer your agen
 dashboard, the JSON output and the tests know nothing about any particular agent, so a new
 agent needs only a new adapter.
 
-Claude Code is the only adapter so far. Good candidates are agents that keep their
-conversations on disk, such as OpenAI's Codex CLI (`~/.codex/sessions/`). Two adapters ship
-with caseback to learn from: `caseback/agents/claude` reads JSON files, and
+Two adapters ship with caseback to learn from: `caseback/agents/claude` reads JSON files, and
 `caseback/agents/antigravity` finds running processes and reads SQLite databases (from a
-copy, so the agent's folder is never touched).
+copy, so the agent's folder is never touched). Shared helpers for incremental JSONL tailing,
+ISO timestamps, sparkline pruning and atomic XDG caches live in `caseback.agents.io`. Good
+candidates for new adapters are agents that keep their conversations on disk, such as OpenAI's
+Codex CLI (`~/.codex/sessions/`).
 
 > **The adapter interface is new and may change before caseback 1.0.** If you are writing
 > an adapter, please open an issue so we can keep it working through any changes.

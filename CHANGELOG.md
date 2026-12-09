@@ -14,9 +14,15 @@ All notable changes to caseback are listed here. The format follows
   (`agy --conversation`).
 - Antigravity CLI's 5-hour and weekly limits, per group of models. agy keeps them on
   Google's servers, so while an agy session runs caseback asks `agy usage --json` at most
-  every 5 minutes, in the background. `--no-agy-usage` turns this off.
+  every 5 minutes, in the background. `--no-usage-commands` turns this off for all adapters.
+- Compact card mode (`c` or `--compact`), live session filtering (`/`), in-app keyboard
+  reference (`?`), `--no-animation` / `REDUCED_MOTION` support, and responsive narrow-pane
+  layouts for 60–80 column tmux splits.
+- Shared adapter helpers in `caseback.agents.io` (incremental JSONL tailing, ISO timestamps,
+  sparkline pruning, atomic XDG cache) and expanded `check_agent()` contract checks.
 - With sessions from more than one agent on screen, each card names its agent on its top
   line, in a colour of its own; the header, usage limits and tmux notices name it too.
+  `caseback --demo` now showcases multiple agents together.
 
 ### Changed
 

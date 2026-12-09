@@ -18,11 +18,14 @@ from pathlib import Path
 from caseback.agents.antigravity import processes, store
 from caseback.agents.antigravity.processes import Process
 from caseback.agents.antigravity.transcript import QUESTION_TOOL, Transcript
+from caseback.agents.base import AgentOptions
 from caseback.model import Session, Status, WaitReason
 
 AGENT_ID = "antigravity"
 AGENT_NAME = "Antigravity CLI"
 CONVERSATION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+EXITED_WINDOW_SECONDS = 24 * 3600
+MAX_EXITED = 20
 
 Finder = Callable[[Path], list[Process]]
 
@@ -32,9 +35,15 @@ def transcript_path(root: Path, conversation_id: str) -> Path:
 
 
 class SessionReader:
-    def __init__(self, root: Path, find: Finder = processes.find) -> None:
+    def __init__(
+        self,
+        root: Path,
+        find: Finder = processes.find,
+        options: AgentOptions | None = None,
+    ) -> None:
         self.root = root
         self.find = find
+        self.options = options or AgentOptions()
         self._summaries: tuple[tuple[int, ...], dict[str, store.Summary]] = ((), {})
         self._transcripts: dict[str, Transcript] = {}  # conversation -> its transcript
         self._since: dict[str, tuple[Status, float]] = {}  # key -> (status, since)
@@ -42,24 +51,74 @@ class SessionReader:
         self._waiting: dict[str, tuple[tuple[int, ...], bool]] = {}
 
     def summaries(self) -> dict[str, store.Summary]:
-        """agy's conversation list, read again only when it has changed."""
+        """agy's conversation list, read again only when it has changed.
+
+        If a copy races an active SQLite checkpoint, keep the last good cache
+        instead of blanking titles and statuses for one tick.
+        """
         db = self.root / "conversation_summaries.db"
         now = store.stamp(db)
         if now != self._summaries[0]:
-            self._summaries = (now, store.summaries(self.root))
+            fresh = store.try_summaries(self.root)
+            if fresh is not None:
+                self._summaries = (now, fresh)
         return self._summaries[1]
 
     def sessions(self, now: float) -> list[Session]:
         running = self.find(self.root / "presence")
-        if not running:
+        need_summaries = self.options.include_exited or any(p.conversation_id for p in running)
+        known = self.summaries() if need_summaries else {}
+        if not running and not self.options.include_exited:
             self._transcripts, self._since, self._waiting = {}, {}, {}
             return []
-        known = self.summaries() if any(p.conversation_id for p in running) else {}
         used: set[str] = set()
         out = [self._session(p, known, used, now) for p in running]
+        if self.options.include_exited and known:
+            active_cids = {s.session_id for s in out if s.session_id}
+            out.extend(self._exited_sessions(known, active_cids, used, now))
         self._transcripts = {k: v for k, v in self._transcripts.items() if k in used}
         self._waiting = {k: v for k, v in self._waiting.items() if k in used}
         self._since = {k: v for k, v in self._since.items() if k in {s.key for s in out}}
+        return out
+
+    def _exited_sessions(
+        self,
+        known: dict[str, store.Summary],
+        active_cids: set[str],
+        used: set[str],
+        now: float,
+    ) -> list[Session]:
+        cutoff = now - EXITED_WINDOW_SECONDS
+        candidates = [
+            s
+            for s in known.values()
+            if not s.nested
+            and s.conversation_id not in active_cids
+            and CONVERSATION_ID.fullmatch(s.conversation_id)
+            and s.modified >= cutoff
+        ]
+        candidates.sort(key=lambda s: -s.modified)
+        out: list[Session] = []
+        for summary in candidates[:MAX_EXITED]:
+            cid = summary.conversation_id
+            used.add(cid)
+            transcript = self._transcript(cid, now)
+            out.append(
+                Session(
+                    agent=AGENT_ID,
+                    agent_name=AGENT_NAME,
+                    session_id=cid,
+                    pid=0,
+                    cwd=summary.cwd,
+                    status=Status.EXITED,
+                    raw_status=summary.status,
+                    alive=False,
+                    started_at=summary.modified,
+                    status_since=summary.modified,
+                    title=summary.title,
+                    activity=transcript.activity,
+                )
+            )
         return out
 
     def _session(

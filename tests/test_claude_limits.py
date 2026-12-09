@@ -4,6 +4,8 @@ import io
 import json
 from pathlib import Path
 
+import pytest
+
 from caseback.agents.claude import ClaudeCode, limits, statusline
 
 from conftest import NOW
@@ -74,3 +76,14 @@ def test_statusline_never_fails_on_bad_input(isolated_cache: Path) -> None:
 def test_statusline_line_without_limits() -> None:
     assert statusline.line({"model": {"display_name": "Sonnet"}}, NOW) == "Sonnet"
     assert statusline.line({}, NOW) == "caseback"
+
+
+def test_statusline_respects_no_color_and_sanitizes_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NO_COLOR", "1")
+    dirty = {**PAYLOAD, "model": {"display_name": "Opus\x1b[31m 5.5\x07"}}
+    out = statusline.line(dirty, NOW)
+    assert "\x1b[" not in out
+    assert "\x07" not in out
+    assert out.startswith("Opus[31m 5.5 · ctx 38% · 5h 12%")

@@ -9,7 +9,7 @@
 │ ⏸ plan to approve  Fix the race between settlement and the test clock                            │
 │                                                                                                  │
 │ ✗ 5 err  ⚙ Bash 22  Read 17  Grep 6                                                              │
-│ Σ out 38k  cache 2.1M read 150k write  turns 1 avg 52s last 52s                                  │
+│ Σ out 38k  cache: read 2.1M, write 150k  turns 1  avg 52s  last 52s                              │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ ◆ WAITING Add rate limiting to the public API ────────────────────────────────────────── 1m15s ─╮
 │ ~/src/payments-api  ⎇ feat/rate-limits  opus-5-5  acceptEdits  up 2h14m                          │
@@ -19,7 +19,7 @@
 │                                                                                                  │
 │ ✗ 2 err  ⚙ Read 61  Edit 24  Bash 19  Grep 12  Write 3                                           │
 │ ✎ 3 files  src/…/ratelimit.py, tests/test_ratelimit.py, src/settings.py                          │
-│ Σ out 212k  cache 18.4M read 640k write  turns 3 avg 1m31s last 2m11s                            │
+│ Σ out 212k  cache: read 18.4M, write 640k  turns 3  avg 1m31s  last 2m11s                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ ⠋ BUSY Move checkout to the new pricing service ──────────────────────────────────────── 2m12s ─╮
 │ ~/src/storefront  ⎇ pricing-v2  opus-5-5  acceptEdits  up 47m00s                                 │
@@ -29,7 +29,7 @@
 │                                                                                                  │
 │ ⑂ 2 agents in the background  ✗ 0 err  ⚙ Read 88  Edit 41  Bash 33  Grep 27  Glob 9  Agent 4     │
 │ ✎ 4 files  src/…/client.ts, src/…/cart.ts, src/…/summary.tsx, src/…/cart.test.ts                 │
-│ Σ out 156k  cache 9.7M read 880k write  turns 2 avg 3m17s last 3m04s                             │
+│ Σ out 156k  cache: read 9.7M, write 880k  turns 2  avg 3m17s  last 3m04s                         │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ ⠋ BUSY Write the v2 upgrade guide ────────────────────────────────────────────────────── 4m30s ─╮
 │ ~/src/docs  ⎇ docs/v2-upgrade  opus-5-5  acceptEdits  up 5h00m                                   │
@@ -39,7 +39,7 @@
 │                                                                                                  │
 │ ✗ 0 err  ⚙ Read 40  Edit 15  Write 6  WebFetch 4                                                 │
 │ ✎ 2 files  guides/upgrade-v2.md, guides/index.md                                                 │
-│ Σ out 74k  cache 5.3M read 410k write  turns 3 avg 1m36s last 2m22s                              │
+│ Σ out 74k  cache: read 5.3M, write 410k  turns 3  avg 1m36s  last 2m22s                          │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ ○ IDLE Tune the search ranking weights ───────────────────────────────────────────────── 2h05m ─╮
 │ ~/src/search  ⎇ ranking  sonnet-5-5  acceptEdits  up 1d2h                                        │
@@ -49,7 +49,7 @@
 │                                                                                                  │
 │ ✗ 1 err  ⚙ Read 23  Bash 14  Edit 9                                                              │
 │ ✎ 1 file  config/ranking.toml                                                                    │
-│ Σ out 41k  cache 3.1M read 220k write  turns 2 avg 1m17s last 1m31s                              │
+│ Σ out 41k  cache: read 3.1M, write 220k  turns 2  avg 1m17s  last 1m31s                          │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ ◌ NEW infra ────────────────────────────────────────────────────────────────────────────── 40s ─╮
 │ ~/src/infra  up 40s                                                                              │

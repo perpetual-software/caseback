@@ -4,7 +4,7 @@ agy keeps no copy of its quota on disk: it asks Google's servers. So while an ag
 session is running, caseback runs `agy usage --json` in the background at most
 once every `REFRESH_SECONDS` (it takes a few seconds) and keeps the answer in
 `~/.cache/caseback/antigravity/usage.json`, where `caseback --json` and a
-restarted caseback find it. `--no-agy-usage` turns this off.
+restarted caseback find it. `--no-usage-commands` turns this off.
 
 Models are grouped, and each group has a 5-hour and a weekly allowance. Groups
 you haven't used are left out, unless none has been used.
@@ -13,7 +13,6 @@ you haven't used are left out, unless none has been used.
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import threading
 import time
@@ -21,7 +20,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from caseback.agents.claude.transcript import parse_timestamp
+from caseback.agents.io import cache_path, parse_timestamp, read_json, write_json_atomic
 from caseback.model import LimitWindow, UsageLimits
 
 REFRESH_SECONDS = 300
@@ -33,8 +32,7 @@ Runner = Callable[[], str]
 
 
 def cache_file() -> Path:
-    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
-    return Path(base) / "caseback" / "antigravity" / "usage.json"
+    return cache_path("antigravity", "usage.json")
 
 
 def run_usage() -> str:
@@ -124,22 +122,20 @@ class UsageReader:
         windows = parse(self.run())
         if not windows:
             return  # keep the last good answer
-        path = cache_file()
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(f".{os.getpid()}.tmp")
-            tmp.write_text(json.dumps({"captured_at": time.time(), "windows": windows}))
-            tmp.replace(path)
+            write_json_atomic(cache_file(), {"captured_at": time.time(), "windows": windows})
         except OSError:
             return
 
     def _load(self) -> tuple[float, tuple[LimitWindow, ...]] | None:
+        data = read_json(cache_file())
+        if not isinstance(data, dict):
+            return None
         try:
-            data = json.loads(cache_file().read_text())
             windows = tuple(
                 LimitWindow(str(w["label"]), float(w["used_percent"]), float(w["resets_at"]))
                 for w in data["windows"]
             )
             return float(data["captured_at"]), windows
-        except (OSError, ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError):
             return None

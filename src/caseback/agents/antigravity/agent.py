@@ -36,16 +36,19 @@ class AntigravityCLI(Agent):
     ) -> None:
         super().__init__(options)
         self.root = root or default_root()
-        self._reader = SessionReader(self.root, find or processes.find)
+        self._reader = SessionReader(self.root, find or processes.find, options=self.options)
         self._usage = usage.UsageReader(self.options.usage_commands, run_usage or usage.run_usage)
         self._running = False  # whether agy ran at the last look
 
     def available(self) -> bool:
-        return (self.root / "conversation_summaries.db").is_file()
+        try:
+            return (self.root / "conversation_summaries.db").is_file()
+        except OSError:
+            return False
 
     def sessions(self, now: float) -> list[Session]:
         found = self._reader.sessions(now)
-        self._running = bool(found)
+        self._running = any(s.alive for s in found)
         return found
 
     def usage_limits(self, now: float) -> UsageLimits | None:

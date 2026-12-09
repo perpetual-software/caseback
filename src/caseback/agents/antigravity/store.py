@@ -20,6 +20,7 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 MAX_COPY_BYTES = 64 * 1024 * 1024
+MAX_SUMMARY_COPY_BYTES = 256 * 1024 * 1024
 
 # what agy calls its states (Antigravity CLI 1.5.27)
 RUNNING = "CASCADE_RUN_STATUS_RUNNING"
@@ -57,15 +58,15 @@ def stamp(db: Path) -> tuple[int, ...]:
 
 def query(
     db: Path, sql: str, args: tuple[Any, ...] = (), max_bytes: int = MAX_COPY_BYTES
-) -> list[tuple[Any, ...]]:
-    """Rows from a private copy of `db`; none if it can't be read."""
+) -> list[tuple[Any, ...]] | None:
+    """Rows from a private copy of `db`, or None if it couldn't be read."""
     import sqlite3  # noqa: PLC0415 (only needed when agy is in use)
 
     wal = db.with_name(db.name + "-wal")
     try:
         size = db.stat().st_size + (wal.stat().st_size if wal.exists() else 0)
         if size > max_bytes:
-            return []
+            return None
         with tempfile.TemporaryDirectory(prefix="caseback-") as tmp:
             copy = Path(tmp) / "copy.db"
             shutil.copyfile(db, copy)
@@ -77,18 +78,20 @@ def query(
             finally:
                 connection.close()
     except (OSError, sqlite3.Error):
-        return []
+        return None
 
 
-def summaries(root: Path) -> dict[str, Summary]:
-    """Every conversation agy knows, by id. Read whatever its size: nothing works without it."""
+def try_summaries(root: Path) -> dict[str, Summary] | None:
+    """Every conversation agy knows, by id, or None if the database couldn't be read."""
     rows = query(
         root / "conversation_summaries.db",
         "SELECT conversation_id, title, status, not_fully_idle, workspace_uris,"
         " last_modified_time, parent_conversation_id, nesting_depth, agent_name, killed"
         " FROM conversation_summaries",
-        max_bytes=1 << 62,
+        max_bytes=MAX_SUMMARY_COPY_BYTES,
     )
+    if rows is None:
+        return None
     out = {}
     for cid, title, status, busy, uris, modified, parent, depth, kind, killed in rows:
         if not isinstance(cid, str) or not cid:
@@ -106,6 +109,11 @@ def summaries(root: Path) -> dict[str, Summary]:
             killed=bool(killed),
         )
     return out
+
+
+def summaries(root: Path) -> dict[str, Summary]:
+    """Every conversation agy knows, by id (empty dict if unavailable)."""
+    return try_summaries(root) or {}
 
 
 def newest_step_status(root: Path, conversation_id: str) -> int | None:

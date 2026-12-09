@@ -21,13 +21,18 @@ barrier.
 - **Text output.** `caseback --once` prints one snapshot as plain text and exits, and
   `caseback --json` prints the same information as JSON. Both suit screen readers and
   other tools better than the live view.
-- caseback uses your terminal's font and text size.
+- **Reduced motion & quiet redraws.** `--no-animation` (or the `REDUCED_MOTION` environment
+  variable) replaces animated spinners with a static symbol and redraws only when something
+  changes.
+- **Dark and light terminal themes.** Primary text uses your terminal's own foreground colour,
+  so cards stay readable on both dark and light themes; `--no-color` removes colour altogether.
+- **In-app key reference.** Press `?` at any time for a full list of keyboard shortcuts.
 
 ## Known limitations
 
-- **The live view redraws the whole screen** four times a second, and busy sessions have an
-  animated spinner. Screen readers don't follow full-screen redraws well, and the animation
-  can't be turned off yet. Use `--once` or `--json` instead.
+- **The live view redraws the screen** when animations are on (up to four times a second while
+  a session is busy). Screen readers don't follow full-screen redraws well; use `--no-animation`,
+  `--once`, or `--json` instead.
 - **Line-drawing and block characters** draw the gauges, the activity graph and the card
   borders. Screen readers may read them out as symbol names. The activity graph has no text
   version yet.
@@ -37,8 +42,8 @@ barrier.
   tmux, if your tmux settings let bells through (`bell-action`).
 - **caseback moves into tmux by itself** when it starts outside tmux while tmux is running,
   which can be disorienting. `--here` keeps it in the terminal you started it from.
-- **The colours are fixed** and chosen for dark terminal backgrounds. They don't follow your
-  terminal's theme, so on a light or high-contrast theme `--no-color` may be easier to read.
+- **Accent colours are 256-colour values** chosen for contrast on most terminals, though on
+  high-contrast themes `--no-color` may be easier to read.
 
 ## Reporting a barrier
 

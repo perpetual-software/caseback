@@ -24,8 +24,8 @@ own commands. We treat these as security bugs:
 - caseback changing anything in an agent's folder, including by opening its SQLite
   databases in place (it reads Antigravity CLI's from a private copy), or leaving such a
   copy behind;
-- caseback making any network request (`agy usage`, which caseback runs for Antigravity
-  CLI's limits unless you pass `--no-agy-usage`, is agy's own request to its servers);
+- caseback making any network request (agents' own usage commands, such as `agy usage`,
+  which caseback runs unless you pass `--no-usage-commands`, are the agent's own requests);
 - text from a transcript reaching the terminal as an escape sequence;
 - an agent command, such as `caseback claude statusline`, writing anywhere other than its
   own cache file;

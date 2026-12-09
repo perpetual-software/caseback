@@ -13,7 +13,7 @@ from __future__ import annotations
 import time
 
 from caseback.agents.base import AGENT_ID, Agent
-from caseback.model import Session, Status, UsageLimits
+from caseback.model import Conversation, Session, Status, UsageLimits
 
 
 def check_agent(agent: Agent, now: float | None = None) -> list[str]:
@@ -24,8 +24,15 @@ def check_agent(agent: Agent, now: float | None = None) -> list[str]:
         problems.append(f"id {agent.id!r} must be lowercase letters, digits and dashes")
     if not agent.name:
         problems.append("name is empty")
-    if not isinstance(agent.available(), bool):
-        problems.append("available() must return a bool")
+    if not isinstance(agent.env, tuple) or not all(isinstance(v, str) and v for v in agent.env):
+        problems.append("env must be a tuple of non-empty variable names")
+    try:
+        avail = agent.available()
+    except Exception as exc:
+        problems.append(f"available() raised {exc!r}; adapters must not raise")
+    else:
+        if not isinstance(avail, bool):
+            problems.append("available() must return a bool")
 
     try:
         sessions = agent.sessions(now)
@@ -58,6 +65,46 @@ def check_agent(agent: Agent, now: float | None = None) -> list[str]:
             problems.append("usage_limits() must return UsageLimits or None")
         elif limits is not None and limits.agent != agent.id:
             problems.append("usage_limits().agent must be the adapter's id")
+
+    try:
+        recent = agent.recent(5)
+    except Exception as exc:
+        problems.append(f"recent() raised {exc!r}")
+    else:
+        if not isinstance(recent, list):
+            problems.append("recent() must return a list")
+        else:
+            for c in recent:
+                if not isinstance(c, Conversation):
+                    problems.append(f"recent() returned {type(c).__name__}, not Conversation")
+                    continue
+                if c.agent != agent.id:
+                    problems.append(f"conversation {c.key}: agent must be the adapter's id")
+                try:
+                    cmd = agent.resume_command(c)
+                except Exception as exc:
+                    problems.append(f"resume_command() raised {exc!r}")
+                else:
+                    if cmd is not None and (
+                        not isinstance(cmd, list)
+                        or not cmd
+                        or not all(isinstance(arg, str) and arg for arg in cmd)
+                    ):
+                        problems.append(
+                            "resume_command() must return a non-empty list[str] or None"
+                        )
+
+    try:
+        start_cmd = agent.start_command("/tmp")
+    except Exception as exc:
+        problems.append(f"start_command() raised {exc!r}")
+    else:
+        if start_cmd is not None and (
+            not isinstance(start_cmd, list)
+            or not start_cmd
+            or not all(isinstance(arg, str) and arg for arg in start_cmd)
+        ):
+            problems.append("start_command() must return a non-empty list[str] or None")
 
     for name, command in agent.commands().items():
         if not name or not callable(command):

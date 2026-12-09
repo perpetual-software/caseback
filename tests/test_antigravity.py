@@ -13,8 +13,8 @@ from caseback.agents.antigravity import AntigravityCLI, processes, store, usage
 from caseback.agents.antigravity.processes import Process
 from caseback.agents.antigravity.sessions import transcript_path
 from caseback.agents.base import AgentOptions
-from caseback.agents.claude.transcript import parse_timestamp
 from caseback.agents.contract import check_agent
+from caseback.agents.io import parse_timestamp
 from caseback.model import Status, WaitReason
 
 from conftest import NOW
@@ -156,8 +156,11 @@ def test_a_running_session_with_what_it_has_done(agy: FakeAgy) -> None:
     assert dict(a.tools) == {"read_file": 1, "edit_file": 1, "run_command": 1}
     assert list(a.files) == ["/work/my repo/parse.py"]
     assert a.errors == 1
+    assert any(e.kind == "error" and "run_command" in e.text for e in a.recent)
     assert (a.tokens.input, a.tokens.cache_read, a.tokens.output) == (36000, 4000, 800)
     assert a.context_tokens == 10000
+    assert a.context_window == 1_000_000
+    assert a.turn_durations_ms == [30_000]
     assert a.recent[-1].text == "Fixed: the parser now handles empty lines."
     assert a.last_action == "said: Fixed: the parser now handles empty lines."
 
@@ -437,3 +440,54 @@ def test_a_failed_answer_keeps_the_last_good_one(agy: FakeAgy) -> None:
     limits = agent.usage_limits(time.time())
     assert limits is not None
     assert limits.windows[0].used_percent == 30.0
+
+
+def test_include_exited_returns_recent_finished_conversations(agy: FakeAgy) -> None:
+    agy.conversation(A, "Still running", "/w/a", RUNNING, modified="2027-01-15 07:59:00+00:00")
+    agy.conversation(B, "Finished earlier", "/w/b", IDLE, modified="2027-01-15 07:00:00+00:00")
+    agy.conversation(
+        "cccccccc-2222-4333-8444-555555555555",
+        "Sub-agent",
+        "/w/b",
+        IDLE,
+        modified="2027-01-15 07:30:00+00:00",
+        parent=B,
+    )
+    agy.run(1, "/w/a", A)
+    agent = AntigravityCLI(
+        AgentOptions(include_exited=True),
+        root=agy.root,
+        find=lambda presence: list(agy.running),
+    )
+    found = {s.session_id: s for s in agent.sessions(NOW)}
+    assert set(found) == {A, B}
+    assert found[A].status is Status.BUSY
+    assert found[A].alive
+    assert found[B].status is Status.EXITED
+    assert not found[B].alive
+
+
+def test_summaries_keeps_last_good_cache_on_sqlite_read_error(
+    agy: FakeAgy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agy.conversation(A, "Cached title", "/w", RUNNING)
+    agy.run(1, "/w", A)
+    agent = agy.agent()
+    (first,) = agent.sessions(NOW)
+    assert first.title == "Cached title"
+
+    # Simulate a checkpoint race where copying fails after stamp changed
+    monkeypatch.setattr(store, "stamp", lambda db: (999, 999))
+    monkeypatch.setattr(store, "try_summaries", lambda root: None)
+    (second,) = agent.sessions(NOW + 2)
+    assert second.title == "Cached title"
+
+
+def test_available_returns_false_on_permission_error(
+    agy: FakeAgy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def denied(self: Path) -> bool:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(Path, "is_file", denied)
+    assert agy.agent().available() is False

@@ -16,8 +16,9 @@ where you work from: jump into a session, come back, and start new ones from the
 > some have an *exhibition caseback*: a glass window that lets you watch the movement work.
 > caseback is that window for your agents.
 
-It supports Claude Code today. Each agent is read through its own adapter, so others can be
-added without changing the rest of caseback ([supported agents](#supported-agents)).
+It supports Claude Code and Antigravity CLI out of the box. Each agent is read through its own
+adapter, so others can be added without changing the rest of caseback
+([supported agents](#supported-agents)).
 
 ![caseback showing six coding-agent sessions. Two need you, one with a plan to approve and one with a permission prompt, and the longest wait comes first. A busy session finishes and is marked done; selecting it turns it back to idle, and its details open.][demo]
 
@@ -108,9 +109,12 @@ caseback -a claude    # only Claude Code (repeat -a to pick several agents)
 caseback agents       # which agents caseback can read, and which it found here
 caseback --bell       # also ring the terminal bell when a session finishes or needs you
 caseback --all        # include sessions that have exited
-caseback --once       # print one snapshot and exit
-caseback --json       # print one snapshot as JSON, for scripts
-caseback --demo       # made-up sessions, safe to screenshot
+caseback --once               # print one snapshot and exit
+caseback --json               # print one snapshot as JSON, for scripts
+caseback --compact            # start with compact 3-line cards
+caseback --no-animation       # static status glyphs, redraw only on changes
+caseback --no-usage-commands  # don't run agents' usage-limit commands
+caseback --demo               # made-up multi-agent sessions, safe to screenshot
 ```
 
 Run `caseback --help` for the rest. If tmux is running, plain `caseback` opens in a tmux
@@ -122,13 +126,16 @@ window of its own and takes your terminal there ([why](#work-from-one-screen-tmu
 | `Enter`         | Jump into the session ([tmux](#work-from-one-screen-tmux)); otherwise show its details |
 | `Ctrl-\`        | Come back to caseback; on caseback, widen the list or split it again |
 | `Space`         | Show details: edited files and recent activity              |
-| `Esc`           | Close details                                               |
+| `c`             | Toggle compact 3-line cards                                 |
+| `/`             | Filter sessions by title, folder, branch, agent or status   |
+| `Esc`           | Close details, filter, help, or picker                      |
 | `n`             | Start a new session (tmux)                                  |
 | `r`             | Pick up a past conversation (tmux)                          |
 | `o`             | Open the session's folder                                   |
 | `x`             | Clear every *done* mark                                     |
 | `g` `G`         | Go to the first or last session                             |
-| `PgUp` `PgDn`   | Scroll                                                      |
+| `PgUp` `PgDn`   | Scroll by a screen of sessions                              |
+| `?`             | Show all keyboard shortcuts                                 |
 | `q`             | Quit                                                        |
 
 In the `n` and `r` lists, type to narrow the list, use `↑` `↓` to choose, `Enter` to start,
@@ -208,7 +215,7 @@ caseback saves the limits for the dashboard. This replaces any status line you a
 Antigravity CLI keeps its limits on Google's servers, so caseback asks `agy usage --json` for
 them, in the background, while an agy session is running, and at most once every 5 minutes.
 It saves the answer in `~/.cache/caseback/antigravity/usage.json`. Each group of models has
-its own allowances; groups you haven't used are left out. `--no-agy-usage` turns this off.
+its own allowances; groups you haven't used are left out. `--no-usage-commands` turns this off.
 
 ## JSON output
 
@@ -242,9 +249,9 @@ long sessions.
   `~/.cache/caseback/claude/limits.json`.
 - **No credentials.** Claude Code keeps credentials in `*.key` files next to the session
   files. caseback never opens them.
-- **Runs `agy usage` by itself**, for Antigravity CLI's limits: only while an agy session is
-  running, at most once every 5 minutes, and never with `--no-agy-usage`. It writes its
-  answer to `~/.cache/caseback/antigravity/usage.json`.
+- **Runs agents' usage commands when needed**, such as `agy usage` for Antigravity CLI's
+  limits: only while that agent is running, at most once every 5 minutes, and never with
+  `--no-usage-commands`. It writes its answer to `~/.cache/caseback/antigravity/usage.json`.
 - **Never types into a session.** caseback starts a session only when you press `n` or `r`,
   by running the agent's own command (such as `claude`, or `claude --resume <id>`) in a new
   tmux pane.

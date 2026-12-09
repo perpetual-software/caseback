@@ -22,10 +22,11 @@ import signal
 import subprocess
 import sys
 import termios
+import threading
 import time
 import tty
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import FrameType
 from typing import Any
@@ -37,24 +38,51 @@ from caseback.ui.text import Painter, short_home
 from caseback.ui.tmux import BACK_KEY_NAME, Pane, Start, Tmux, shell_line
 from caseback.ui.view import WAIT_LABELS, Context, Frame, build
 
-HELP = "↑↓ jk select   ⏎ details   o open folder   x clear done   g/G top/bottom   q quit"
-HELP_TMUX = "↑↓ jk select   ⏎ jump in   n new   r resume   space details   x clear done   q quit"
-HELP_PICK = "type to filter   ↑↓ select   ⏎ start   esc cancel"
-HELP_FOLDERS = (
-    "type to filter, or a path (~/…)   tab open folder   ↑↓ select   ⏎ start   esc cancel"
+HELP_WIDE = (
+    "↑↓ jk select   ⏎ details   c compact   / filter   o open   x clear done   ? help   q quit"
 )
-FRAME_SECONDS = 0.25  # redraw rate; also how often keys are read
+HELP_NARROW = "↑↓ select  ⏎ details  c compact  / filter  ? help  q quit"
+HELP_TMUX_WIDE = (
+    "↑↓ select   ⏎ jump in   n new   r resume   space details"
+    "   c compact   / filter   ? help   q quit"
+)
+HELP_TMUX_NARROW = "⏎ jump in  n new  r resume  c compact  / filter  ? help  q quit"
+HELP_PICK = "type to filter   ↑↓/^N^P select   ⏎ start   esc back/cancel"
+HELP_FOLDERS = (
+    "type to filter or path (~/…)   tab open folder   ↑↓ select   ⏎ start   esc cancel"
+)
+HELP_FILTER = "type to filter sessions   ⏎ keep   esc clear"
+FRAME_SECONDS = 0.25  # spinner rate; also poll granularity
 HOLD_SECONDS = 20  # after a key press, the cards keep their order this long
 KEYS = {
-    "A": "up", "B": "down", "H": "home", "F": "end", "5": "pgup", "6": "pgdn",
+    "A": "up", "B": "down", "C": "right", "D": "left",
+    "H": "home", "F": "end", "5": "pgup", "6": "pgdn",
     "I": "focus", "O": "blur",  # the terminal or tmux pane gained or lost focus
 }  # fmt: skip
+SS3_KEYS = {"A": "up", "B": "down", "C": "right", "D": "left", "H": "home", "F": "end"}
 SCREEN_ON = "\x1b[?1049h\x1b[?25l\x1b[?1004h"  # alternate screen, hide cursor, report focus
 SCREEN_OFF = "\x1b[?1004l\x1b[?25h\x1b[?1049l"
 
 Loader = Callable[[float], Snapshot]  # now -> everything to show
 WORKING = (Status.BUSY, Status.WATCHING)  # going from these to idle is finishing
 Mover = Callable[[Start], bool]  # moves caseback into tmux with a session beside it
+
+HELP_ROWS: tuple[tuple[str, str], ...] = (
+    ("↑ ↓ / j k", "select session (← → / h l in 2-column view)"),
+    ("PgUp / PgDn", "jump one screen of sessions up or down"),
+    ("g / G", "go to the first or last session"),
+    ("Enter", "jump into session (tmux), or toggle details"),
+    ("Space", "toggle session details (edited files, recent activity)"),
+    ("Ctrl-\\", "return from a session; on caseback, widen or split again"),
+    ("n / r", "start a new session or resume a past conversation (tmux)"),
+    ("c", "toggle compact 3-line cards"),
+    ("/", "filter sessions by title, folder, branch, agent or status"),
+    ("o", "open the selected session's folder"),
+    ("x", "clear all done marks"),
+    ("Esc", "close details, filter, help, or picker"),
+    ("?", "show or hide this key reference"),
+    ("q", "quit caseback"),
+)
 
 
 @dataclass
@@ -65,8 +93,10 @@ class Picker:
     choices: list[Choice]
     typed: str = ""
     index: int = 0
+    top: int = 0
     browse: Callable[[str], list[Choice]] | None = None  # folders for a typed path
     then: Callable[[Choice], list[Choice]] | None = None  # what to choose next, if more than one
+    parent: Picker | None = None  # step back to this picker on Esc
 
     @property
     def browsing(self) -> bool:
@@ -91,6 +121,10 @@ def read_keys(fd: int) -> list[str]:
             code = raw[i + 2 : j] if raw[j] == "~" else raw[i + 2 : j + 1]
             keys.append(KEYS.get(code, "unknown"))  # never typed into the picker
             i = j + 1
+        elif raw.startswith("\x1bO", i) and i + 2 < len(raw):
+            # SS3 cursor sequences emitted by some terminals/tmux in application mode
+            keys.append(SS3_KEYS.get(raw[i + 2], "unknown"))
+            i += 3
         else:
             keys.append(raw[i])
             i += 1
@@ -103,6 +137,39 @@ def open_folder(path: str) -> bool:
         return False
     subprocess.Popen([opener, path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return True
+
+
+def _trim_word(text: str) -> str:
+    """Delete back to the previous space or path separator (Ctrl-W)."""
+    trimmed = text.rstrip(" /")
+    if not trimmed:
+        return ""
+    cut = max(trimmed.rfind(" "), trimmed.rfind("/"))
+    return trimmed[: cut + 1] if cut >= 0 else ""
+
+
+def _matches_filter(session: Session, query: str) -> bool:
+    words = query.lower().split()
+    if not words:
+        return True
+    parts = [
+        session.label,
+        session.title,
+        session.cwd,
+        session.agent,
+        session.agent_name,
+        session.status.value,
+    ]
+    if session.activity is not None:
+        parts += [
+            session.activity.git_branch,
+            session.activity.model,
+            session.activity.last_prompt,
+            session.activity.last_action,
+            session.activity.waiting_on,
+        ]
+    haystack = " ".join(parts).lower()
+    return all(w in haystack for w in words)
 
 
 class LiveView:
@@ -118,6 +185,8 @@ class LiveView:
         launcher: Launcher | None = None,
         move: Mover | None = None,
         no_tmux: str = "needs tmux",  # why jumping and starting are off, when they are
+        compact: bool = False,
+        animate: bool = True,
     ) -> None:
         self.load = load
         self.painter = painter
@@ -145,9 +214,20 @@ class LiveView:
         self.hinted = False  # said how to come back, after being reopened beside a session
         self.no_tmux = no_tmux
         self.told_no_tmux = False  # said once why Enter shows details
+        self.compact = compact
+        self.animate = animate
+        self.show_help = False
+        self.filtering = False
+        self.filter_text = ""
+        self._dirty = True
+        self._resized = False
+        self._fetch_lock = threading.Lock()
+        self._fetched: Snapshot | None = None
+        self._fetch_thread: threading.Thread | None = None
 
     def say(self, message: str) -> None:
         self.flash, self.flash_until = message, time.time() + 4
+        self._dirty = True
 
     # ── data ────────────────────────────────────────────────────────────────
     @property
@@ -155,7 +235,31 @@ class LiveView:
         return self.snapshot.sessions
 
     def refresh(self, now: float) -> None:
-        self.snapshot = self.load(now)
+        self._apply_snapshot(self.load(now))
+
+    def _start_async_refresh(self, now: float) -> None:
+        """Fetch the next snapshot on a worker thread so slow adapters never stall keys."""
+        if self._fetch_thread is not None and self._fetch_thread.is_alive():
+            return
+
+        def worker() -> None:
+            snap = self.load(now)
+            with self._fetch_lock:
+                self._fetched = snap
+
+        self._fetch_thread = threading.Thread(target=worker, daemon=True)
+        self._fetch_thread.start()
+
+    def _consume_async_refresh(self) -> bool:
+        with self._fetch_lock:
+            snap, self._fetched = self._fetched, None
+        if snap is None:
+            return False
+        self._apply_snapshot(snap)
+        return True
+
+    def _apply_snapshot(self, snap: Snapshot) -> None:
+        self.snapshot = snap
         viewed: set[str] = set()
         if self.tmux:
             self.tmux.refresh(self.sessions)
@@ -179,6 +283,7 @@ class LiveView:
         self._last_status = status
         self.settle_in()
         self.tell_away((finished | started_waiting) - viewed)
+        self._dirty = True
 
     def settle_in(self) -> None:
         """Inside tmux, the back key works from the start, and you are away whenever
@@ -219,6 +324,7 @@ class LiveView:
         self.away = None
         self.selected, self.scroll = None, 0
         self.hold_until = 0.0  # a fresh order, with whoever needs you most first
+        self._dirty = True
 
     def look_at(self, key: str | None) -> None:
         """The user has seen this session, so it is no longer waiting to be looked at."""
@@ -227,33 +333,61 @@ class LiveView:
     # ── input ───────────────────────────────────────────────────────────────
     def handle(self, key: str, frame: Frame, page: int) -> bool:
         """Apply one key press. Returns False to quit."""
+        self._dirty = True
         if key not in ("focus", "blur"):
             self.hold_until = time.time() + HOLD_SECONDS
+        if self.show_help:
+            if key in ("?", "\x1b", "q", "Q", "\n", "\r", " ", "\x03"):
+                self.show_help = False
+            return True
+        if self.filtering:
+            self._handle_filter(key)
+            return True
         if self.picker is not None:
             self.pick(key, page)
             return True
         if key in ("q", "Q", "\x03"):
             return False
-        if key in ("n", "r"):
+        if not self._handle_global(key) and frame.order:
+            self._handle_session(key, frame, page)
+        return True
+
+    def _handle_global(self, key: str) -> bool:
+        """Keys that act regardless of which session is selected."""
+        if key == "?":
+            self.show_help = True
+        elif key == "c":
+            self.compact = not self.compact
+            self.say("compact cards" if self.compact else "full cards")
+        elif key == "/":
+            self.filtering = True
+        elif key in ("n", "r"):
             self.open_picker(key)
-            return True
+        elif key == "\x1b" and self.filter_text and self.selected not in self.expanded:
+            self.filter_text = ""
+            self.say("filter cleared")
+        elif key == "focus" and self.away:
+            self.back()  # came back by tmux's own keys or the mouse
+        else:
+            return False
+        return True
+
+    def _handle_session(self, key: str, frame: Frame, page: int) -> None:
         order = frame.order
-        if not order:
-            return True
         idx = order.index(self.selected) if self.selected in order else 0
         before = self.selected
-        if key in ("j", "down"):
+        if key in ("j", "down", "l", "right"):
             self.selected = order[min(idx + 1, len(order) - 1)]
-        elif key in ("k", "up"):
+        elif key in ("k", "up", "h", "left"):
             self.selected = order[max(idx - 1, 0)]
         elif key in ("g", "home"):
             self.selected, self.scroll = order[0], 0
         elif key in ("G", "end"):
             self.selected = order[-1]
         elif key == "pgdn":
-            self.scroll += page
+            self._page(frame, page, down=True)
         elif key == "pgup":
-            self.scroll = max(self.scroll - page, 0)
+            self._page(frame, page, down=False)
         elif key in ("\n", "\r") and self.selected:
             self.look_at(self.selected)
             if self.tmux and self.selected in self.tmux.panes:
@@ -268,10 +402,12 @@ class LiveView:
         elif key == " " and self.selected:
             self.expanded ^= {self.selected}
             self.look_at(self.selected)
-        elif key == "focus" and self.away:
-            self.back()  # came back by tmux's own keys or the mouse
         elif key == "\x1b" and self.selected:
-            self.expanded.discard(self.selected)
+            if self.selected in self.expanded:
+                self.expanded.discard(self.selected)
+            elif self.filter_text:
+                self.filter_text = ""
+                self.say("filter cleared")
         elif key == "o" and self.selected:
             self.look_at(self.selected)
             session = next((s for s in self.sessions if s.key == self.selected), None)
@@ -284,7 +420,41 @@ class LiveView:
             self.say(f"cleared {n} done" if n else "nothing marked done")
         if self.selected != before:
             self.look_at(self.selected)  # only a key press counts as looking
-        return True
+
+    def _page(self, frame: Frame, page: int, *, down: bool) -> None:
+        """Advance selection and scroll together so `draw()` keeps the paged position."""
+        order = frame.order
+        if not order:
+            return
+        if down:
+            target = self.scroll + page
+            self.selected = next(
+                (k for k in order if frame.spans[k][0] >= target),
+                order[-1],
+            )
+            self.scroll = max(target, frame.spans[self.selected][0])
+        else:
+            target = max(self.scroll - page, 0)
+            self.selected = next(
+                (k for k in reversed(order) if frame.spans[k][0] <= target),
+                order[0],
+            )
+            self.scroll = min(target, frame.spans[self.selected][0])
+
+    def _handle_filter(self, key: str) -> None:
+        if key in ("\n", "\r"):
+            self.filtering = False
+        elif key in ("\x1b", "\x03"):
+            self.filtering = False
+            self.filter_text = ""
+        elif key in ("\x7f", "\x08"):
+            self.filter_text = self.filter_text[:-1]
+        elif key == "\x15":  # Ctrl-U
+            self.filter_text = ""
+        elif key == "\x17":  # Ctrl-W
+            self.filter_text = _trim_word(self.filter_text)
+        elif len(key) == 1 and key.isprintable():
+            self.filter_text += key
 
     def open_picker(self, key: str) -> None:
         if self.launcher is None or self.tmux is None:
@@ -312,7 +482,9 @@ class LiveView:
         if picker is None:
             return
         shown = picker.shown
-        if key in ("\x1b", "\x03"):
+        if key == "\x1b":
+            self.picker = picker.parent  # step back if on a sub-picker, else close
+        elif key == "\x03":
             self.picker = None
         elif key in ("\n", "\r"):
             if not shown:
@@ -320,31 +492,56 @@ class LiveView:
             chosen = shown[min(picker.index, len(shown) - 1)]
             following = picker.then(chosen) if picker.then else []
             if len(following) > 1:  # several agents could start here: which one?
-                self.picker = Picker(f"Start in {chosen.label} with", following)
+                self.picker = Picker(f"Start in {chosen.label} with", following, parent=picker)
             else:
                 self.start_with, self.picker = (following or [chosen])[0], None
-        elif key in ("down", "up", "pgdn", "pgup"):
-            step = {"down": 1, "up": -1, "pgdn": page, "pgup": -page}[key]
+        elif key in ("down", "up", "pgdn", "pgup", "\x0e", "\x10"):
+            step = {
+                "down": 1, "\x0e": 1, "up": -1, "\x10": -1, "pgdn": page, "pgup": -page
+            }[key]  # fmt: skip
             picker.index = max(0, min(picker.index + step, len(shown) - 1))
         elif key == "\t" and picker.browse is not None and shown:
             # into the selected folder: type on to narrow, or Enter to start there
             label = shown[min(picker.index, len(shown) - 1)].label
-            picker.typed, picker.index = label.rstrip("/") + "/", 0
+            picker.typed, picker.index, picker.top = label.rstrip("/") + "/", 0, 0
         elif key in ("\x7f", "\x08"):
-            picker.typed, picker.index = picker.typed[:-1], 0
+            picker.typed, picker.index, picker.top = picker.typed[:-1], 0, 0
+        elif key == "\x15":  # Ctrl-U
+            picker.typed, picker.index, picker.top = "", 0, 0
+        elif key == "\x17":  # Ctrl-W
+            picker.typed, picker.index, picker.top = _trim_word(picker.typed), 0, 0
         elif len(key) == 1 and key.isprintable():
-            picker.typed, picker.index = picker.typed + key, 0
+            picker.typed, picker.index, picker.top = picker.typed + key, 0, 0
 
     # ── drawing ─────────────────────────────────────────────────────────────
+    def _display_snapshot(self) -> Snapshot:
+        if not self.filter_text:
+            return self.snapshot
+        matched = [s for s in self.snapshot.sessions if _matches_filter(s, self.filter_text)]
+        return replace(self.snapshot, sessions=matched)
+
     def draw(self, tick: int) -> tuple[Frame, int]:
         cols, rows = shutil.get_terminal_size((120, 40))
+        now = time.time()
+        held = self.order if now < self.hold_until else ()
         ctx = Context(
-            now=time.time(), width=cols - 1, home=str(Path.home()), painter=self.painter,
-            tick=tick, context_window=self.context_window, selected=self.selected,
-            expanded=self.expanded, done=frozenset(self.done),
-            held=self.order if time.time() < self.hold_until else (), untracked=self.untracked(),
-        )  # fmt: skip
-        frame = build(self.snapshot, ctx)
+            now=now,
+            width=cols - 1,
+            home=str(Path.home()),
+            painter=self.painter,
+            tick=tick,
+            context_window=self.context_window,
+            selected=self.selected,
+            expanded=self.expanded,
+            done=frozenset(self.done),
+            held=held,
+            untracked=self.untracked(),
+            compact=self.compact,
+            animate=self.animate,
+            filter_text=self.filter_text,
+            order_held=bool(held and len(self.snapshot.sessions) > 1),
+        )
+        frame = build(self._display_snapshot(), ctx)
         self.order = frame.order
         if self.selected not in frame.order:
             self.selected = frame.order[0] if frame.order else None
@@ -359,17 +556,33 @@ class LiveView:
                 self.scroll = min(first, last - view + 1)
         self.scroll = max(0, min(self.scroll, max(len(frame.body) - view, 0)))
         visible = frame.body[self.scroll : self.scroll + view]
-        if self.picker is not None:
+        if self.show_help:
+            visible = self.help_lines(cols, view)
+        elif self.picker is not None:
             visible = self.picker_lines(self.picker, cols, view)
+        elif not frame.body and self.filter_text:
+            visible = [
+                "",
+                " "
+                + self.painter.fit(
+                    [
+                        ("No sessions match ", t.MUTED),
+                        (self.filter_text, t.bold(t.ACCENT)),
+                        ("  (press Esc to clear)", t.MUTED),
+                    ],
+                    cols - 2,
+                ),
+            ]
         elif not frame.body and self.launcher is not None:
             visible = ["", " " + self.painter.fit([(
                 "Press n to start a session, or r to pick up a past conversation.", t.TEXT
             )], cols - 2)]  # fmt: skip
         visible += [""] * (view - len(visible))
 
-        lines = frame.header + visible + [self.footer(cols, len(frame.body), view)]
+        lines = frame.header + visible + [self.footer(cols, len(frame.body), view, frame.order)]
         sys.stdout.write("\x1b[H" + "\x1b[K\n".join(lines) + "\x1b[K\x1b[J")
         sys.stdout.flush()
+        self._dirty = False
         return frame, view
 
     def untracked(self) -> set[str]:
@@ -378,6 +591,19 @@ class LiveView:
         if tmux is None or not tmux.running:
             return set()
         return {s.key for s in self.sessions if s.alive and s.pid > 0 and s.key not in tmux.panes}
+
+    def help_lines(self, cols: int, view: int) -> list[str]:
+        p = self.painter
+        title = [
+            ("Keyboard shortcuts", t.bold(t.TEXT)),
+            ("  (press ? or Esc to close)", t.MUTED),
+        ]
+        lines = ["", " " + p.fit(title, cols - 2), ""]
+        key_width = max(len(k) for k, _ in HELP_ROWS) + 2
+        for key_label, desc in HELP_ROWS:
+            segs = [("  " + key_label.ljust(key_width), t.bold(t.ACCENT)), (desc, t.TEXT)]
+            lines.append(" " + p.fit(segs, cols - 2))
+        return lines[:view]
 
     def picker_lines(self, picker: Picker, cols: int, view: int) -> list[str]:
         p = self.painter
@@ -389,8 +615,12 @@ class LiveView:
         ]
         shown = picker.shown
         room = max(view - len(lines), 1)
-        top = max(0, picker.index - room + 1)
-        for i, choice in enumerate(shown[top : top + room], top):
+        if picker.index < picker.top:
+            picker.top = picker.index
+        elif picker.index >= picker.top + room:
+            picker.top = picker.index - room + 1
+        picker.top = max(0, min(picker.top, max(len(shown) - room, 0)))
+        for i, choice in enumerate(shown[picker.top : picker.top + room], picker.top):
             here = i == picker.index
             lines.append(" " + p.fit([
                 (" › " if here else "   ", t.ACCENT),
@@ -401,14 +631,34 @@ class LiveView:
             lines.append(" " + p.fit([("   nothing matches", t.MUTED)], cols - 2))
         return lines[:view]
 
-    def footer(self, cols: int, total: int, view: int) -> str:
+    def footer(
+        self, cols: int, total: int, view: int, order: list[str] | None = None
+    ) -> str:
         p = self.painter
         where = ""
         if total > view:
-            where = f"{self.scroll + 1}-{min(self.scroll + view, total)}/{total}"
+            items = self.order if order is None else order
+            if items:
+                pos = items.index(self.selected) + 1 if self.selected in items else 1
+                where = f"{pos}/{len(items)}"
+            else:
+                where = f"{self.scroll + 1}-{min(self.scroll + view, total)}/{total}"
         room = max(cols - 2 - (len(where) + 1 if where else 0), 0)
         flashing = self.flash and time.time() < self.flash_until
-        help_line = HELP_TMUX if self.launcher or (self.tmux and self.tmux.panes) else HELP
+        if self.filtering:
+            segs = [
+                ("/ ", t.bold(t.ACCENT)),
+                (self.filter_text + "▏", t.TEXT),
+                ("   " + HELP_FILTER, t.MUTED),
+            ]
+            return " " + p.fit(segs, max(cols - 2, 0))
+        if self.show_help:
+            hint = [("press ? or Esc to return to sessions", t.MUTED)]
+            return " " + p.fit(hint, max(cols - 2, 0))
+        has_tmux = bool(self.launcher or (self.tmux and self.tmux.panes))
+        wide_help = HELP_TMUX_WIDE if has_tmux else HELP_WIDE
+        narrow_help = HELP_TMUX_NARROW if has_tmux else HELP_NARROW
+        help_line = wide_help if len(wide_help) <= room else narrow_help
         if self.picker is not None:
             help_line, where = (HELP_FOLDERS if self.picker.browse else HELP_PICK), ""
         message = (self.flash, t.fg(222)) if flashing else (help_line, t.MUTED)
@@ -534,6 +784,9 @@ class LiveView:
         sys.stdout.flush()
 
     # ── loop ────────────────────────────────────────────────────────────────
+    def _has_busy_spinner(self) -> bool:
+        return self.animate and any(s.status is Status.BUSY for s in self.sessions)
+
     def run(self) -> None:
         fd = sys.stdin.fileno()
         interactive = sys.stdin.isatty()
@@ -542,22 +795,53 @@ class LiveView:
         def on_term(signum: int, frame: FrameType | None) -> None:
             raise SystemExit(128 + signum)
 
+        def on_winch(signum: int, frame: FrameType | None) -> None:
+            self._resized = True
+
         previous = signal.signal(signal.SIGTERM, on_term)
+        previous_winch = signal.signal(signal.SIGWINCH, on_winch)
         # Ctrl-\\ is the way back from a session; pressed here, it mustn't quit caseback
         previous_quit = signal.signal(signal.SIGQUIT, signal.SIG_IGN)
         self.screen(on=True, fd=fd, saved=saved)
         try:
-            tick, next_refresh = 0, 0.0
+            self.refresh(time.time())
+            tick = 0
+            next_refresh = time.time() + self.interval
+            last_second = -1
+            frame, view = self.draw(tick)
             while True:
                 now = time.time()
-                if now >= next_refresh:
-                    self.refresh(now)
+                if self._consume_async_refresh():
                     next_refresh = now + self.interval
-                frame, view = self.draw(tick)
-                tick += 1
-                ready, _, _ = select.select(
-                    [sys.stdin] if interactive else [], [], [], FRAME_SECONDS
+                elif now >= next_refresh:
+                    self._start_async_refresh(now)
+                    next_refresh = now + self.interval
+                if self.flash and now >= self.flash_until:
+                    self.flash = ""
+                    self._dirty = True
+                if self.hold_until and now >= self.hold_until:
+                    self.hold_until = 0.0
+                    self._dirty = True
+                second = int(now)
+                need_draw = (
+                    self._dirty
+                    or self._resized
+                    or self._has_busy_spinner()
+                    or (self.animate and second != last_second)
                 )
+                if need_draw:
+                    self._resized = False
+                    last_second = second
+                    frame, view = self.draw(tick)
+                    if self._has_busy_spinner():
+                        tick += 1
+                timeout = FRAME_SECONDS if self._has_busy_spinner() else min(1.0, self.interval)
+                try:
+                    ready, _, _ = select.select(
+                        [sys.stdin] if interactive else [], [], [], timeout
+                    )
+                except InterruptedError:
+                    continue
                 if ready and not all(self.handle(k, frame, view) for k in read_keys(fd)):
                     return
                 if self.jump_to:
@@ -565,7 +849,8 @@ class LiveView:
                     next_refresh = time.time() + self.interval
                 if self.start_with:
                     self.start(fd, saved)
-                    next_refresh = 0.0  # look for the new session straight away
+                    self._start_async_refresh(time.time())
+                    next_refresh = time.time() + self.interval
         except KeyboardInterrupt:
             pass
         finally:
@@ -573,4 +858,5 @@ class LiveView:
             if self.tmux:
                 self.tmux.leave()
             signal.signal(signal.SIGTERM, previous)
+            signal.signal(signal.SIGWINCH, previous_winch)
             signal.signal(signal.SIGQUIT, previous_quit)

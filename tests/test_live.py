@@ -47,8 +47,10 @@ def terminal(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_keys_from_raw_input() -> None:
     r, w = os.pipe()
-    os.write(w, b"jk\x1b[A\x1b[B\x1b[5~\x1b[6~\x1b[Hq")
-    assert read_keys(r) == ["j", "k", "up", "down", "pgup", "pgdn", "home", "q"]
+    os.write(w, b"jk\x1b[A\x1b[B\x1b[C\x1b[D\x1b[5~\x1b[6~\x1b[H\x1bOA\x1bOB\x1bOFq")
+    assert read_keys(r) == [
+        "j", "k", "up", "down", "right", "left", "pgup", "pgdn", "home", "up", "down", "end", "q"
+    ]
     os.close(r)
     os.close(w)
 
@@ -75,8 +77,14 @@ def test_navigation_expand_and_quit(terminal: None, capsys: pytest.CaptureFixtur
     assert view.expanded == set()
 
     assert view.handle("pgdn", frame, page)
-    assert view.scroll == page
+    assert view.scroll >= page
+    assert view.selected != keys[0]
+    frame, page = view.draw(1)  # draw must not snap scroll back to the top
+    assert view.scroll >= page
+    scrolled = view.scroll
     assert view.handle("pgup", frame, page)
+    assert view.scroll < scrolled
+    frame, page = view.draw(2)
     assert view.scroll == 0
 
     assert not view.handle("q", frame, page)
@@ -690,3 +698,92 @@ def test_n_starts_straight_away_with_one_agent() -> None:
     view.picker = Picker("Start a new session in", [folder], then=lambda chosen: [chosen])
     press(view, "\r")
     assert where_started(view) == (None, folder)
+
+
+def test_picker_esc_steps_back_from_agent_step_and_ctrl_shortcuts_work() -> None:
+    view = launch_view()
+    folder = Choice("~/repo/sub", "", "/w/repo/sub", ("claude",), (), "claude")
+    agents = [
+        Choice("Agent A", "~/repo/sub", "/w/repo/sub", ("a",), (), "a"),
+        Choice("Agent B", "~/repo/sub", "/w/repo/sub", ("b",), (), "b"),
+    ]
+    view.picker = Picker("Start a new session in", [folder], then=lambda chosen: agents)
+    press(view, "\r")
+    assert view.picker is not None
+    assert view.picker.title == "Start in ~/repo/sub with"
+    press(view, "\x0e")  # Ctrl-N selects Agent B
+    assert view.picker.index == 1
+    press(view, "\x10")  # Ctrl-P back to Agent A
+    assert view.picker.index == 0
+    press(view, "\x1b")  # Esc steps back to folder picker instead of closing
+    assert view.picker is not None
+    assert view.picker.title == "Start a new session in"
+    for ch in "~/repo/sub":
+        press(view, ch)
+    press(view, "\x17")  # Ctrl-W deletes last segment
+    assert view.picker.typed == "~/repo/"
+    press(view, "\x15")  # Ctrl-U clears typed text
+    assert view.picker.typed == ""
+    press(view, "\x1b")  # Esc closes root picker
+    assert view.picker is None
+
+
+def test_picker_keeps_sticky_scroll_window_when_moving_up() -> None:
+    view = make_view()
+    choices = [Choice(f"item-{i}", "", f"/w/{i}", ("sh",)) for i in range(20)]
+    picker = Picker("Pick", choices, index=10)
+    view.picker_lines(picker, cols=80, view=8)  # room = 5 rows -> top = 6
+    assert picker.top == 6
+    picker.index = 9  # move up within visible window [6..10]: top must stay 6
+    view.picker_lines(picker, cols=80, view=8)
+    assert picker.top == 6
+    picker.index = 5  # move above top: scrolls up by 1
+    view.picker_lines(picker, cols=80, view=8)
+    assert picker.top == 5
+
+
+def test_compact_mode_help_overlay_and_live_filter(
+    terminal: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    view = make_view()
+    view.refresh(NOW)
+    frame, page = view.draw(0)
+    full_lines = len(frame.body)
+
+    # Toggle compact mode
+    view.handle("c", frame, page)
+    assert view.compact
+    frame, page = view.draw(1)
+    assert len(frame.body) < full_lines
+
+    # Help overlay opens on ? and closes on Esc
+    view.handle("?", frame, page)
+    assert view.show_help
+    view.draw(2)
+    assert "Keyboard shortcuts" in capsys.readouterr().out
+    view.handle("\x1b", frame, page)
+    assert not view.show_help
+
+    # Live filter narrows sessions, Enter keeps it, Esc clears it
+    view.handle("/", frame, page)
+    for ch in "ledger":
+        view.handle(ch, frame, page)
+    view.handle("\r", frame, page)
+    assert not view.filtering
+    assert view.filter_text == "ledger"
+    frame, page = view.draw(3)
+    assert len(frame.order) == 1
+    view.handle("\x1b", frame, page)
+    assert view.filter_text == ""
+    frame, page = view.draw(4)
+    assert len(frame.order) == 6
+
+
+def test_async_refresh_delivers_snapshot() -> None:
+    view = make_view()
+    view._start_async_refresh(NOW)
+    assert view._fetch_thread is not None
+    view._fetch_thread.join(timeout=2)
+    assert view._consume_async_refresh()
+    assert len(view.sessions) == 6
+    assert not view._consume_async_refresh()
