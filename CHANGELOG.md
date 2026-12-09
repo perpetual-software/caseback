@@ -13,7 +13,9 @@ Who needs you, and since when.
 ### Added
 
 - Waiting sessions say what they need: permission for a tool call, an answer to a question,
-  or a plan to approve. For Claude Code this comes from the `waitingFor` it records.
+  or a plan to approve. For Claude Code this comes from the `waitingFor` it records. A plan
+  shows its title. Otherwise the card shows what the session did last, because Claude Code
+  records the call it is asking about only once you have answered.
 - The header counts the sessions that need you and shows the longest wait, and waiting
   sessions are sorted longest wait first.
 - In the live view, a session that finishes its work is marked *done* until you select it,

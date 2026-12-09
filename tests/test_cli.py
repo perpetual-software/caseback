@@ -26,8 +26,8 @@ def test_demo_json_has_a_stable_shape(capsys: pytest.CaptureFixture[str]) -> Non
     assert data["watching"] == ["Claude Code (demo)"]
     sessions = data["sessions"]
     assert [s["status"] for s in sessions] == ["waiting", "waiting", "busy", "busy", "idle", "new"]
-    assert [s["waiting_for"] for s in sessions[:3]] == ["question", "permission", None]
-    assert sessions[1]["activity"]["waiting_on"] == "Bash: ./deploy.sh staging"
+    assert [s["waiting_for"] for s in sessions[:3]] == ["plan", "permission", None]
+    assert sessions[0]["activity"]["waiting_on"].startswith("Fix the race")
     assert [s["activity"]["background_agents"] for s in sessions[2:4]] == [2, 0]
     assert sessions[5]["activity"] is None
     [limits] = data["usage_limits"]

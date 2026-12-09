@@ -6,7 +6,7 @@
 │ ~/src/ledger  ⎇ main  sonnet-5-5  acceptEdits  up 19m00s                                         │
 │ ctx ━━━━━━━━━━━━━───────────────────────────── 61k/200k      ··············▁▃▇▄█▅···· 24m        │
 │ ❯ tests/integration/test_settlement.py fails about one run in ten. Find out why  8m40s ago       │
-│ ? asks you  The test races the settlement clock. Fix the race now, or quarantine the test first? │
+│ ⏸ plan to approve  Fix the race between settlement and the test clock                            │
 │                                                                                                  │
 │ ✗ 5 err  ⚙ Bash 22  Read 17  Grep 6                                                              │
 │ Σ out 38k  cache 2.1M read 150k write  turns 1 avg 52s last 52s                                  │
@@ -15,7 +15,7 @@
 │ ~/src/payments-api  ⎇ feat/rate-limits  opus-5-5  acceptEdits  up 2h14m                          │
 │ ctx ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━─────────── 148k/200k     ···········▁▃▄█▆▂▄▇▄▅▃·· 24m        │
 │ ❯ Add per-key rate limiting to the public API, with tests, and roll it out to stagi…  12m15s ago │
-│ ⏸ needs permission  Bash: ./deploy.sh staging                                                    │
+│ ⏸ needs permission  after Edit: src/settings.py                                                  │
 │                                                                                                  │
 │ ✗ 2 err  ⚙ Read 61  Edit 24  Bash 19  Grep 12  Write 3                                           │
 │ ✎ 3 files  src/…/ratelimit.py, tests/test_ratelimit.py, src/settings.py                          │

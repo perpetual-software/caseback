@@ -18,7 +18,7 @@ which one needs you, what each is doing, and how full its context is.
 It supports Claude Code today. Each agent is read through its own adapter, so others can be
 added without changing the rest of caseback ([supported agents](#supported-agents)).
 
-![caseback showing six coding-agent sessions. Two need you, one with a question and one with a permission prompt, and the longest wait comes first. A busy session finishes and is marked done; selecting it turns it back to idle, and its details open.][demo]
+![caseback showing six coding-agent sessions. Two need you, one with a plan to approve and one with a permission prompt, and the longest wait comes first. A busy session finishes and is marked done; selecting it turns it back to idle, and its details open.][demo]
 
 <sub>Recorded from `caseback --demo`, which shows made-up sessions.</sub>
 
@@ -32,7 +32,7 @@ ago. caseback puts them side by side and sorts them so the sessions that need yo
 
 - **Who needs you, and since when.** Sessions waiting on you come first, the longest wait
   first, and say what they need: permission for a tool call, an answer to a question, or a
-  plan to approve. The header counts them and shows the longest wait.
+  plan to approve, with the plan's title. The header counts them and shows the longest wait.
 - **What finished while you were away.** In the live view, a session that finishes its work
   is marked *done* until you look at it. Selecting it or opening it counts as looking, and
   `x` clears them all. caseback can't see you reading a session in its own terminal, and it
@@ -134,8 +134,9 @@ for example after an agent changes its file format, the dashboard reports it and
 the other agents.
 
 The Claude Code adapter reads the small file Claude Code keeps for each running session in
-`~/.claude/sessions/` (the same state `claude agents --json` prints: whether a session is
-busy, idle or waiting, and why), and each conversation's transcript in `~/.claude/projects/`. It reads
+`~/.claude/sessions/` (whether a session is busy, idle or waiting, and why; in our checks it
+matched what `claude agents --json` prints), and each conversation's transcript in
+`~/.claude/projects/`. It reads
 each transcript in full once, then reads only what has been added since, so it stays fast on
 long sessions.
 

@@ -6,9 +6,11 @@ and the conversation itself in `~/.claude/projects/<encoded cwd>/<session>.jsonl
 Both are read, never written. The `*.key` files beside the session JSON hold
 credentials and are never opened.
 
-The session file is the same data `claude agents --json` prints, which Claude
-Code documents as the way to read session state from outside: `status` is
-busy, idle or waiting, and `waitingFor` says why a session waits.
+The session file matched what `claude agents --json` prints when we compared
+them (Claude Code 2.1.340), which Claude Code documents as the way to read
+session state from outside: `status` is busy, idle or waiting, and
+`waitingFor` says why. While a permission prompt or a question is open, the
+transcript doesn't have the call yet; a plan to approve is already there.
 """
 
 from __future__ import annotations

@@ -91,14 +91,14 @@ def sessions(now: float, home: str, started: float | None = None, tick: int = 0)
     t0 = started or now
     src = f"{home}/src"
 
-    question = Session(
+    plan = Session(
         agent=AGENT_ID, agent_name=AGENT_NAME,
         session_id="c27e88b1-demo-0001", pid=41502, cwd=f"{src}/ledger",
         status=Status.WAITING, raw_status="waiting", alive=True,
         started_at=t0 - 19 * 60, status_since=t0 - 4 * 60 - 10,
-        title="Find the flaky integration test", waiting_for=WaitReason.QUESTION,
+        title="Find the flaky integration test", waiting_for=WaitReason.PLAN,
     )  # fmt: skip
-    question.activity = _activity(
+    plan.activity = _activity(
         t0, model="claude-sonnet-5-5", branch="main", context=61_000, peak=61_000,
         tools={"Bash": 22, "Read": 17, "Grep": 6}, errors=5, files=[],
         turns=[52_000], prompt="tests/integration/test_settlement.py fails about one run in ten. "
@@ -107,9 +107,8 @@ def sessions(now: float, home: str, started: float | None = None, tick: int = 0)
         out=38_000, cache_read=2_100_000, cache_write=150_000,
         busy_minutes=(0, 0, 0, 0, 4, 6, 3, 5, 2, 1),
     )  # fmt: skip
-    question.activity.waiting_on = (
-        "The test races the settlement clock. Fix the race now, or quarantine the test first?"
-    )
+    # Claude Code records a plan before asking, so its title can be shown
+    plan.activity.waiting_on = "Fix the race between settlement and the test clock"
 
     permission = Session(
         agent=AGENT_ID, agent_name=AGENT_NAME,
@@ -124,10 +123,10 @@ def sessions(now: float, home: str, started: float | None = None, tick: int = 0)
         files=["src/middleware/ratelimit.py", "tests/test_ratelimit.py", "src/settings.py"],
         turns=[48_000, 95_000, 131_000], prompt="Add per-key rate limiting to the public API, "
         "with tests, and roll it out to staging", prompt_ago=11 * 60 + 75,
-        action="Bash: ./deploy.sh staging", out=212_000, cache_read=18_400_000,
+        action="Edit: src/settings.py", out=212_000, cache_read=18_400_000,
         cache_write=640_000, busy_minutes=(0, 0, 3, 6, 4, 8, 5, 2, 7, 9, 4, 3, 1),
     )  # fmt: skip
-    permission.activity.waiting_on = "Bash: ./deploy.sh staging"
+    # the call it wants to make isn't recorded until it is answered
 
     finished = now >= t0 + DOCS_FINISH_AFTER
     docs = Session(
@@ -202,7 +201,7 @@ def sessions(now: float, home: str, started: float | None = None, tick: int = 0)
         name="infra",
     )  # fmt: skip
 
-    everyone = [question, permission, docs, background, parked, new]
+    everyone = [plan, permission, docs, background, parked, new]
     for s in everyone:  # transcripts record absolute paths
         if s.activity:
             s.activity.files = {f"{s.cwd}/{f}": at for f, at in s.activity.files.items()}

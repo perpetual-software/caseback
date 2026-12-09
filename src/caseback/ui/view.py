@@ -226,7 +226,7 @@ def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
         )
 
     if s.status is Status.WAITING:
-        rows.append(_waiting_row(s, a.waiting_on, colour))
+        rows.append(_waiting_row(s, a.waiting_on, colour, a.last_action))
     elif a.last_action:
         if s.status is Status.BUSY and a.last_prompt_at:
             turn = f"turn {duration(ctx.now - a.last_prompt_at)}  "
@@ -290,9 +290,19 @@ def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
     return rows
 
 
-def _waiting_row(s: Session, waiting_on: str, colour: str) -> Row:
+def _waiting_row(s: Session, waiting_on: str, colour: str, last_action: str = "") -> Row:
+    """What it needs, and the call or question if the agent has recorded it yet.
+
+    Claude Code writes a call to its transcript only once it is answered, so the
+    last thing the session did is often the best context there is.
+    """
     glyph, words = WAIT_LABELS[s.waiting_for or WaitReason.INPUT]
-    return [(f"{glyph} {words}  ", t.bold(colour)), (clean(waiting_on), t.TEXT)]
+    row: Row = [(f"{glyph} {words}  ", t.bold(colour))]
+    if waiting_on:
+        row.append((clean(waiting_on), t.TEXT))
+    elif last_action:
+        row += [("after ", t.MUTED), (clean(last_action), t.MUTED)]
+    return row
 
 
 def is_done(s: Session, ctx: Context) -> bool:

@@ -98,6 +98,10 @@ def test_a_session_seen_to_finish_is_done_until_looked_at() -> None:
 def test_waiting_sessions_say_what_they_need(reason: WaitReason | None, words: str) -> None:
     s = demo_sessions()[1]
     s.waiting_for = reason
+    assert s.activity is not None
+    # the call isn't recorded yet: the last thing it did is shown as context
+    assert words + "after Edit: src/settings.py" in render(snap([s]), context(120))
+    s.activity.waiting_on = "Bash: ./deploy.sh staging"
     assert words + "Bash: ./deploy.sh staging" in render(snap([s]), context(120))
     s.activity = None  # no transcript: still says why
     assert words.rstrip() in render(snap([s]), context(120))
