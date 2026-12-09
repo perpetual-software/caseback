@@ -28,7 +28,7 @@ own commands. We treat these as security bugs:
   which caseback runs unless you pass `--no-usage-commands`, are the agent's own requests);
 - text from a transcript reaching the terminal as an escape sequence;
 - an agent command, such as `caseback claude statusline`, writing anywhere other than its
-  own cache file;
+  own cache folder (`~/.cache/caseback/<agent>/`);
 - caseback running any command other than an adapter's own start, resume or usage command
   (`agy usage --json`), or
   building one from unchecked text such as a conversation id, title or folder name;

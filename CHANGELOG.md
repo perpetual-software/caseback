@@ -6,6 +6,24 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Claude Code sessions show their real context window (200k or 1M) from the first reply,
+  rather than 200k until they pass it. Claude Code tells only its status line, so this needs
+  `caseback claude statusline` set up, as the usage limits do. Elsewhere the card guesses
+  as before.
+
+### Changed
+
+- Cards and the header no longer count errors. Most are normal work (a failing test while
+  fixing it, a search that finds nothing, a permission you refused), so the number said
+  little. Failed commands are still listed in the details (`Space`), and `--json` still has
+  `errors`.
+
+### Fixed
+
+- `agy models`, a one-off command, no longer shows as a new session while it runs.
+
 ## [0.4.0] - 2026-12-09
 
 Antigravity CLI support, and a screen that copes with more sessions and smaller panes.

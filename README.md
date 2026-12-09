@@ -49,11 +49,14 @@ For each session:
   whose sub-agents are still working in the background counts as busy, because the agent
   carries on by itself when they report back. One that has finished its turn but left a
   command running, such as a watch on CI, is *watching*: it wakes when the command reports.
-- **Context.** How full the context window is, as a gauge.
+- **Context.** How full the context window is, as a gauge. Agents don't record the window's
+  size, so caseback guesses it (1M for Gemini models or past 200k, else 200k), unless Claude
+  Code's [status line](#plan-usage-limits) has told it the real one.
 - **Activity.** Tool calls per minute over the last half hour, as a sparkline.
 - **The thread.** The last prompt, what the agent is doing right now, and its recap when a
   session goes quiet (Claude Code writes one).
-- **Work done.** Tool calls by type, errors, files edited, turns, and tokens.
+- **Work done.** Tool calls by type, files edited, turns, and tokens. Failed commands are in
+  the details (`Space`).
 - **Where.** The folder, git branch, model and permission mode.
 
 Across all sessions, the header shows totals and, optionally,
@@ -211,7 +214,8 @@ in caseback, make caseback that command. In `~/.claude/settings.json`:
 ```
 
 Claude Code then shows a short status line (model, context used, and both limits), and
-caseback saves the limits for the dashboard. This replaces any status line you already have.
+caseback saves the limits, and each session's context window size, for the dashboard. This
+replaces any status line you already have.
 
 Antigravity CLI keeps its limits on Google's servers, so caseback asks `agy usage --json` for
 them, in the background, while an agy session is running, and at most once every 5 minutes.
@@ -248,8 +252,9 @@ long sessions.
   folder or the nearest folder above it.
   Opening a SQLite database writes beside it, even read-only, so caseback reads Antigravity
   CLI's databases from a copy in a private temporary folder, removed straight after.
-  `caseback claude statusline` writes one file of its own:
-  `~/.cache/caseback/claude/limits.json`.
+  `caseback claude statusline` writes only in its own cache folder:
+  `~/.cache/caseback/claude/limits.json`, and one file per session in `windows/` holding its
+  context window size (removed a month after the session was last heard from).
 - **No credentials.** Claude Code keeps credentials in `*.key` files next to the session
   files. caseback never opens them.
 - **Runs agents' usage commands when needed**, such as `agy usage` for Antigravity CLI's

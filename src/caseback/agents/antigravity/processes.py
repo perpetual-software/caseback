@@ -20,7 +20,7 @@ from pathlib import Path
 COMMAND = "agy"
 # `agy <subcommand>` does one job and exits; so do --print runs
 SUBCOMMANDS = frozenset({
-    "acp", "agent", "agents", "changelog", "conversations", "help", "install", "mcp",
+    "acp", "agent", "agents", "changelog", "conversations", "help", "install", "mcp", "models",
     "mic-serve", "remote-control", "usage",
 })  # fmt: skip
 ONE_OFF_FLAGS = frozenset({"-p", "--print", "--prompt", "-h", "--help", "--version"})

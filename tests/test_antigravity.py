@@ -265,6 +265,7 @@ def test_finding_agy_processes_with_lsof() -> None:
                 "  45     1 ??           00:01 /usr/local/bin/agy usage --json",  # no terminal
                 "  46     1 ttys004      00:01 agy usage",  # a one-off command
                 "  47     1 ttys004      00:01 agy -p hello",  # and a --print run
+                "  48     1 ttys004      00:01 agy models",
             ])  # fmt: skip
         return "\n".join([
             "p41", "fcwd", "n/work/a", "f12", f"n{presence}/{A}.lock",

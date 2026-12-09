@@ -321,8 +321,9 @@ def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
         if behind:
             text += " in the background" if behind == n else f", {behind} in the background"
         flags.append((f"{text}  ", t.bold(t.STATUS_STYLE[Status.WAITING][0])))
-    flags.append((f"✗ {a.errors} err", t.ERROR if a.errors else t.MUTED))
-    flags.append(("  ⚙ ", t.TOOL))
+    # no error count: failed tests, empty greps and refused permissions are normal work.
+    # The failures themselves are in the details (Space) and in --json.
+    flags.append(("⚙ ", t.TOOL))
     for name, n in a.tools.most_common(6):
         flags += [(clean(name), t.TEXT), (f" {n}  ", t.TOOL)]
     if not a.tools:
@@ -616,12 +617,10 @@ def header(snap: Snapshot, ctx: Context) -> list[str]:
     acts = [s.activity for s in sessions if s.activity]
     out_tok = tokens(sum(a.tokens.output for a in acts))
     tool_total = str(sum(sum(a.tools.values()) for a in acts))
-    err_total = str(sum(a.errors for a in acts))
     file_total = str(sum(len(a.files) for a in acts))
     totals: list[Seg] = [
         ("out ", t.MUTED), (out_tok, t.TEXT),
         ("   tools ", t.MUTED), (tool_total, t.TEXT),
-        ("   errors ", t.MUTED), (err_total, t.TEXT),
         ("   files edited ", t.MUTED), (file_total, t.TEXT),
     ]  # fmt: skip
     watching_segs: list[Seg] = []
@@ -639,7 +638,6 @@ def header(snap: Snapshot, ctx: Context) -> list[str]:
         short_totals: list[Seg] = [
             ("out ", t.MUTED), (out_tok, t.TEXT),
             ("  tools ", t.MUTED), (tool_total, t.TEXT),
-            ("  err ", t.MUTED), (err_total, t.TEXT),
             ("  files ", t.MUTED), (file_total, t.TEXT),
         ]  # fmt: skip
         shown_totals = (
