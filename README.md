@@ -70,8 +70,8 @@ With sessions from more than one agent on screen, each card names its agent on i
 in a colour of its own. `n` asks which agent to start once you've picked a folder.
 
 The Antigravity CLI adapter is new and was built against agy 1.5.27. agy keeps its state in
-an undocumented format, so a new agy release can break it. caseback then shows what it still
-can, and the problem in its header.
+an undocumented format, so a new agy release can break it: sessions might then show as *new*
+or *busy* when they aren't. Please [report it][support] if they do.
 
 Other agents that keep their state on disk, such as OpenAI's Codex CLI, can be added with an
 adapter. See [adding an agent].

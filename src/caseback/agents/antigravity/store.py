@@ -3,7 +3,7 @@
 Opening a SQLite database, even read-only, writes beside it: SQLite creates the
 `-wal` and `-shm` files if they are missing and records readers in `-shm`. So
 caseback copies the database and its write-ahead log to a private temporary
-folder and reads the copy. The summaries database is small (tens of KB); a
+folder and reads the copy, only when it has changed since the last read. A
 conversation's database is copied only while it may be waiting for you, and
 not at all past `MAX_COPY_BYTES`.
 """
@@ -39,16 +39,32 @@ class Summary:
     modified: float  # epoch seconds
     nested: bool  # a sub-agent's conversation, not one you started
     parent: str = ""  # for a sub-agent, the conversation that started it
+    agent_name: str = ""  # for a sub-agent, what kind it is, such as "research"
+    killed: bool = False
 
 
-def query(db: Path, sql: str, args: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
+def stamp(db: Path) -> tuple[int, ...]:
+    """Sizes and change times of a database and its log: equal stamps, same contents."""
+    out: list[int] = []
+    for path in (db, db.with_name(db.name + "-wal")):
+        try:
+            st = path.stat()
+            out += [st.st_mtime_ns, st.st_size]
+        except OSError:
+            out += [0, 0]
+    return tuple(out)
+
+
+def query(
+    db: Path, sql: str, args: tuple[Any, ...] = (), max_bytes: int = MAX_COPY_BYTES
+) -> list[tuple[Any, ...]]:
     """Rows from a private copy of `db`; none if it can't be read."""
     import sqlite3  # noqa: PLC0415 (only needed when agy is in use)
 
     wal = db.with_name(db.name + "-wal")
     try:
         size = db.stat().st_size + (wal.stat().st_size if wal.exists() else 0)
-        if size > MAX_COPY_BYTES:
+        if size > max_bytes:
             return []
         with tempfile.TemporaryDirectory(prefix="caseback-") as tmp:
             copy = Path(tmp) / "copy.db"
@@ -65,15 +81,16 @@ def query(db: Path, sql: str, args: tuple[Any, ...] = ()) -> list[tuple[Any, ...
 
 
 def summaries(root: Path) -> dict[str, Summary]:
-    """Every conversation agy knows, by id."""
+    """Every conversation agy knows, by id. Read whatever its size: nothing works without it."""
     rows = query(
         root / "conversation_summaries.db",
         "SELECT conversation_id, title, status, not_fully_idle, workspace_uris,"
-        " last_modified_time, parent_conversation_id, nesting_depth"
+        " last_modified_time, parent_conversation_id, nesting_depth, agent_name, killed"
         " FROM conversation_summaries",
+        max_bytes=1 << 62,
     )
     out = {}
-    for cid, title, status, busy, uris, modified, parent, depth in rows:
+    for cid, title, status, busy, uris, modified, parent, depth, kind, killed in rows:
         if not isinstance(cid, str) or not cid:
             continue
         out[cid] = Summary(
@@ -85,6 +102,8 @@ def summaries(root: Path) -> dict[str, Summary]:
             modified=_time(modified),
             nested=bool(parent) or bool(depth),
             parent=str(parent or ""),
+            agent_name=str(kind or ""),
+            killed=bool(killed),
         )
     return out
 

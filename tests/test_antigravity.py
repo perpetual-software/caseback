@@ -29,11 +29,13 @@ class FakeAgy:
         root.mkdir(parents=True)
         self.running: list[Process] = []
         db = sqlite3.connect(root / "conversation_summaries.db")
+        db.execute("PRAGMA journal_mode=WAL")  # as agy's are
         db.execute(
             "CREATE TABLE conversation_summaries (conversation_id text, title text,"
             " preview text, step_count integer, last_modified_time datetime,"
             " workspace_uris text, status text, parent_conversation_id text,"
-            " nesting_depth integer, not_fully_idle numeric, killed numeric)"
+            " nesting_depth integer, not_fully_idle numeric, killed numeric,"
+            " agent_name text)"
         )
         db.commit()
         db.close()
@@ -49,17 +51,20 @@ class FakeAgy:
         not_fully_idle: bool = False,
         parent: str = "",
         newest_step: int = 3,
+        kind: str = "",
+        killed: bool = False,
     ) -> None:
         db = sqlite3.connect(self.root / "conversation_summaries.db")
         db.execute(
-            "INSERT INTO conversation_summaries VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, 0)",
+            "INSERT INTO conversation_summaries VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)",
             (cid, title, title, modified, json.dumps([f"file://{cwd.replace(' ', '%20')}"]),
-             status, parent, 1 if parent else 0, int(not_fully_idle)),
+             status, parent, 1 if parent else 0, int(not_fully_idle), int(killed), kind),
         )  # fmt: skip
         db.commit()
         db.close()
         (self.root / "conversations").mkdir(exist_ok=True)
         steps = sqlite3.connect(self.root / "conversations" / f"{cid}.db")
+        steps.execute("PRAGMA journal_mode=WAL")
         steps.execute("CREATE TABLE steps (idx integer, step_type integer, status integer)")
         steps.execute("INSERT INTO steps VALUES (0, 14, 3), (1, 132, ?)", (newest_step,))
         steps.commit()
@@ -110,7 +115,8 @@ def result(content: str = "Command exited with code 0.") -> dict[str, object]:
         "source": "MODEL",
         "type": "GENERIC",
         "created_at": "2026-12-09T07:58:40Z",
-        "content": content,
+        # as agy writes them: when it ran, then what happened
+        "content": f"Created At: 07:58:40Z\nCompleted At: 07:58:41Z\n{content}",
     }
 
 
@@ -291,3 +297,51 @@ def test_sub_agents_still_working_keep_their_session_busy(agy: FakeAgy) -> None:
     assert s.status is Status.BUSY
     assert s.activity is not None
     assert (s.activity.agents_running, s.activity.background_agents) == (3, 3)
+
+
+def test_stopped_sessions_leave_no_busy_sub_agents(agy: FakeAgy) -> None:
+    agy.conversation(A, "Review the UI", "/w", IDLE)  # quit mid-task: nothing left running
+    agy.conversation(B, "", "/w", RUNNING, parent=A)  # its sub-agent's row never caught up
+    agy.run(1, "/w", A)
+    (s,) = agy.agent().sessions(NOW)
+    assert s.status is Status.IDLE
+    assert s.activity is not None
+    assert s.activity.agents_running == 0
+
+
+def test_a_sub_agent_waiting_for_you_makes_its_session_wait(agy: FakeAgy) -> None:
+    agy.conversation(A, "Review the UI", "/w", IDLE, not_fully_idle=True)
+    agy.conversation(B, "", "/w", RUNNING, parent=A, kind="research",
+                     newest_step=store.STEP_WAITING)  # fmt: skip
+    agy.transcript(A, [prompt("review the ui"), reply("Starting a researcher.")])
+    agy.transcript(
+        B, [prompt("research"), reply(calls=[("run_command", {"CommandLine": "npm i"})])]
+    )
+    agy.run(1, "/w", A)
+    (s,) = agy.agent().sessions(NOW)
+    assert (s.status, s.waiting_for) == (Status.WAITING, WaitReason.PERMISSION)
+    assert s.activity is not None
+    assert s.activity.waiting_on == "research · run_command: npm i"
+
+
+def test_finding_agy_processes_on_linux(tmp_path: Path) -> None:
+    proc, presence = tmp_path / "proc", tmp_path / "agy" / "presence"
+    presence.mkdir(parents=True)
+    (presence / f"{A}.lock").touch()
+    for pid, cwd, files in [(41, "/work/a", [f"{presence}/{A}.lock"]), (43, "/work/b", [])]:
+        fds = proc / str(pid) / "fd"
+        fds.mkdir(parents=True)
+        (proc / str(pid) / "cwd").symlink_to(cwd)
+        (fds / "0").symlink_to("/dev/pts/1")
+        for n, target in enumerate(files, 3):
+            (fds / str(n)).symlink_to(target)
+
+    def run(args: object) -> str:
+        assert args[0] == "ps"  # type: ignore[index]  # no lsof where /proc says it all
+        return "  41     1   01:00 agy\n  43     1   00:30 agy\n"
+
+    found = processes.find(presence, run=run, proc=proc)
+    assert [(p.pid, p.cwd, p.conversation_id) for p in found] == [
+        (41, "/work/a", A),
+        (43, "/work/b", ""),
+    ]

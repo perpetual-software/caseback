@@ -213,3 +213,16 @@ def test_a_session_with_no_tmux_pane_says_so() -> None:
     body = build(snap, ctx)
     first, last = body.spans[key]
     assert "not in tmux" in "\n".join(body.body[first : last + 1])
+
+
+@pytest.mark.parametrize("cells", [40, 50, 60, 80, 100])
+def test_agent_names_fit_narrow_cards(cells: int) -> None:
+    sessions = demo_sessions()
+    sessions[1].agent, sessions[1].agent_name = "antigravity", "Antigravity CLI"
+    frame = build(snap(sessions), context(cells))
+    for line in frame.body:
+        assert width(line) <= cells, line
+    tops = [line.rstrip() for line in frame.body if "╮" in line]
+    assert all(line.endswith("╮") for line in tops)  # every top line closes its box
+    if cells >= 80:
+        assert any("Antigravity CLI" in line for line in tops)

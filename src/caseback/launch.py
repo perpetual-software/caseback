@@ -35,6 +35,7 @@ class Launcher:
         self.agents = agents
         self.home = home
         self.here = here  # the folder caseback was started in
+        self._starters: list[Agent] | None = None  # worked out once per `new`
 
     def new(self) -> list[Choice]:
         """Folders to start a session in.
@@ -42,6 +43,7 @@ class Launcher:
         Where you started caseback, then the folders you've used with any agent,
         most recent first, then the folders inside those (your repos, usually).
         """
+        self._starters = None  # which agents you've used lately may have changed
         now = time.time()
         used: dict[str, float] = {}
         for agent in self.agents:
@@ -68,6 +70,11 @@ class Launcher:
 
     def starters(self) -> list[Agent]:
         """Agents that can start a session, the one used most recently first."""
+        if self._starters is None:
+            self._starters = self._order_starters()
+        return self._starters
+
+    def _order_starters(self) -> list[Agent]:
         able = [a for a in self.agents if a.start_command(self.here) is not None]
         if len(able) < 2:
             return able

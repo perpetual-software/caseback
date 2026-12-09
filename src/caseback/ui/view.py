@@ -134,6 +134,9 @@ def window_for(activity: Activity, configured: int) -> int:
 
 
 # ── card ────────────────────────────────────────────────────────────────────
+MIN_TITLE = 12  # cells kept for a card's title before its agent's name is left out
+
+
 def card(s: Session, cells: int, ctx: Context) -> list[str]:
     """One session as a box exactly `cells` wide."""
     p = ctx.painter
@@ -154,10 +157,12 @@ def card(s: Session, cells: int, ctx: Context) -> list[str]:
     # ╭─ ● BUSY  title ──── Claude Code ─ 3m52s ─╮
     since = f" {duration(ctx.now - s.status_since)} "
     head = f"{glyph} {state.upper()}"
+    room = cells - 2 - (2 + width(head) + 1) - width(since) - 2
     agent: list[Seg] = []
-    if ctx.show_agent:
-        agent = [(f" {s.agent_name} ", t.bold(t.agent_colour(s.agent))), (h, border)]
-    room = cells - 2 - (2 + width(head) + 1) - width(since) - 2 - sum(width(x) for x, _ in agent)
+    name = f" {clean(s.agent_name)} "
+    if ctx.show_agent and room - width(name) - 1 >= MIN_TITLE:  # narrow: the title comes first
+        agent = [(name, t.bold(t.agent_colour(s.agent))), (h, border)]
+        room -= width(name) + 1
     title = truncate(clean(s.label), max(room - 1, 0))
     left = [
         (f"{tl}{h} ", border),

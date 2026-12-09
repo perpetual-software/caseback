@@ -26,7 +26,7 @@ _PATH_KEYS = ("Path", "TargetFile", "AbsolutePath", "FilePath", "path", "file_pa
 _SUMMARY_KEYS = ("CommandLine", *_PATH_KEYS, "Query", "Url", "SearchPath", "toolSummary")
 _EDITS = re.compile(r"edit|write|replace|create_file")
 _REQUEST = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
-_EXIT_CODE = re.compile(r"Command exited with code (\d+)")
+_EXIT_CODE = re.compile(r"^Command exited with code (\d+)", re.M)
 
 Record = dict[str, Any]
 
@@ -60,8 +60,13 @@ class Transcript:
 
     @property
     def waiting_tool(self) -> str:
-        """The newest tool call that has no result yet, if any."""
+        """The tool of the newest call that has no result yet, if any."""
         return self._pending[-1][0] if self._pending else ""
+
+    @property
+    def waiting_call(self) -> str:
+        """That call in one line, such as `run_command: npm test`."""
+        return self._pending[-1][1] if self._pending else ""
 
     def update(self, now: float) -> None:
         self._read()
@@ -107,7 +112,7 @@ class Transcript:
             self._reply(d, ts)
         elif kind == "GENERIC" and self._pending:  # a tool's result
             self._pending.pop(0)
-            match = _EXIT_CODE.match(str(d.get("content") or ""))
+            match = _EXIT_CODE.search(str(d.get("content") or ""))
             if (match and match.group(1) != "0") or d.get("status") in ("ERROR", "FAILED"):
                 self.activity.errors += 1
 
