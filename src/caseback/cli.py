@@ -41,8 +41,9 @@ keys, with tmux:
 
 Started outside tmux while tmux is running, caseback opens in a tmux window of
 its own (--here keeps it where it is). caseback reads the agents' local files and
-never writes to them; it runs an agent's own command only when you press n or r.
-Nothing leaves your machine.
+never writes to them. It runs an agent's own command when you press n or r, and
+`agy usage` for Antigravity CLI's limits while agy runs (--no-agy-usage stops it).
+caseback itself sends nothing over the network.
 """
 
 
@@ -69,6 +70,11 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         help="how often to re-read sessions (default: 2)",
     )
     ap.add_argument("--all", action="store_true", help="include sessions that have exited")
+    ap.add_argument(
+        "--no-agy-usage",
+        action="store_true",
+        help="don't run `agy usage` (every 5 minutes while agy runs) for its usage limits",
+    )
     ap.add_argument(
         "--desktop",
         action="store_true",
@@ -168,7 +174,9 @@ def watched_agents(args: argparse.Namespace, home: str) -> tuple[list[Agent], di
         from caseback.demo import DemoAgent  # noqa: PLC0415  (only --demo needs it)
 
         return [DemoAgent(home=home, started=time.time())], {}
-    options = AgentOptions(include_exited=args.all, include_desktop=args.desktop)
+    options = AgentOptions(
+        include_exited=args.all, include_desktop=args.desktop, usage_commands=not args.no_agy_usage
+    )
     loaded = registry.load(args.agent, options)
     return loaded.agents, loaded.problems
 

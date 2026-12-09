@@ -168,6 +168,9 @@ def no_real_antigravity(
     """Never read the developer's own Antigravity CLI sessions (`~/.gemini`)."""
     empty = tmp_path_factory.mktemp("antigravity")
     monkeypatch.setattr("caseback.agents.antigravity.agent.default_root", lambda: empty)
+    # nor its processes, nor run the real `agy`
+    monkeypatch.setattr("caseback.agents.antigravity.processes.run_command", lambda args: "")
+    monkeypatch.setattr("caseback.agents.antigravity.usage.run_usage", lambda: "")
 
 
 @pytest.fixture

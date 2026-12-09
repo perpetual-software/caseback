@@ -11,7 +11,10 @@ All notable changes to caseback are listed here. The format follows
 - Google's Antigravity CLI (`agy`): running sessions with their state (busy, idle,
   watching, and waiting for you at a permission prompt or a question), what they've done,
   the model and tokens. `n` starts `agy` and `r` resumes its conversations
-  (`agy --conversation`). Usage limits aren't shown yet: agy keeps them on Google's servers.
+  (`agy --conversation`).
+- Antigravity CLI's 5-hour and weekly limits, per group of models. agy keeps them on
+  Google's servers, so while an agy session runs caseback asks `agy usage --json` at most
+  every 5 minutes, in the background. `--no-agy-usage` turns this off.
 - With sessions from more than one agent on screen, each card names its agent on its top
   line, in a colour of its own; the header, usage limits and tmux notices name it too.
 

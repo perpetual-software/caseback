@@ -24,11 +24,13 @@ own commands. We treat these as security bugs:
 - caseback changing anything in an agent's folder, including by opening its SQLite
   databases in place (it reads Antigravity CLI's from a private copy), or leaving such a
   copy behind;
-- caseback making any network request;
+- caseback making any network request (`agy usage`, which caseback runs for Antigravity
+  CLI's limits unless you pass `--no-agy-usage`, is agy's own request to its servers);
 - text from a transcript reaching the terminal as an escape sequence;
 - an agent command, such as `caseback claude statusline`, writing anywhere other than its
   own cache file;
-- caseback running any command other than an adapter's own start or resume command, or
+- caseback running any command other than an adapter's own start, resume or usage command
+  (`agy usage --json`), or
   building one from unchecked text such as a conversation id, title or folder name;
 - caseback typing into a session;
 - text from a session reaching tmux as a command, format or style;

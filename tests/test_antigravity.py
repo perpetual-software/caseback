@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from pathlib import Path
 
 import pytest
 
-from caseback.agents.antigravity import AntigravityCLI, processes, store
+from caseback.agents.antigravity import AntigravityCLI, processes, store, usage
 from caseback.agents.antigravity.processes import Process
 from caseback.agents.antigravity.sessions import transcript_path
+from caseback.agents.base import AgentOptions
+from caseback.agents.claude.transcript import parse_timestamp
 from caseback.agents.contract import check_agent
 from caseback.model import Status, WaitReason
 
@@ -251,10 +254,13 @@ def test_finding_agy_processes_with_lsof() -> None:
         calls.append(list(args))  # type: ignore[call-overload]
         if args[0] == "ps":  # type: ignore[index]
             return "\n".join([
-                "  41     1   01:02:03 /usr/local/bin/agy",
-                "  42    41      00:05 agy",  # one of agy's own helpers
-                "  43     1 1-00:00:00 agy",
-                "  44     1      00:01 claude",
+                "  41     1 ttys001   01:02:03 /usr/local/bin/agy --mode plan",
+                "  42    41 ttys001      00:05 agy",  # one of agy's own helpers
+                "  43     1 ttys002 1-00:00:00 agy",
+                "  44     1 ttys003      00:01 claude",
+                "  45     1 ??           00:01 /usr/local/bin/agy usage --json",  # no terminal
+                "  46     1 ttys004      00:01 agy usage",  # a one-off command
+                "  47     1 ttys004      00:01 agy -p hello",  # and a --print run
             ])  # fmt: skip
         return "\n".join([
             "p41", "fcwd", "n/work/a", "f12", f"n{presence}/{A}.lock",
@@ -274,7 +280,7 @@ def test_no_agy_running_means_no_lsof() -> None:
 
     def run(args: object) -> str:
         calls.append(args[0])  # type: ignore[index]
-        return "  44     1      00:01 claude\n"
+        return "  44     1 ttys001   00:01 claude\n  45     1 ??   00:01 agy usage\n"
 
     assert processes.find(Path("/p"), run=run, proc=Path("/nonexistent")) == []
     assert calls == ["ps"]
@@ -339,10 +345,95 @@ def test_finding_agy_processes_on_linux(tmp_path: Path) -> None:
 
     def run(args: object) -> str:
         assert args[0] == "ps"  # type: ignore[index]  # no lsof where /proc says it all
-        return "  41     1   01:00 agy\n  43     1   00:30 agy\n"
+        return "  41     1 pts/1   01:00 agy\n  43     1 pts/2   00:30 agy -r x\n"
 
     found = processes.find(presence, run=run, proc=proc)
     assert [(p.pid, p.cwd, p.conversation_id) for p in found] == [
         (41, "/work/a", A),
         (43, "/work/b", ""),
     ]
+
+
+def usage_json(gemini_5h: float = 0.7, gemini_week: float = 0.92, other: float = 1.0) -> str:
+    def bucket(window: str, remaining: float, reset: str = "") -> dict[str, object]:
+        return {"window": window, "remaining_fraction": remaining, "reset_time": reset}
+
+    return json.dumps({"command": {"data": {"groups": [
+        {"name": "Gemini Models", "buckets": [
+            bucket("weekly", gemini_week, "2026-12-16T11:55:20Z"),
+            bucket("5h", gemini_5h, "2026-12-09T16:55:20Z"),
+        ]},
+        {"name": "Claude and GPT models",
+         "buckets": [bucket("weekly", other), bucket("5h", other)]},
+    ]}}})  # fmt: skip
+
+
+def test_usage_windows_from_agy() -> None:
+    five_hours, week = (
+        parse_timestamp("2026-12-09T16:55:20Z"),
+        parse_timestamp("2026-12-16T11:55:20Z"),
+    )
+    assert usage.parse(usage_json()) == [
+        {"label": "5h", "used_percent": 30.0, "resets_at": five_hours},
+        {"label": "week", "used_percent": 8.0, "resets_at": week},
+    ]  # groups you haven't used are left out
+    labels = [w["label"] for w in usage.parse(usage_json(other=0.5))]
+    assert labels == ["gemini 5h", "gemini week", "claude/gpt 5h", "claude/gpt week"]
+    assert usage.parse("not json") == []
+    assert [w["label"] for w in usage.parse(usage_json(1.0, 1.0))] == ["5h", "week"]
+
+
+def test_usage_is_asked_for_only_while_agy_runs_and_at_most_every_5_minutes(agy: FakeAgy) -> None:
+    asked: list[float] = []
+
+    def run() -> str:
+        asked.append(time.time())
+        return usage_json()
+
+    agent = AntigravityCLI(root=agy.root, find=lambda presence: list(agy.running), run_usage=run)
+    agent.sessions(NOW)
+    assert agent.usage_limits(NOW) is None
+    assert asked == []  # agy isn't running: nothing to ask
+
+    agy.run(1, "/w")
+    agent.sessions(NOW)
+    assert agent.usage_limits(NOW) is None  # asked in the background
+    agent._usage.wait()
+    limits = agent.usage_limits(time.time())
+    assert limits is not None
+    assert [(w.label, w.used_percent) for w in limits.windows] == [("5h", 30.0), ("week", 8.0)]
+    assert len(asked) == 1  # fresh: not asked again
+    agent._usage.wait()
+    assert len(asked) == 1
+    agent.usage_limits(time.time() + usage.REFRESH_SECONDS)  # five minutes on
+    agent._usage.wait()
+    assert len(asked) == 2
+
+
+def test_no_agy_usage_never_runs_it(agy: FakeAgy) -> None:
+    def run() -> str:
+        raise AssertionError("ran agy usage")
+
+    agy.run(1, "/w")
+    options = AgentOptions(usage_commands=False)
+    agent = AntigravityCLI(
+        options, root=agy.root, find=lambda presence: list(agy.running), run_usage=run
+    )
+    agent.sessions(NOW)
+    assert agent.usage_limits(NOW) is None
+    agent._usage.wait()
+
+
+def test_a_failed_answer_keeps_the_last_good_one(agy: FakeAgy) -> None:
+    answers = [usage_json(), ""]
+    agy.run(1, "/w")
+    agent = AntigravityCLI(root=agy.root, find=lambda presence: list(agy.running),
+                           run_usage=lambda: answers.pop(0))  # fmt: skip
+    agent.sessions(NOW)
+    agent.usage_limits(NOW)
+    agent._usage.wait()
+    agent.usage_limits(time.time() + usage.REFRESH_SECONDS)
+    agent._usage.wait()
+    limits = agent.usage_limits(time.time())
+    assert limits is not None
+    assert limits.windows[0].used_percent == 30.0

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from caseback.agents.antigravity import processes, store
+from caseback.agents.antigravity import processes, store, usage
 from caseback.agents.antigravity.sessions import (
     AGENT_ID,
     AGENT_NAME,
@@ -13,7 +13,7 @@ from caseback.agents.antigravity.sessions import (
     SessionReader,
 )
 from caseback.agents.base import Agent, AgentOptions
-from caseback.model import Conversation, Session
+from caseback.model import Conversation, Session, UsageLimits
 
 
 def default_root() -> Path:
@@ -31,17 +31,25 @@ class AntigravityCLI(Agent):
         options: AgentOptions | None = None,
         *,
         root: Path | None = None,
-        find: Finder = processes.find,
+        find: Finder | None = None,
+        run_usage: usage.Runner | None = None,
     ) -> None:
         super().__init__(options)
         self.root = root or default_root()
-        self._reader = SessionReader(self.root, find)
+        self._reader = SessionReader(self.root, find or processes.find)
+        self._usage = usage.UsageReader(self.options.usage_commands, run_usage or usage.run_usage)
+        self._running = False  # whether agy ran at the last look
 
     def available(self) -> bool:
         return (self.root / "conversation_summaries.db").is_file()
 
     def sessions(self, now: float) -> list[Session]:
-        return self._reader.sessions(now)
+        found = self._reader.sessions(now)
+        self._running = bool(found)
+        return found
+
+    def usage_limits(self, now: float) -> UsageLimits | None:
+        return self._usage.limits(self.id, self.name, now, agy_running=self._running)
 
     def recent(self, limit: int) -> list[Conversation]:
         found = sorted(store.summaries(self.root).values(), key=lambda s: -s.modified)

@@ -31,6 +31,7 @@ class AgentOptions:
 
     include_exited: bool = False  # also list sessions whose process has gone
     include_desktop: bool = False  # also list sessions run by a desktop app, not a terminal
+    usage_commands: bool = True  # may run an agent's own command to read its usage limits
 
 
 class Agent(ABC):

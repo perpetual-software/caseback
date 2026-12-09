@@ -64,7 +64,7 @@ card says which agent it is.
 | Agent | Reads | Usage limits | Start and resume (`n`, `r`) |
 | ----- | ----- | ------------ | --------------------------- |
 | [Claude Code](https://code.claude.com) | `~/.claude` (or `$CLAUDE_CONFIG_DIR`) | 5-hour and weekly, [via the status line](#plan-usage-limits) | `claude`, `claude --resume` |
-| [Antigravity CLI](https://antigravity.google) (`agy`) | `~/.gemini/antigravity-cli` | not yet | `agy`, `agy --conversation` |
+| [Antigravity CLI](https://antigravity.google) (`agy`) | `~/.gemini/antigravity-cli` | 5-hour and weekly, [via `agy usage`](#plan-usage-limits) | `agy`, `agy --conversation` |
 
 With sessions from more than one agent on screen, each card names its agent on its top line,
 in a colour of its own. `n` asks which agent to start once you've picked a folder.
@@ -205,6 +205,11 @@ in caseback, make caseback that command. In `~/.claude/settings.json`:
 Claude Code then shows a short status line (model, context used, and both limits), and
 caseback saves the limits for the dashboard. This replaces any status line you already have.
 
+Antigravity CLI keeps its limits on Google's servers, so caseback asks `agy usage --json` for
+them, in the background, while an agy session is running, and at most once every 5 minutes.
+It saves the answer in `~/.cache/caseback/antigravity/usage.json`. Each group of models has
+its own allowances; groups you haven't used are left out. `--no-agy-usage` turns this off.
+
 ## JSON output
 
 `caseback --json` prints every session, from every agent, with its state and activity, plus
@@ -228,7 +233,8 @@ long sessions.
 
 ### What it touches
 
-- **No network.** caseback makes no network requests.
+- **No network.** caseback makes no network requests. `agy usage`, which it runs for
+  Antigravity CLI's limits (see below), asks Google's servers, as `agy` itself does.
 - **Agents' files are read, never written.** caseback reads session files and transcripts.
   Opening a SQLite database writes beside it, even read-only, so caseback reads Antigravity
   CLI's databases from a copy in a private temporary folder, removed straight after.
@@ -236,6 +242,9 @@ long sessions.
   `~/.cache/caseback/claude/limits.json`.
 - **No credentials.** Claude Code keeps credentials in `*.key` files next to the session
   files. caseback never opens them.
+- **Runs `agy usage` by itself**, for Antigravity CLI's limits: only while an agy session is
+  running, at most once every 5 minutes, and never with `--no-agy-usage`. It writes its
+  answer to `~/.cache/caseback/antigravity/usage.json`.
 - **Never types into a session.** caseback starts a session only when you press `n` or `r`,
   by running the agent's own command (such as `claude`, or `claude --resume <id>`) in a new
   tmux pane.

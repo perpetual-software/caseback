@@ -1,5 +1,8 @@
 """Finds running `agy` processes, the folder each runs in and its conversation.
 
+Only interactive sessions count: an `agy` with a terminal, not a one-off command
+such as `agy usage` (which caseback itself runs) or `agy --print`.
+
 A running session holds a lock on `presence/<conversation id>.lock`; the file
 stays after the session ends, so only a held lock counts. A session that hasn't
 had a message yet has no conversation. On Linux the answers come from `/proc`;
@@ -15,6 +18,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 COMMAND = "agy"
+# `agy <subcommand>` does one job and exits; so do --print runs
+SUBCOMMANDS = frozenset({
+    "acp", "agent", "agents", "changelog", "conversations", "help", "install", "mcp",
+    "mic-serve", "remote-control", "usage",
+})  # fmt: skip
+ONE_OFF_FLAGS = frozenset({"-p", "--print", "--prompt", "-h", "--help", "--version"})
 
 Run = Callable[[Sequence[str]], str]
 
@@ -27,7 +36,7 @@ class Process:
     conversation_id: str  # "" until the first message
 
 
-def run(args: Sequence[str]) -> str:
+def run_command(args: Sequence[str]) -> str:
     try:
         return subprocess.run(
             list(args), capture_output=True, text=True, timeout=5, check=False
@@ -36,19 +45,31 @@ def run(args: Sequence[str]) -> str:
         return ""
 
 
-def find(presence: Path, run: Run = run, proc: Path = Path("/proc")) -> list[Process]:
+def find(presence: Path, run: Run | None = None, proc: Path = Path("/proc")) -> list[Process]:
     """Every running `agy` session, oldest first."""
+    run = run or run_command
     now = time.time()
     found: dict[int, tuple[int, float]] = {}  # pid -> (parent pid, started at)
-    for line in run(["ps", "-axo", "pid=,ppid=,etime=,comm="]).splitlines():
-        parts = line.split(None, 3)
-        if len(parts) == 4 and Path(parts[3]).name == COMMAND:
-            try:
-                found[int(parts[0])] = (int(parts[1]), now - elapsed(parts[2]))
-            except ValueError:
-                continue
+    one_offs: set[int] = set()  # agy processes that aren't sessions, nor their helpers
+    for line in run(["ps", "-axo", "pid=,ppid=,tty=,etime=,args="]).splitlines():
+        parts = line.split(None, 4)
+        if len(parts) < 5:
+            continue
+        argv = parts[4].split()
+        if not argv or Path(argv[0]).name != COMMAND:
+            continue
+        try:
+            pid, parent, started = int(parts[0]), int(parts[1]), now - elapsed(parts[3])
+        except ValueError:
+            continue
+        found[pid] = (parent, started)
+        no_terminal = parts[2].strip("?-") == ""
+        if no_terminal or (len(argv) > 1 and argv[1] in SUBCOMMANDS) or ONE_OFF_FLAGS & set(argv):
+            one_offs.add(pid)
     # agy's own helper processes have an agy parent; only the session itself counts
-    pids = sorted(pid for pid, (parent, _) in found.items() if parent not in found)
+    pids = sorted(
+        pid for pid, (parent, _) in found.items() if parent not in found and pid not in one_offs
+    )
     if not pids:
         return []
     if proc.is_dir():
