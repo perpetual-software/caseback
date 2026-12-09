@@ -66,6 +66,7 @@ class Picker:
     typed: str = ""
     index: int = 0
     browse: Callable[[str], list[Choice]] | None = None  # folders for a typed path
+    then: Callable[[Choice], list[Choice]] | None = None  # what to choose next, if more than one
 
     @property
     def browsing(self) -> bool:
@@ -290,8 +291,12 @@ class LiveView:
             self.say(f"starting a session {self.no_tmux}")
             return
         if key == "n":
+            launcher = self.launcher
             self.picker = Picker(
-                "Start a new session in", self.launcher.new(), browse=self.launcher.browse
+                "Start a new session in",
+                launcher.new(),
+                browse=launcher.browse,
+                then=launcher.agents_in,
             )
             return
         running = {s.key for s in self.sessions if s.alive}
@@ -310,8 +315,14 @@ class LiveView:
         if key in ("\x1b", "\x03"):
             self.picker = None
         elif key in ("\n", "\r"):
-            if shown:
-                self.start_with, self.picker = shown[min(picker.index, len(shown) - 1)], None
+            if not shown:
+                return
+            chosen = shown[min(picker.index, len(shown) - 1)]
+            following = picker.then(chosen) if picker.then else []
+            if len(following) > 1:  # several agents could start here: which one?
+                self.picker = Picker(f"Start in {chosen.label} with", following)
+            else:
+                self.start_with, self.picker = (following or [chosen])[0], None
         elif key in ("down", "up", "pgdn", "pgup"):
             step = {"down": 1, "up": -1, "pgdn": page, "pgup": -page}[key]
             picker.index = max(0, min(picker.index + step, len(shown) - 1))

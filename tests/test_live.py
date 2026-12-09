@@ -16,7 +16,7 @@ from caseback.demo import DemoAgent
 from caseback.launch import Choice, Launcher
 from caseback.model import Session, Snapshot, Status
 from caseback.ui import live
-from caseback.ui.live import LiveView, read_keys
+from caseback.ui.live import LiveView, Picker, read_keys
 from caseback.ui.text import Painter, width
 from caseback.ui.tmux import Pane, Start, Tmux
 from caseback.ui.view import Context, Frame, build
@@ -666,3 +666,27 @@ def test_tab_opens_the_selected_folder_in_the_new_session_picker(tmp_path: Path)
     press(view, "\r")
     assert view.start_with is not None
     assert view.start_with.cwd == str(tmp_path / "repo" / "src")
+
+
+def test_n_asks_which_agent_when_several_can_start_there() -> None:
+    view = launch_view()
+    folder = Choice("~/repo", "", "/w/repo", ("claude",), (), "claude")
+    agents = [
+        Choice("Antigravity CLI", "~/repo", "/w/repo", ("agy",), (), "antigravity"),
+        Choice("Claude Code", "~/repo", "/w/repo", ("claude",), (), "claude"),
+    ]
+    view.picker = Picker("Start a new session in", [folder], then=lambda chosen: agents)
+    press(view, "\r")
+    assert view.picker is not None
+    assert view.picker.title == "Start in ~/repo with"
+    press(view, "\r")
+    assert view.start_with is not None
+    assert view.start_with.command == ("agy",)
+
+
+def test_n_starts_straight_away_with_one_agent() -> None:
+    view = launch_view()
+    folder = Choice("~/repo", "", "/w/repo", ("claude",), (), "claude")
+    view.picker = Picker("Start a new session in", [folder], then=lambda chosen: [chosen])
+    press(view, "\r")
+    assert where_started(view) == (None, folder)

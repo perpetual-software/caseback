@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Collection, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from caseback.agents.base import Agent
@@ -27,6 +27,7 @@ class Choice:
     cwd: str
     command: tuple[str, ...]
     env: tuple[str, ...] = ()  # variable names to keep
+    agent: str = ""  # the agent's id
 
 
 class Launcher:
@@ -65,28 +66,54 @@ class Launcher:
         folders += [(child, "") for child in subfolders(base, prefix)]
         return self.choices(folders)
 
+    def starters(self) -> list[Agent]:
+        """Agents that can start a session, the one used most recently first."""
+        able = [a for a in self.agents if a.start_command(self.here) is not None]
+        if len(able) < 2:
+            return able
+        latest = {a.id: max((c.last_active for c in a.recent(1)), default=0.0) for a in able}
+        return sorted(able, key=lambda a: -latest[a.id])
+
     def choices(self, folders: Sequence[tuple[str, str]]) -> list[Choice]:
-        """One choice per folder and agent that can start there, without repeats."""
-        starters = [a for a in self.agents if a.start_command(self.here) is not None]
+        """One choice per folder, without repeats, to start the first starter in.
+
+        With several agents, `agents_in` offers them all once a folder is chosen.
+        """
+        starters = self.starters()
+        if not starters:
+            return []
+        agent = starters[0]
         out: list[Choice] = []
-        seen: set[tuple[str, str]] = set()
+        seen: set[str] = set()
         for cwd, note in folders:
-            for agent in starters:
-                command = agent.start_command(cwd)
-                if command is None or (agent.id, cwd) in seen or not Path(cwd).is_dir():
-                    continue
-                seen.add((agent.id, cwd))
-                detail = "  ·  ".join(
-                    x for x in (agent.name if len(starters) > 1 else "", note) if x
+            command = agent.start_command(cwd)
+            if command is None or cwd in seen or not Path(cwd).is_dir():
+                continue
+            seen.add(cwd)
+            label = short_home(cwd, self.home)
+            out.append(Choice(label, note, cwd, tuple(command), agent.env, agent.id))
+        return out
+
+    def agents_in(self, folder: Choice) -> list[Choice]:
+        """Each agent that can start in the chosen folder, the one used last first."""
+        out = []
+        for agent in self.starters():
+            command = agent.start_command(folder.cwd)
+            if command is not None:
+                out.append(
+                    Choice(
+                        agent.name, folder.label, folder.cwd, tuple(command), agent.env, agent.id
+                    )
                 )
-                label = short_home(cwd, self.home)
-                out.append(Choice(label, detail, cwd, tuple(command), agent.env))
         return out
 
     def resume(self, running: Collection[str]) -> list[Choice]:
-        """Past conversations that aren't running, most recent first."""
+        """Past conversations that aren't running, most recent first.
+
+        With conversations from more than one agent, each says whose it is.
+        """
         now = time.time()
-        found = []
+        found: list[tuple[float, Choice, str]] = []
         for agent in self.agents:
             for c in agent.recent(RECENT):
                 command = agent.resume_command(c)
@@ -94,9 +121,12 @@ class Launcher:
                     continue
                 ago = f"{duration(max(now - c.last_active, 0))} ago"
                 detail = f"{short_home(c.cwd, self.home)}  ·  {ago}"
-                choice = Choice(clean(c.title), detail, c.cwd, tuple(command), agent.env)
-                found.append((c.last_active, choice))
-        return [choice for _, choice in sorted(found, key=lambda f: f[0], reverse=True)]
+                choice = Choice(clean(c.title), detail, c.cwd, tuple(command), agent.env, agent.id)
+                found.append((c.last_active, choice, agent.name))
+        found.sort(key=lambda f: f[0], reverse=True)
+        if len({name for _, _, name in found}) > 1:
+            return [replace(c, detail=f"{c.detail}  ·  {name}") for _, c, name in found]
+        return [c for _, c, _ in found]
 
 
 def subfolders(path: str, prefix: str = "") -> list[str]:
