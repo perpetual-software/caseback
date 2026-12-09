@@ -110,8 +110,9 @@ def test_mixed_agents_render_with_their_names() -> None:
     snap = gather([DemoAgent(home="/home/dev", started=NOW), OtherAgent()], NOW)
     ctx = Context(now=NOW, width=100, home="/home/dev", painter=Painter(color=False))
     text = render(snap, ctx)
-    assert "Other Agent  /work/other" in text
-    assert "Claude Code (demo)  ~/src/payments-api" in text
+    tops = [line for line in text.splitlines() if line.startswith("╭")]
+    assert any(line.endswith(" Other Agent ─ 5s ─╮") for line in tops)
+    assert sum(" Claude Code (demo) ─" in line for line in tops) == 6  # every card says whose
     assert "◷ Other Agent" in text
 
 

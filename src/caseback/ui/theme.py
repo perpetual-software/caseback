@@ -17,7 +17,7 @@ BORDER = fg(240)
 MUTED = fg(245)
 TEXT = fg(252)
 ACCENT = fg(105)  # Perpetual light indigo, #818CF8
-AGENT = fg(183)  # agent name, shown when several agents are on screen
+AGENT = fg(183)  # agent name, shown when several agents are on screen; see agent_colour
 ERROR = fg(203)
 TOOL = fg(110)
 FILE = fg(180)
@@ -51,6 +51,19 @@ EVENT_STYLE = {
 
 # The Perpetual signature gradient, pink to indigo; 256-colour terminals get plain indigo.
 GRADIENT = ((255, 128, 181), (144, 137, 252))
+
+
+# Each agent's name keeps one colour everywhere, so its sessions are easy to pick out.
+# The name is always written too: colour only helps.
+AGENT_COLOURS = {"claude": fg(216), "antigravity": fg(75)}
+_SPARE_AGENT_COLOURS = (fg(183), fg(150), fg(217), fg(117), fg(223))
+
+
+def agent_colour(agent: str) -> str:
+    """The colour of an agent's name; agents caseback doesn't ship get a steady spare."""
+    if agent in AGENT_COLOURS:
+        return AGENT_COLOURS[agent]
+    return _SPARE_AGENT_COLOURS[sum(agent.encode()) % len(_SPARE_AGENT_COLOURS)]
 
 
 def level(fraction: float) -> str:

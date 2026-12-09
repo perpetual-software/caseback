@@ -17,7 +17,12 @@ def gather(agents: Sequence[Agent], now: float, problems: dict[str, str] | None 
     An adapter that raises is reported under `problems` and the rest carry on:
     one agent changing its file format must not blank the whole dashboard.
     """
-    snap = Snapshot(taken_at=now, watching=[a.name for a in agents], problems=dict(problems or {}))
+    snap = Snapshot(
+        taken_at=now,
+        watching=[a.name for a in agents],
+        agent_ids=[a.id for a in agents],
+        problems=dict(problems or {}),
+    )
     for agent in agents:
         errors = []
         try:

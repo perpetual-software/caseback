@@ -199,14 +199,16 @@ class LiveView:
         if not (keys and self.away and self.tmux) or self.tmux.caseback_on_screen:
             return  # caseback is in view, beside the session, so it says so itself
         parts = []
+        several = len({s.agent for s in self.sessions}) > 1
         for s in self.sessions:
             if s.key not in keys:
                 continue
+            label = f"{s.label} ({s.agent_name})" if several else s.label
             if s.status is Status.WAITING:
                 glyph, words = WAIT_LABELS[s.waiting_for or WaitReason.INPUT]
-                parts.append(f"{glyph} {s.label}: {words}")
+                parts.append(f"{glyph} {label}: {words}")
             else:
-                parts.append(f"✓ {s.label}: done")
+                parts.append(f"✓ {label}: done")
         if parts:
             message = "caseback  " + "  ·  ".join(parts) + f"  ({self.back_key} to go back)"
             self.tmux.tell(self.away, message)

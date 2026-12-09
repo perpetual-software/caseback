@@ -150,10 +150,14 @@ def card(s: Session, cells: int, ctx: Context) -> list[str]:
     tl, tr, bl, br, h, v = "┏┓┗┛━┃" if selected else "╭╮╰╯─│"
     inner = cells - 4
 
-    # ╭─ ● BUSY  title ───────────── 3m52s ─╮
+    # ╭─ ● BUSY  title ───────────── 3m52s ─╮, or with several agents on screen
+    # ╭─ ● BUSY  title ──── Claude Code ─ 3m52s ─╮
     since = f" {duration(ctx.now - s.status_since)} "
     head = f"{glyph} {state.upper()}"
-    room = cells - 2 - (2 + width(head) + 1) - width(since) - 2
+    agent: list[Seg] = []
+    if ctx.show_agent:
+        agent = [(f" {s.agent_name} ", t.bold(t.agent_colour(s.agent))), (h, border)]
+    room = cells - 2 - (2 + width(head) + 1) - width(since) - 2 - sum(width(x) for x, _ in agent)
     title = truncate(clean(s.label), max(room - 1, 0))
     left = [
         (f"{tl}{h} ", border),
@@ -163,7 +167,7 @@ def card(s: Session, cells: int, ctx: Context) -> list[str]:
         (" ", ""),
     ]
     urgent = s.status is Status.WAITING or done  # how long it has been waiting for you
-    right = [(since, t.bold(colour) if urgent else t.MUTED), (f"{h}{tr}", border)]
+    right = [*agent, (since, t.bold(colour) if urgent else t.MUTED), (f"{h}{tr}", border)]
     fill = cells - sum(width(x) for x, _ in left + right)
     top = p.join([*left, (h * max(fill, 0), border), *right])
 
@@ -176,10 +180,7 @@ def card(s: Session, cells: int, ctx: Context) -> list[str]:
 
 def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
     a = s.activity
-    meta: list[Seg] = []
-    if ctx.show_agent:
-        meta += [(s.agent_name, t.bold(t.AGENT)), ("  ", "")]
-    meta.append((short_home(s.cwd, ctx.home), t.ACCENT))
+    meta: list[Seg] = [(short_home(s.cwd, ctx.home), t.ACCENT)]
     if a and a.git_branch and a.git_branch != "HEAD":  # HEAD: detached, or not a repo
         meta += [("  ⎇ ", t.MUTED), (clean(a.git_branch), t.TEXT)]
     if a and a.model:
@@ -338,8 +339,13 @@ def _expanded_rows(s: Session, a: Activity, ctx: Context) -> list[Row]:
 
 # ── header ──────────────────────────────────────────────────────────────────
 def _limits_row(limits: UsageLimits, ctx: Context) -> list[Seg]:
-    label = f"◷ {limits.agent_name}" if ctx.show_agent else "◷ plan"
-    segs: list[Seg] = [(label, t.bold(t.fg(222)))]
+    if ctx.show_agent:
+        segs: list[Seg] = [
+            ("◷ ", t.bold(t.fg(222))),
+            (limits.agent_name, t.bold(t.agent_colour(limits.agent))),
+        ]
+    else:
+        segs = [("◷ plan", t.bold(t.fg(222)))]
     for w in limits.windows:
         segs.append((f"   {w.label} ", t.bold(t.TEXT)))
         if w.resets_at and w.resets_at <= ctx.now:
@@ -403,7 +409,10 @@ def header(snap: Snapshot, ctx: Context) -> list[str]:
         ("   files edited ", t.MUTED), (str(sum(len(a.files) for a in acts)), t.TEXT),
     ]  # fmt: skip
     if snap.watching:
-        totals += [("   watching ", t.MUTED), (", ".join(snap.watching), t.TEXT)]
+        totals.append(("   watching ", t.MUTED))
+        for i, (agent, name) in enumerate(snap.watching_agents):
+            colour = t.agent_colour(agent) if len(snap.watching) > 1 else t.TEXT
+            totals += [(", " if i else "", t.MUTED), (name, colour)]
     else:
         totals += [("   no supported agents found on this machine", t.WARN)]
     lines = [line1, " " + p.fit(totals, ctx.width - 1)]

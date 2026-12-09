@@ -9,6 +9,7 @@ from caseback import __version__, demo
 from caseback.collect import gather
 from caseback.demo import DemoAgent
 from caseback.model import Event, LimitWindow, Session, Snapshot, Status, UsageLimits, WaitReason
+from caseback.ui import theme as t
 from caseback.ui.text import Painter, width
 from caseback.ui.view import Context, build, render
 
@@ -142,12 +143,26 @@ def test_empty() -> None:
 
 def test_agents_are_named_only_when_several_are_on_screen() -> None:
     sessions = demo_sessions()
-    assert "Claude Code (demo)  ~/src" not in render(snap(sessions), context(100))
+    assert " Claude Code (demo) ─" not in render(snap(sessions), context(100))
     sessions[1].agent, sessions[1].agent_name = "other", "Other Agent"
     text = render(snap(sessions, demo.plan_limits(NOW)), context(100))
-    assert "Other Agent  ~/src/payments-api" in text
-    assert "Claude Code (demo)  ~/src/ledger" in text
+    tops = [line for line in text.splitlines() if line.startswith("╭")]
+    # on the card's top line, beside how long it has been in its state
+    assert any("payments-api" not in line and " Other Agent ─ " in line for line in tops)
+    assert sum(" Other Agent ─ " in line for line in tops) == 1
+    assert sum(" Claude Code (demo) ─ " in line for line in tops) == len(sessions) - 1
     assert "◷ Claude Code (demo)" in text  # limits say whose they are
+
+
+def test_each_agent_keeps_its_own_colour() -> None:
+    sessions = demo_sessions()
+    sessions[1].agent, sessions[1].agent_name = "antigravity", "Antigravity CLI"
+    ctx = context(100)
+    ctx.painter = Painter(color=True)
+    text = render(snap(sessions), ctx)
+    assert f"\x1b[{t.bold(t.agent_colour('antigravity'))}m Antigravity CLI " in text
+    assert t.agent_colour("claude") != t.agent_colour("antigravity")
+    assert t.agent_colour("someone-else") == t.agent_colour("someone-else")
 
 
 def test_problems_are_shown() -> None:
