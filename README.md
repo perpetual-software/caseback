@@ -122,7 +122,7 @@ window of its own and takes your terminal there ([why](#work-from-one-screen-tmu
 
 | Key             | Does                                                        |
 | --------------- | ----------------------------------------------------------- |
-| `↑` `↓` `j` `k` | Select a session                                            |
+| `↑` `↓` `j` `k` | Select a session (`←` `→` `h` `l` too)                      |
 | `Enter`         | Jump into the session ([tmux](#work-from-one-screen-tmux)); otherwise show its details |
 | `Ctrl-\`        | Come back to caseback; on caseback, widen the list or split it again |
 | `Space`         | Show details: edited files and recent activity              |
@@ -134,12 +134,13 @@ window of its own and takes your terminal there ([why](#work-from-one-screen-tmu
 | `o`             | Open the session's folder                                   |
 | `x`             | Clear every *done* mark                                     |
 | `g` `G`         | Go to the first or last session                             |
-| `PgUp` `PgDn`   | Scroll by a screen of sessions                              |
+| `PgUp` `PgDn`   | Move a screen of sessions at a time                         |
 | `?`             | Show all keyboard shortcuts                                 |
 | `q`             | Quit                                                        |
 
-In the `n` and `r` lists, type to narrow the list, use `↑` `↓` to choose, `Enter` to start,
-`Backspace` to delete what you typed and `Esc` to cancel. In the `n` list you can also type a
+In the `n` and `r` lists, type to narrow the list, use `↑` `↓` (or `Ctrl-N` `Ctrl-P`) to
+choose, `Enter` to start, `Backspace` to delete what you typed (`Ctrl-W` a word, `Ctrl-U`
+all of it) and `Esc` to cancel. In the `n` list you can also type a
 path, and `Tab` opens the selected folder.
 
 Cards stay in place while you move between them. caseback re-sorts them 20 seconds after
@@ -242,7 +243,9 @@ long sessions.
 
 - **No network.** caseback makes no network requests. `agy usage`, which it runs for
   Antigravity CLI's limits (see below), asks Google's servers, as `agy` itself does.
-- **Agents' files are read, never written.** caseback reads session files and transcripts.
+- **Agents' files are read, never written.** caseback reads session files and transcripts,
+  and, for agents that don't record a session's git branch, the `.git/HEAD` file of its
+  folder or the nearest folder above it.
   Opening a SQLite database writes beside it, even read-only, so caseback reads Antigravity
   CLI's databases from a copy in a private temporary folder, removed straight after.
   `caseback claude statusline` writes one file of its own:

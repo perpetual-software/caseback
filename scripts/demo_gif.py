@@ -26,7 +26,7 @@ from rich.console import Console
 from rich.text import Text
 
 from caseback.collect import gather
-from caseback.demo import DemoAgent
+from caseback.demo import demo_agents
 from caseback.ui import live
 from caseback.ui.live import LiveView
 from caseback.ui.text import Painter
@@ -69,9 +69,9 @@ def frames() -> list[str]:
     now = time.time()
     clock = _Clock(now)
     live.time = clock  # type: ignore[assignment,attr-defined]  # the view reads this clock
-    agent = DemoAgent(home=str(Path.home()), started=now - 1)  # shown as ~/src/...
+    agents = demo_agents(home=str(Path.home()), started=now - 1)  # shown as ~/src/...
     view = LiveView(
-        lambda t: gather([agent], t),
+        lambda t: gather(agents, t),
         Painter(color=True, truecolor=True),
         interval=1.0,
         bell=False,

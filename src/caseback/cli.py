@@ -33,16 +33,17 @@ other commands:
   caseback agents                 list installed agent adapters and their commands
   caseback <agent> <command>      run an adapter-specific command (see `caseback agents`)
 
-keys, with tmux:
+keys:
+  c / / / ?   toggle compact cards, filter sessions, or show all keys
+with tmux:
   Enter       jump into the selected session; it opens beside caseback
   Ctrl-\\      come back to caseback; press again to widen the list
   n / r       start a new session, or pick up a past conversation
-  c / / / ?   toggle compact cards, filter sessions, or show all keys
 
 Started outside tmux while tmux is running, caseback opens in a tmux window of
 its own (--here keeps it where it is). caseback reads the agents' local files and
 never writes to them. It runs an agent's own command when you press n or r, and
-any adapter's usage-limit command while that agent runs (--no-usage-commands stops it).
+an agent's usage command (agy usage) while it runs (--no-usage-commands stops it).
 caseback itself sends nothing over the network.
 """
 
