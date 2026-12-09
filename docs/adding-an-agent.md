@@ -109,6 +109,24 @@ only write the conversation. For those, the adapter decides what counts as live:
 - **History.** Agents often keep weeks of old conversations. Return only live sessions,
   plus recently finished ones when `options.include_exited` is set.
 
+### Starting and resuming sessions (optional)
+
+Three methods let people start your agent from caseback with `n` and `r`. Leave them out
+and those keys simply don't offer your agent.
+
+- **`start_command(cwd)`** returns the command that starts a new session, such as
+  `["codex"]`. caseback runs it in a new tmux pane in `cwd`, and never types into it.
+- **`recent(limit)`** returns past conversations as `Conversation`s, most recent first.
+  Read as little as you can: the Claude Code adapter reads only the start and end of each
+  transcript. Use the same `session_id` the session has while it runs, so running ones
+  can be left out.
+- **`resume_command(conversation)`** returns the command that picks one up again, run in
+  its `cwd`. Return `None` for anything you can't vouch for. Never build a command from
+  unchecked text in the agent's files.
+
+Set `env` to the names of environment variables your agent reads its settings from (Claude
+Code's is `CLAUDE_CONFIG_DIR`), so a session started from caseback sees the same ones.
+
 ### Rules that keep the dashboard reliable
 
 - **Never raise for bad input.** Agents change their file formats without warning. Skip

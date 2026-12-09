@@ -6,10 +6,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 from caseback.agents.base import Agent, AgentOptions, Command
-from caseback.agents.claude import limits, statusline
+from caseback.agents.claude import history, limits, statusline
 from caseback.agents.claude.sessions import AGENT_ID, AGENT_NAME, SessionReader, config_dir
 from caseback.agents.process import pid_alive
-from caseback.model import Session, UsageLimits
+from caseback.model import Conversation, Session, UsageLimits
 
 
 class ClaudeCode(Agent):
@@ -17,6 +17,7 @@ class ClaudeCode(Agent):
 
     id = AGENT_ID
     name = AGENT_NAME
+    env = ("CLAUDE_CONFIG_DIR",)
 
     def __init__(
         self,
@@ -39,6 +40,19 @@ class ClaudeCode(Agent):
 
     def usage_limits(self, now: float) -> UsageLimits | None:
         return limits.load(self.id, self.name, self.limits_file)
+
+    def recent(self, limit: int) -> list[Conversation]:
+        return history.recent(
+            self.root / "projects", limit, include_desktop=self.options.include_desktop
+        )
+
+    def start_command(self, cwd: str) -> list[str] | None:
+        return ["claude"]
+
+    def resume_command(self, conversation: Conversation) -> list[str] | None:
+        if not history.SESSION_ID.fullmatch(conversation.session_id):
+            return None
+        return ["claude", "--resume", conversation.session_id]
 
     def commands(self) -> dict[str, Command]:
         return {"statusline": statusline.main}

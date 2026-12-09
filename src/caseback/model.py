@@ -131,6 +131,22 @@ class Session:
 
 
 @dataclass(frozen=True)
+class Conversation:
+    """A past session that can be picked up again."""
+
+    agent: str
+    session_id: str
+    title: str
+    cwd: str
+    last_active: float  # epoch seconds
+
+    @property
+    def key(self) -> str:
+        """The same key the session has while it runs."""
+        return f"{self.agent}:{self.session_id}"
+
+
+@dataclass(frozen=True)
 class LimitWindow:
     """One usage allowance, such as a plan's 5-hour or weekly limit."""
 

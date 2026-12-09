@@ -99,6 +99,8 @@ Run `caseback --help` for the rest.
 | `↑` `↓` `j` `k` | Select a session                                 |
 | `Enter`        | Jump into the session's tmux pane; without tmux, show details |
 | `Space`        | Show details: edited files and recent activity    |
+| `n`            | Start a new session (needs tmux)                  |
+| `r`            | Pick up a past conversation (needs tmux)          |
 | `o`            | Open the session's folder                         |
 | `x`            | Clear every *done* mark                           |
 | `g` `G`        | Jump to the first or last session                 |
@@ -134,6 +136,24 @@ other terminal the key does what it always did.
 caseback finds each session's pane by its terminal, so this works for any agent, however
 you started it. Sessions outside tmux, such as the Claude desktop app's, show their details
 instead.
+
+### Start sessions from caseback
+
+Press `n` to start a new session, or `r` to pick up a past conversation. Type to narrow the
+list, then press `Enter`:
+
+- **`n`** offers the folder you started caseback in, then the folders you've worked in lately.
+- **`r`** offers your recent conversations by title, newest first, leaving out any already
+  running. For Claude Code this runs `claude --resume <id>` in the folder the conversation
+  began in.
+
+The new session opens in a tmux pane on caseback's right, and you're in it. The session that
+was there moves to a tmux window of its own, so nothing is closed. Started outside tmux,
+caseback moves into tmux first, starting tmux if it isn't running. With `--here`, the session
+opens in a tmux window of its own instead, and `Ctrl-\` comes back.
+
+If the agent exits with an error, its pane stays open until you press `Enter`, so you can
+read why. With no sessions running, caseback says how to start one.
 
 ### Plan usage limits
 
@@ -175,13 +195,14 @@ long sessions.
 
 - **No network.** caseback makes no network requests.
 - **Read-only.** caseback never writes to an agent's files, and never types into a
-  session. `caseback claude statusline`
+  session. It starts a session only when you press `n` or `r`, by running the agent's own
+  command (`claude`, or `claude --resume <id>`) in a new tmux pane. `caseback claude statusline`
   writes one file of its own: `~/.cache/caseback/claude/limits.json`.
 - **No credentials.** Claude Code keeps credentials in `*.key` files next to the session
   files. caseback never opens them.
 - **tmux, when you jump.** `Enter` asks tmux to move or zoom the session's pane and take
-  you to it, caseback binds `Ctrl-\` while it runs, and it shows short messages on tmux's
-  status line. Messages are sent
+  you to it, `n` and `r` ask it for a new pane, caseback binds `Ctrl-\` while it runs inside
+  tmux, and it shows short messages on tmux's status line. Messages are sent
   as plain text, so a session's title can't run tmux commands or restyle the status line.
 - **Safe display.** All text is stripped of control characters before it is drawn, so a
   tool's output can't send escape sequences to your terminal.

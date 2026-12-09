@@ -188,11 +188,17 @@ def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
         print("caseback: the live view needs a terminal; try --once or --json", file=sys.stderr)
         return 2
 
+    from caseback.launch import Launcher  # noqa: PLC0415
     from caseback.ui.live import LiveView  # noqa: PLC0415  (termios: POSIX only)
-    from caseback.ui.tmux import Tmux, move_into_tmux  # noqa: PLC0415
+    from caseback.ui.tmux import Start, Tmux, move_into_tmux  # noqa: PLC0415
 
     if not (args.demo or args.here) and "TMUX" not in os.environ:
         move_into_tmux(argv)  # returns only if there is no tmux to move into
+
+    tmux = None if args.demo else Tmux.find()  # demo sessions' pids aren't theirs
+
+    def move(start: Start) -> bool:
+        return move_into_tmux(argv, beside=start)
 
     LiveView(
         load,
@@ -200,6 +206,8 @@ def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
         interval=max(args.interval, 0.5),
         bell=args.bell,
         context_window=args.window,
-        tmux=None if args.demo else Tmux.find(),  # demo sessions' pids aren't theirs
+        tmux=tmux,
+        launcher=Launcher(agents, home, str(Path.cwd())) if tmux else None,
+        move=None if args.here else move,
     ).run()
     return 0

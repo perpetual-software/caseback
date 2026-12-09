@@ -42,6 +42,11 @@ class FakeServer:
             return None
         if command == "display-message" and "-p" in args:
             return f"{self.zoomed} {self.count}\n"
+        if "-P" in args:  # a new pane, described in the format asked for
+            made = {"#{pane_id}": "%9", "#{session_id}": "$7", "#{window_id}": "@9"}
+            return "\t".join(made[f] for f in args[args.index("-F") + 1].split("\t")) + "\n"
+        if command == "list-panes" and "-a" not in args:
+            return "".join(line.split("\t")[0] + "\n" for line in self.panes)
         answers = {
             "list-panes": "".join(line + "\n" for line in self.panes),
             "list-clients": "".join(line + "\n" for line in self.clients),
@@ -56,8 +61,10 @@ class FakeServer:
         return [c[0] for c in self.calls]
 
 
-def pane(pane_id: str, tty: str, window: str = "@1", *, zoomed: bool = False) -> str:
-    return f"{pane_id}\t$0\t{window}\t{tty}\t{int(zoomed)}"
+def pane(
+    pane_id: str, tty: str, window: str = "@1", *, zoomed: bool = False, name: str = "w"
+) -> str:
+    return f"{pane_id}\t$0\t{window}\t{tty}\t{int(zoomed)}\t{name}"
 
 
 def session(pid: int, status: Status = Status.IDLE, alive: bool = True) -> Session:
@@ -289,22 +296,49 @@ def tmux_installed(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_caseback_opens_in_a_window_of_its_own_in_your_latest_session(
     tmux_installed: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/tmp/claude")
+    monkeypatch.setenv("NO_COLOR", "1")
     server, exec_ = FakeServer(sessions=LAST_USED), Exec()
     assert tmux_module.move_into_tmux(["-i", "1"], run=server, exec_=exec_)
     [new] = [c for c in server.calls if c[0] == "new-window"]
     assert new[:5] == ["new-window", "-t", "$4:", "-n", "caseback"]  # the session used last
-    assert new[7:9] == ["-e", "CLAUDE_CONFIG_DIR=/tmp/claude"]
-    assert new[-4:] == ["-m", "caseback", "-i", "1"]
+    assert new[-3:-1] == ["-e", "NO_COLOR=1"]
+    assert new[-1].endswith("-m caseback -i 1")
+    assert "split-window" not in server.commands()  # nothing to start beside it
     assert exec_.calls == [["tmux", "attach-session", "-t", "$4"]]
 
 
 def test_an_open_caseback_window_is_reused(tmux_installed: None) -> None:
-    server = FakeServer(sessions=LAST_USED, windows="@1\tclaude\n@5\tcaseback\n")
+    server = FakeServer(
+        [pane("%5", "/dev/ttys005", "@5")], sessions=LAST_USED,
+        windows="@1\tclaude\n@5\tcaseback\n",
+    )  # fmt: skip
     exec_ = Exec()
     assert tmux_module.move_into_tmux([], run=server, exec_=exec_)
     assert ["select-window", "-t", "@5"] in server.calls
     assert "new-window" not in server.commands()
+
+
+START = tmux_module.Start("'/bin/claude' || wait", "/work", ("CLAUDE_CONFIG_DIR",))
+
+
+def test_starting_a_session_from_outside_tmux_puts_it_beside_caseback(
+    tmux_installed: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/tmp/claude")
+    monkeypatch.setenv("NO_COLOR", "1")
+    server, exec_ = FakeServer(sessions=LAST_USED), Exec()
+    assert tmux_module.move_into_tmux([], run=server, exec_=exec_, beside=START)
+    [split] = [c for c in server.calls if c[0] == "split-window"]
+    assert split[:9] == ["split-window", "-h", "-l", "50%", "-t", "%9", "-c", "/work", "-e"]
+    assert split[9:] == ["CLAUDE_CONFIG_DIR=/tmp/claude", START.line]  # its own settings only
+    assert exec_.calls == [["tmux", "attach-session", "-t", "$4"]]
+
+
+def test_with_no_tmux_running_starting_a_session_starts_tmux(tmux_installed: None) -> None:
+    server, exec_ = FakeServer(), Exec()  # no sessions
+    assert tmux_module.move_into_tmux([], run=server, exec_=exec_, beside=START)
+    assert server.commands()[-2:] == ["new-session", "split-window"]
+    assert exec_.calls == [["tmux", "attach-session", "-t", "$7"]]
 
 
 def test_without_tmux_caseback_stays_where_it_is(monkeypatch: pytest.MonkeyPatch) -> None:

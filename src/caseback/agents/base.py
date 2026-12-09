@@ -16,7 +16,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from caseback.model import Session, UsageLimits
+from caseback.model import Conversation, Session, UsageLimits
 
 AGENT_ID = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
 
@@ -37,6 +37,7 @@ class Agent(ABC):
 
     id: str = ""  # short, lowercase, stable: used on the command line and in JSON
     name: str = ""  # for people: "Claude Code"
+    env: tuple[str, ...] = ()  # environment variables a session started by caseback keeps
 
     def __init__(self, options: AgentOptions | None = None) -> None:
         self.options = options or AgentOptions()
@@ -59,6 +60,25 @@ class Agent(ABC):
 
     def usage_limits(self, now: float) -> UsageLimits | None:
         """Account-wide usage limits, if the agent exposes them."""
+        return None
+
+    def recent(self, limit: int) -> list[Conversation]:
+        """Past conversations, most recent first, for picking one up again.
+
+        Optional. Read as little as you can: this runs when someone asks to resume.
+        """
+        return []
+
+    def start_command(self, cwd: str) -> list[str] | None:
+        """The command that starts a new session in `cwd`, or None if it can't.
+
+        caseback runs it in a new tmux pane in `cwd`, with the variables named in
+        `env` copied from its own environment, and never types into it after.
+        """
+        return None
+
+    def resume_command(self, conversation: Conversation) -> list[str] | None:
+        """The command that picks `conversation` up again, run in its folder."""
         return None
 
     def commands(self) -> dict[str, Command]:

@@ -9,7 +9,8 @@ Nothing is saved, so a restart forgets them.
 
 With tmux, Enter jumps into the selected session's pane (see `caseback.ui.tmux`).
 While you are away, caseback keeps reading, and says on tmux's status line when
-another session needs you or finishes.
+another session needs you or finishes. `n` and `r` start a session, new or picked
+up from the past, in a tmux pane of its own (see `caseback.launch`).
 """
 
 from __future__ import annotations
@@ -24,18 +25,21 @@ import termios
 import time
 import tty
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from types import FrameType
 from typing import Any
 
+from caseback.launch import Choice, Launcher
 from caseback.model import Session, Snapshot, Status, WaitReason
 from caseback.ui import theme as t
 from caseback.ui.text import Painter, short_home
-from caseback.ui.tmux import BACK_KEY_NAME, Tmux
+from caseback.ui.tmux import BACK_KEY_NAME, Pane, Start, Tmux, shell_line
 from caseback.ui.view import WAIT_LABELS, Context, Frame, build
 
 HELP = "↑↓ jk select   ⏎ details   o open folder   x clear done   g/G top/bottom   q quit"
-HELP_TMUX = "↑↓ jk select   ⏎ jump in   space details   o open folder   x clear done   q quit"
+HELP_TMUX = "↑↓ jk select   ⏎ jump in   n new   r resume   space details   x clear done   q quit"
+HELP_PICK = "type to filter   ↑↓ select   ⏎ start   esc cancel"
 FRAME_SECONDS = 0.25  # redraw rate; also how often keys are read
 KEYS = {
     "A": "up", "B": "down", "H": "home", "F": "end", "5": "pgup", "6": "pgdn",
@@ -45,6 +49,22 @@ SCREEN_ON = "\x1b[?1049h\x1b[?25l\x1b[?1004h"  # alternate screen, hide cursor, 
 SCREEN_OFF = "\x1b[?1004l\x1b[?25h\x1b[?1049l"
 
 Loader = Callable[[float], Snapshot]  # now -> everything to show
+Mover = Callable[[Start], bool]  # moves caseback into tmux with a session beside it
+
+
+@dataclass
+class Picker:
+    """A list to start a session from, narrowed by what you type."""
+
+    title: str
+    choices: list[Choice]
+    typed: str = ""
+    index: int = 0
+
+    @property
+    def shown(self) -> list[Choice]:
+        words = self.typed.lower().split()
+        return [c for c in self.choices if all(w in f"{c.label} {c.detail}".lower() for w in words)]
 
 
 def read_keys(fd: int) -> list[str]:
@@ -79,6 +99,8 @@ class LiveView:
         bell: bool,
         context_window: int,
         tmux: Tmux | None = None,
+        launcher: Launcher | None = None,
+        move: Mover | None = None,
     ) -> None:
         self.load = load
         self.painter = painter
@@ -97,6 +119,10 @@ class LiveView:
         self.jump_to: str | None = None  # set by a key, carried out by the main loop
         self.away: str | None = None  # the tmux client you went to a session with
         self.back_key = ""  # how to come back from there
+        self.launcher = launcher
+        self.move = move  # None: start sessions in tmux without moving caseback there
+        self.picker: Picker | None = None
+        self.start_with: Choice | None = None  # set by the picker, carried out by the main loop
 
     def say(self, message: str) -> None:
         self.flash, self.flash_until = message, time.time() + 4
@@ -131,7 +157,23 @@ class LiveView:
         # a session you are in through tmux is being looked at
         self.done = {k for k in self.done if status.get(k) is Status.IDLE} - viewed
         self._last_status = status
+        self.settle_in()
         self.tell_away((finished | started_waiting) - viewed)
+
+    def settle_in(self) -> None:
+        """Inside tmux, the back key works from the start, and you are away whenever
+        your client shows another pane, however you got there (caseback may have
+        been reopened with a session already beside it)."""
+        tmux = self.tmux
+        if tmux is None or tmux.own is None or tmux.home is None:
+            return
+        if tmux.bound_for != tmux.home and tmux.bind_back(tmux.home):
+            self.back_key = f"{BACK_KEY_NAME} or a click on caseback"
+        showing = tmux.clients.get(tmux.home)
+        if showing is not None and showing != tmux.own.id and self.away is None:
+            self.away = tmux.home
+            if self.back_key:
+                tmux.tell(tmux.home, f"caseback: {self.back_key} comes back")
 
     def tell_away(self, keys: set[str]) -> None:
         """While you are in another session, say which ones now need you."""
@@ -162,8 +204,14 @@ class LiveView:
     # ── input ───────────────────────────────────────────────────────────────
     def handle(self, key: str, frame: Frame, page: int) -> bool:
         """Apply one key press. Returns False to quit."""
+        if self.picker is not None:
+            self.pick(key, page)
+            return True
         if key in ("q", "Q", "\x03"):
             return False
+        if key in ("n", "r"):
+            self.open_picker(key)
+            return True
         order = frame.order
         if not order:
             return True
@@ -210,6 +258,39 @@ class LiveView:
             self.look_at(self.selected)  # only a key press counts as looking
         return True
 
+    def open_picker(self, key: str) -> None:
+        if self.launcher is None or self.tmux is None:
+            self.say("starting a session from here needs tmux")
+            return
+        if key == "n":
+            self.picker = Picker("Start a new session in", self.launcher.new())
+            return
+        running = {s.key for s in self.sessions if s.alive}
+        choices = self.launcher.resume(running)
+        if choices:
+            self.picker = Picker("Pick up a conversation", choices)
+        else:
+            self.say("no past conversations to pick up")
+
+    def pick(self, key: str, page: int) -> None:
+        """A key pressed while the picker is open."""
+        picker = self.picker
+        if picker is None:
+            return
+        shown = picker.shown
+        if key in ("\x1b", "\x03"):
+            self.picker = None
+        elif key in ("\n", "\r"):
+            if shown:
+                self.start_with, self.picker = shown[min(picker.index, len(shown) - 1)], None
+        elif key in ("down", "up", "pgdn", "pgup"):
+            step = {"down": 1, "up": -1, "pgdn": page, "pgup": -page}[key]
+            picker.index = max(0, min(picker.index + step, len(shown) - 1))
+        elif key in ("\x7f", "\x08"):
+            picker.typed, picker.index = picker.typed[:-1], 0
+        elif len(key) == 1 and key.isprintable():
+            picker.typed, picker.index = picker.typed + key, 0
+
     # ── drawing ─────────────────────────────────────────────────────────────
     def draw(self, tick: int) -> tuple[Frame, int]:
         cols, rows = shutil.get_terminal_size((120, 40))
@@ -232,12 +313,40 @@ class LiveView:
                 self.scroll = min(first, last - view + 1)
         self.scroll = max(0, min(self.scroll, max(len(frame.body) - view, 0)))
         visible = frame.body[self.scroll : self.scroll + view]
+        if self.picker is not None:
+            visible = self.picker_lines(self.picker, cols, view)
+        elif not frame.body and self.launcher is not None:
+            visible = ["", " " + self.painter.fit([(
+                "Press n to start a session, or r to pick up a past conversation.", t.TEXT
+            )], cols - 2)]  # fmt: skip
         visible += [""] * (view - len(visible))
 
         lines = frame.header + visible + [self.footer(cols, len(frame.body), view)]
         sys.stdout.write("\x1b[H" + "\x1b[K\n".join(lines) + "\x1b[K\x1b[J")
         sys.stdout.flush()
         return frame, view
+
+    def picker_lines(self, picker: Picker, cols: int, view: int) -> list[str]:
+        p = self.painter
+        typed = picker.typed + "▏"
+        lines = [
+            "",
+            " " + p.fit([(picker.title, t.bold(t.TEXT)), ("  " + typed, t.ACCENT)], cols - 2),
+            "",
+        ]
+        shown = picker.shown
+        room = max(view - len(lines), 1)
+        top = max(0, picker.index - room + 1)
+        for i, choice in enumerate(shown[top : top + room], top):
+            here = i == picker.index
+            lines.append(" " + p.fit([
+                (" › " if here else "   ", t.ACCENT),
+                (choice.label, t.bold(t.TEXT) if here else t.TEXT),
+                ("   " + choice.detail, t.MUTED),
+            ], cols - 2))  # fmt: skip
+        if not shown:
+            lines.append(" " + p.fit([("   nothing matches", t.MUTED)], cols - 2))
+        return lines[:view]
 
     def footer(self, cols: int, total: int, view: int) -> str:
         p = self.painter
@@ -246,7 +355,9 @@ class LiveView:
             where = f"{self.scroll + 1}-{min(self.scroll + view, total)}/{total}"
         room = max(cols - 2 - (len(where) + 1 if where else 0), 0)
         flashing = self.flash and time.time() < self.flash_until
-        help_line = HELP_TMUX if self.tmux and self.tmux.panes else HELP
+        help_line = HELP_TMUX if self.launcher or (self.tmux and self.tmux.panes) else HELP
+        if self.picker is not None:
+            help_line, where = HELP_PICK, ""
         message = (self.flash, t.fg(222)) if flashing else (help_line, t.MUTED)
         text = " " + p.fit([message], room)  # cut to fit, never wrapped
         if where:
@@ -260,23 +371,65 @@ class LiveView:
         tmux = self.tmux
         if tmux is None or key is None or key not in tmux.panes:
             return
-        prefix = tmux.prefix()
         if tmux.inside:
             client = tmux.beside(key)
             if client is None:
                 self.say("couldn't bring that pane over")
                 return
-            self.away = client
-            key_name = BACK_KEY_NAME if tmux.bind_back(client) else f"{prefix} ;"
-            self.back_key = f"{key_name} or a click on caseback"
-            tmux.tell(client, f"caseback: {self.back_key} comes back")
+            self.went_beside(tmux, client)
             return
-
         pane = tmux.show(key)
         if pane is None:
             self.say("couldn't find that pane in tmux")
             return
-        # hand this terminal to tmux until you detach
+        self.attach(tmux, pane, key, fd, saved)
+
+    def start(self, fd: int, saved: list[Any] | None) -> None:
+        """Carry out a start asked for in the picker: a new tmux pane running it."""
+        choice, self.start_with = self.start_with, None
+        tmux = self.tmux
+        if tmux is None or choice is None:
+            return
+        line = shell_line(choice.command)
+        if line is None:
+            self.say(f"can't find {choice.command[0]} on your PATH")
+            return
+        start = Start(line, choice.cwd, choice.env)
+        if tmux.inside:
+            client = tmux.start_beside(start)
+            if client is None:
+                self.say("couldn't start it beside caseback")
+                return
+            self.went_beside(tmux, client)
+            return
+        if self.move is not None:
+            # caseback reopens in tmux, with the session beside it; this one ends
+            self.screen(on=False, fd=fd, saved=saved)
+            tmux.unbind_back()
+            quit_signal = signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+            self.move(start)  # returns only if it couldn't
+            signal.signal(signal.SIGQUIT, quit_signal)
+            self.screen(on=True, fd=fd, saved=saved)
+            self.say("couldn't move into tmux")
+            return
+        pane = tmux.start_window(start)
+        if pane is None:
+            self.say("couldn't start it in tmux")
+            return
+        self.attach(tmux, pane, None, fd, saved)
+
+    def went_beside(self, tmux: Tmux, client: str) -> None:
+        """A session is now on caseback's right, and you are in it."""
+        self.away = client
+        key_name = BACK_KEY_NAME if tmux.bind_back(client) else f"{tmux.prefix()} ;"
+        self.back_key = f"{key_name} or a click on caseback"
+        tmux.tell(client, f"caseback: {self.back_key} comes back")
+
+    def attach(
+        self, tmux: Tmux, pane: Pane, key: str | None, fd: int, saved: list[Any] | None
+    ) -> None:
+        """Hand this terminal to tmux, showing `pane`, until you detach."""
+        prefix = tmux.prefix()
         self.screen(on=False, fd=fd, saved=saved)
         self.away = tmux.tty
         bound = tmux.tty is not None and tmux.bind_back(tmux.tty)
@@ -310,7 +463,8 @@ class LiveView:
             if proc.poll() is None:
                 proc.terminate()
             self.screen(on=True, fd=fd, saved=saved)
-            self.look_at(key)
+            if key is not None:
+                self.look_at(key)
             self.back()
             self.refresh(time.time())
 
@@ -356,6 +510,9 @@ class LiveView:
                 if self.jump_to:
                     self.jump(fd, saved)
                     next_refresh = time.time() + self.interval
+                if self.start_with:
+                    self.start(fd, saved)
+                    next_refresh = 0.0  # look for the new session straight away
         except KeyboardInterrupt:
             pass
         finally:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import subprocess
 from collections.abc import Collection
@@ -11,11 +12,13 @@ import pytest
 from caseback import demo
 from caseback.collect import gather
 from caseback.demo import DemoAgent
+from caseback.launch import Choice, Launcher
 from caseback.model import Session, Snapshot, Status
 from caseback.ui import live
 from caseback.ui.live import LiveView, read_keys
 from caseback.ui.text import Painter, width
-from caseback.ui.tmux import Pane, Tmux
+from caseback.ui.tmux import Pane, Start, Tmux
+from caseback.ui.view import Context, build
 
 from conftest import NOW
 
@@ -26,6 +29,12 @@ def make_view(bell: bool = False) -> LiveView:
         lambda now: gather([agent], now), Painter(color=False),
         interval=2, bell=bell, context_window=0,
     )  # fmt: skip
+
+
+def press(view: LiveView, key: str) -> bool:
+    """One key press, on a frame built from what the view holds now."""
+    frame = build(view.snapshot, Context(now=NOW, width=100, home="/w", painter=view.painter))
+    return view.handle(key, frame, 10)
 
 
 @pytest.fixture
@@ -233,6 +242,9 @@ class FakeTmux(Tmux):
         self.calls.append(args)
         if args[0] == "list-keys":
             return None  # Ctrl-\\ isn't bound
+        if "-P" in args:  # a new pane
+            made = {"#{pane_id}": "%9", "#{session_id}": "$0", "#{window_id}": "@9"}
+            return "\t".join(made[f] for f in args[args.index("-F") + 1].split("\t")) + "\n"
         return "1 2\n" if args[0] == "display-message" and "-p" in args else ""
 
     def refresh(self, sessions: object) -> None:
@@ -393,3 +405,141 @@ def test_no_messages_while_caseback_is_on_screen_beside_the_session() -> None:
     view.away = "/dev/ttys090"
     view.tell_away({DOCS})
     assert tmux.told() == []
+
+
+# ── starting sessions ───────────────────────────────────────────────────────
+NEW = [
+    Choice("~/alpha", "X", "/w/alpha", ("sh",), ("CLAUDE_CONFIG_DIR",)),
+    Choice("~/beta", "X", "/w/beta", ("sh",)),
+]
+
+
+class FakeLauncher(Launcher):
+    def __init__(self) -> None:
+        super().__init__([], home="/w", here="/w")
+        self.running: set[str] = set()
+
+    def new(self) -> list[Choice]:
+        return list(NEW)
+
+    def resume(self, running: Collection[str]) -> list[Choice]:
+        self.running = set(running)
+        return []
+
+
+def where_started(view: LiveView) -> tuple[object, object]:
+    return view.picker, view.start_with
+
+
+def launch_view(tmux: FakeTmux | None = None) -> LiveView:
+    view = tmux_view(tmux or FakeTmux({}))
+    view.launcher = FakeLauncher()
+    view.refresh(NOW)
+    return view
+
+
+def test_without_tmux_there_is_nothing_to_start_in() -> None:
+    view = make_view()
+    view.refresh(NOW)
+    press(view, "n")
+    assert view.picker is None
+    assert "needs tmux" in view.flash
+
+
+def test_n_opens_a_picker_that_takes_every_key_until_you_choose(terminal: None) -> None:
+    view = launch_view()
+    press(view, "n")
+    assert view.picker is not None
+    for key in ["q", "x", "\x7f", "\x7f", "b", "e"]:  # typed, not obeyed
+        assert press(view, key)
+    assert view.picker.typed == "be"
+    assert [c.label for c in view.picker.shown] == ["~/beta"]
+    press(view, "\r")
+    assert where_started(view) == (None, NEW[1])
+
+
+def test_escape_closes_the_picker_and_down_moves_in_it() -> None:
+    view = launch_view()
+    press(view, "n")
+    press(view, "down")
+    press(view, "down")
+    assert view.picker is not None
+    assert view.picker.index == 1
+    press(view, "\x1b")
+    assert view.picker is None
+    assert view.start_with is None
+
+
+def test_resume_leaves_out_what_is_running_and_says_when_there_is_nothing() -> None:
+    view = launch_view()
+    press(view, "r")
+    assert isinstance(view.launcher, FakeLauncher)
+    assert view.launcher.running == {s.key for s in view.sessions if s.alive}
+    assert view.picker is None
+    assert "no past conversations" in view.flash
+
+
+def test_starting_from_inside_tmux_opens_the_session_beside_caseback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/tmp/claude")
+    tmux = FakeTmux({})
+    view = launch_view(tmux)
+    tmux.own = Pane("%7", "$0", "@2", "/dev/ttys050")
+    tmux.layout["%7"] = tmux.own
+    tmux.clients, tmux.home = {"/dev/ttys090": "%7"}, "/dev/ttys090"
+    view.start_with = NEW[0]
+    view.start(fd=0, saved=None)
+    [split] = [c for c in tmux.calls if c[0] == "split-window"]
+    assert split[5:8] == ["%7", "-c", "/w/alpha"]
+    assert split[11:13] == ["-e", "CLAUDE_CONFIG_DIR=/tmp/claude"]
+    assert split[-1].startswith(shlex.quote(shutil.which("sh") or "sh") + " || {")
+    assert tmux.staged == "%9"
+    assert view.away == "/dev/ttys090"
+
+
+def test_starting_from_outside_tmux_moves_caseback_there(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    moved: list[Start] = []
+    view = launch_view()
+
+    def move(start: Start) -> bool:
+        moved.append(start)
+        return False  # as if tmux refused
+
+    view.move = move
+    view.start_with = NEW[1]
+    view.start(fd=0, saved=None)
+    assert [m.cwd for m in moved] == ["/w/beta"]
+    out = capsys.readouterr().out
+    assert out.index(live.SCREEN_OFF) < out.index(live.SCREEN_ON)  # given back when it failed
+    assert view.flash == "couldn't move into tmux"
+
+
+def test_starting_with_here_opens_a_tmux_window_and_attaches(
+    terminal: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started: list[FakeProcess] = []
+
+    def popen(args: list[str], env: dict[str, str]) -> FakeProcess:
+        started.append(FakeProcess(args, env))
+        return started[-1]
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    tmux = FakeTmux({})
+    view = launch_view(tmux)
+    view.start_with = NEW[1]
+    view.start(fd=0, saved=None)
+    assert any(c[0] == "new-session" for c in tmux.calls)  # the fake has no tmux running
+    assert [p.args for p in started] == [["tmux", "attach-session", "-t", "$0"]]
+
+
+def test_with_no_sessions_the_view_says_how_to_start_one(
+    terminal: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    view = launch_view()
+    view.load = lambda now: Snapshot(taken_at=now)
+    view.refresh(NOW)
+    view.draw(0)
+    assert "Press n to start a session" in capsys.readouterr().out
