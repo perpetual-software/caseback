@@ -64,9 +64,17 @@ card says which agent it is.
 | Agent | Reads | Usage limits | Start and resume (`n`, `r`) |
 | ----- | ----- | ------------ | --------------------------- |
 | [Claude Code](https://code.claude.com) | `~/.claude` (or `$CLAUDE_CONFIG_DIR`) | 5-hour and weekly, [via the status line](#plan-usage-limits) | `claude`, `claude --resume` |
+| [Antigravity CLI](https://antigravity.google) (`agy`) | `~/.gemini/antigravity-cli` | not yet | `agy`, `agy --conversation` |
 
-Other agents that keep their conversations on disk, such as OpenAI's Codex CLI or Google's
-Gemini CLI, can be added with an adapter. See [adding an agent].
+With sessions from more than one agent on screen, each card names its agent on its top line,
+in a colour of its own. `n` asks which agent to start once you've picked a folder.
+
+The Antigravity CLI adapter is new and was built against agy 1.5.27. agy keeps its state in
+an undocumented format, so a new agy release can break it. caseback then shows what it still
+can, and the problem in its header.
+
+Other agents that keep their state on disk, such as OpenAI's Codex CLI, can be added with an
+adapter. See [adding an agent].
 An adapter can live in caseback or ship as its own package, and `caseback agents` lists
 the ones installed. The adapter interface is new and may change before 1.0.
 
@@ -222,14 +230,19 @@ long sessions.
 
 - **No network.** caseback makes no network requests.
 - **Agents' files are read, never written.** caseback reads session files and transcripts.
+  Opening a SQLite database writes beside it, even read-only, so caseback reads Antigravity
+  CLI's databases from a copy in a private temporary folder, removed straight after.
   `caseback claude statusline` writes one file of its own:
   `~/.cache/caseback/claude/limits.json`.
 - **No credentials.** Claude Code keeps credentials in `*.key` files next to the session
   files. caseback never opens them.
 - **Never types into a session.** caseback starts a session only when you press `n` or `r`,
-  by running the agent's own command (`claude`, or `claude --resume <id>`) in a new tmux pane.
-- **Other programs it runs.** `ps`, to find which terminal each session runs in; `open` (or
-  `xdg-open`) when you press `o`; and `tmux`.
+  by running the agent's own command (such as `claude`, or `claude --resume <id>`) in a new
+  tmux pane.
+- **Other programs it runs.** `ps`, to find which terminal each session runs in and which
+  `agy` processes are running; `lsof`, only while `agy` runs and not on Linux (which has
+  `/proc`), to find each one's folder and conversation; `open` (or `xdg-open`) when you press
+  `o`; and `tmux`.
 - **tmux, when you use it.** caseback asks tmux to move, zoom, swap and open panes; to start
   a server if none is running when you start a session; to attach your terminal and, with
   `--here`, detach it again; to open a window for caseback itself; and to name the windows it

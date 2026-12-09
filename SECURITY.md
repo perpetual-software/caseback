@@ -21,6 +21,9 @@ own commands. We treat these as security bugs:
 
 - caseback opening, copying or sending anything it shouldn't, for example the `*.key`
   credential files beside Claude Code's session files;
+- caseback changing anything in an agent's folder, including by opening its SQLite
+  databases in place (it reads Antigravity CLI's from a private copy), or leaving such a
+  copy behind;
 - caseback making any network request;
 - text from a transcript reaching the terminal as an escape sequence;
 - an agent command, such as `caseback claude statusline`, writing anywhere other than its

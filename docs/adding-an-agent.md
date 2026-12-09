@@ -7,8 +7,10 @@ dashboard, the JSON output and the tests know nothing about any particular agent
 agent needs only a new adapter.
 
 Claude Code is the only adapter so far. Good candidates are agents that keep their
-conversations on disk, such as OpenAI's Codex CLI (`~/.codex/sessions/`) or Google's Gemini
-CLI (`~/.gemini/tmp/<project>/chats/`).
+conversations on disk, such as OpenAI's Codex CLI (`~/.codex/sessions/`). Two adapters ship
+with caseback to learn from: `caseback/agents/claude` reads JSON files, and
+`caseback/agents/antigravity` finds running processes and reads SQLite databases (from a
+copy, so the agent's folder is never touched).
 
 > **The adapter interface is new and may change before caseback 1.0.** If you are writing
 > an adapter, please open an issue so we can keep it working through any changes.

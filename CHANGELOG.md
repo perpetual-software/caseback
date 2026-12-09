@@ -6,6 +6,20 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Google's Antigravity CLI (`agy`): running sessions with their state (busy, idle,
+  watching, and waiting for you at a permission prompt or a question), what they've done,
+  the model and tokens. `n` starts `agy` and `r` resumes its conversations
+  (`agy --conversation`). Usage limits aren't shown yet: agy keeps them on Google's servers.
+- With sessions from more than one agent on screen, each card names its agent on its top
+  line, in a colour of its own; the header, usage limits and tmux notices name it too.
+
+### Changed
+
+- `n` lists each folder once. With more than one agent, it asks which to start once you've
+  picked the folder, the one you used last first. `r` says whose each conversation is.
+
 ## [0.3.0] - 2026-12-09
 
 One screen to work from: jump into sessions, come back, and start new ones (with tmux).
