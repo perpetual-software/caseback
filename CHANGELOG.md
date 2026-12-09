@@ -18,6 +18,8 @@ All notable changes to caseback are listed here. The format follows
   running, caseback says how to start one.
 - Started outside tmux while tmux is running, caseback opens in a tmux window of its own
   (or goes back to the one already open). `--here` keeps it where it is.
+- While you move between cards, they keep their order. caseback re-sorts 20 seconds after
+  your last key press, or when you come back from a session.
 - When caseback is out of sight, tmux's status line says when another session needs you or
   finishes.
 - A session that finishes while you're in it, or beside caseback, isn't marked *done*.

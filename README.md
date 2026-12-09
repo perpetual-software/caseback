@@ -126,7 +126,8 @@ You don't need to set this up. Start `caseback` anywhere while tmux is running a
 in a tmux window of its own, in the tmux session you used last, and takes your terminal
 there. Detach and it keeps running; start `caseback` again and you're back in the same window.
 
-When you come back, the session that needs you most is selected, so `Enter` takes you
+While you move between cards they stay in place; caseback re-sorts them 20 seconds after
+your last key press. When you come back, the session that needs you most is selected, so `Enter` takes you
 straight to the next one. If caseback can't be seen, it says on tmux's status line when
 another session needs you or finishes. A session that finishes while you're in it, or
 beside caseback, isn't marked *done*: you saw it.

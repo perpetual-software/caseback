@@ -18,7 +18,7 @@ from caseback.ui import live
 from caseback.ui.live import LiveView, read_keys
 from caseback.ui.text import Painter, width
 from caseback.ui.tmux import Pane, Start, Tmux
-from caseback.ui.view import Context, build
+from caseback.ui.view import Context, Frame, build
 
 from conftest import NOW
 
@@ -577,3 +577,40 @@ def test_unknown_keys_are_never_typed_into_the_picker() -> None:
         press(view, key)
     assert view.picker is not None
     assert view.picker.typed == ""
+
+
+def test_cards_keep_their_order_while_you_move_around(
+    terminal: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view = make_view()
+    view.refresh(NOW)
+    frame, _ = view.draw(0)
+    first = list(frame.order)
+    press(view, "j")  # you start browsing
+    fresh = list(reversed(first))
+    monkeypatch.setattr(live, "build", lambda snap, ctx: held_build(snap, ctx, fresh))
+    frame, _ = view.draw(1)
+    assert frame.order == first  # held, though the ranking changed
+    view.hold_until = 0.0  # 20 seconds without a key
+    frame, _ = view.draw(2)
+    assert frame.order == fresh
+    press(view, "j")
+    view.back()  # back from a session: whoever needs you most goes first
+    assert view.hold_until == 0.0
+
+
+def held_build(snap: Snapshot, ctx: Context, fresh: list[str]) -> Frame:
+    """`build` as if the sessions now ranked in `fresh` order."""
+    frame = build(snap, ctx)
+    frame.order = list(ctx.held) or fresh
+    return frame
+
+
+def test_a_held_order_puts_new_sessions_last() -> None:
+    agent = DemoAgent(home="/home/dev", started=NOW)
+    snap = gather([agent], NOW)
+    keys = [s.key for s in snap.sessions]
+    ctx = Context(now=NOW, width=100, home="/w", painter=Painter(color=False))
+    held = list(reversed(keys[1:]))  # the first one is new since the order was held
+    ctx.held = held
+    assert build(snap, ctx).order == [*held, keys[0]]

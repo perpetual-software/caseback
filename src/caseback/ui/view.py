@@ -10,7 +10,7 @@ agent and the snapshot tests stable.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, tzinfo
 
@@ -61,6 +61,7 @@ class Context:
     selected: str | None = None
     expanded: set[str] = field(default_factory=set)
     done: Collection[str] = ()  # sessions seen to finish that the viewer hasn't looked at yet
+    held: Sequence[str] = ()  # an order to keep (the viewer is moving around); new ones go last
 
     def clock(self, ts: float, fmt: str) -> str:
         return datetime.fromtimestamp(ts, self.tz).strftime(fmt)
@@ -415,6 +416,9 @@ def header(snap: Snapshot, ctx: Context) -> list[str]:
 # ── frame ───────────────────────────────────────────────────────────────────
 def build(snap: Snapshot, ctx: Context) -> Frame:
     sessions = sort_sessions(snap.sessions, ctx.done)
+    if ctx.held:
+        place = {key: i for i, key in enumerate(ctx.held)}
+        sessions.sort(key=lambda s: place.get(s.key, len(place)))  # stable: new ones keep rank
     names = {s.agent_name for s in sessions} | {lim.agent_name for lim in snap.limits}
     ctx.show_agent = ctx.show_agent or len(names) > 1
     body: list[str] = []

@@ -41,6 +41,7 @@ HELP = "↑↓ jk select   ⏎ details   o open folder   x clear done   g/G top/
 HELP_TMUX = "↑↓ jk select   ⏎ jump in   n new   r resume   space details   x clear done   q quit"
 HELP_PICK = "type to filter   ↑↓ select   ⏎ start   esc cancel"
 FRAME_SECONDS = 0.25  # redraw rate; also how often keys are read
+HOLD_SECONDS = 20  # after a key press, the cards keep their order this long
 KEYS = {
     "A": "up", "B": "down", "H": "home", "F": "end", "5": "pgup", "6": "pgdn",
     "I": "focus", "O": "blur",  # the terminal or tmux pane gained or lost focus
@@ -126,6 +127,8 @@ class LiveView:
         self.move = move  # None: start sessions in tmux without moving caseback there
         self.picker: Picker | None = None
         self.start_with: Choice | None = None  # set by the picker, carried out by the main loop
+        self.order: list[str] = []  # the order the cards were last drawn in
+        self.hold_until = 0.0  # keep that order until then, so cards don't move as you browse
         self.hinted = False  # said how to come back, after being reopened beside a session
 
     def say(self, message: str) -> None:
@@ -200,6 +203,7 @@ class LiveView:
         """You are back from a session: start again at whoever needs you most."""
         self.away = None
         self.selected, self.scroll = None, 0
+        self.hold_until = 0.0  # a fresh order, with whoever needs you most first
 
     def look_at(self, key: str | None) -> None:
         """The user has seen this session, so it is no longer waiting to be looked at."""
@@ -208,6 +212,8 @@ class LiveView:
     # ── input ───────────────────────────────────────────────────────────────
     def handle(self, key: str, frame: Frame, page: int) -> bool:
         """Apply one key press. Returns False to quit."""
+        if key not in ("focus", "blur"):
+            self.hold_until = time.time() + HOLD_SECONDS
         if self.picker is not None:
             self.pick(key, page)
             return True
@@ -302,8 +308,10 @@ class LiveView:
             now=time.time(), width=cols - 1, home=str(Path.home()), painter=self.painter,
             tick=tick, context_window=self.context_window, selected=self.selected,
             expanded=self.expanded, done=frozenset(self.done),
+            held=self.order if time.time() < self.hold_until else (),
         )  # fmt: skip
         frame = build(self.snapshot, ctx)
+        self.order = frame.order
         if self.selected not in frame.order:
             self.selected = frame.order[0] if frame.order else None
         view = max(rows - len(frame.header) - 1, 3)
