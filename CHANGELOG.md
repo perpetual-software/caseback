@@ -8,6 +8,13 @@ All notable changes to caseback are listed here. The format follows
 
 ### Added
 
+- `X` closes the selected session, after you confirm with `y` (the question says if it is
+  working or waiting for you). caseback asks its process to stop, as closing its window
+  would, after checking the process is still that session's own; the conversation stays
+  saved, so `r` brings it back. Its card goes when the process does. Claude Code sessions
+  run by the desktop app or an IDE are left to that app. Adapters opt in with `close()`.
+- A tmux pane caseback opened for a session closes when the session is stopped, rather than
+  saying it ended with an error.
 - Claude Code sessions show their real context window (200k or 1M) from the first reply,
   rather than 200k until they pass it. Claude Code tells only its status line, so this needs
   `caseback claude statusline` set up, as the usage limits do. Elsewhere the card guesses

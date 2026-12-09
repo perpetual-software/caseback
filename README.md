@@ -136,6 +136,7 @@ window of its own and takes your terminal there ([why](#work-from-one-screen-tmu
 | `r`             | Pick up a past conversation (tmux)                          |
 | `o`             | Open the session's folder                                   |
 | `x`             | Clear every *done* mark                                     |
+| `X`             | Close the session, after asking (`r` brings it back)        |
 | `g` `G`         | Go to the first or last session                             |
 | `PgUp` `PgDn`   | Move a screen of sessions at a time                         |
 | `?`             | Show all keyboard shortcuts                                 |
@@ -263,6 +264,12 @@ long sessions.
 - **Never types into a session.** caseback starts a session only when you press `n` or `r`,
   by running the agent's own command (such as `claude`, or `claude --resume <id>`) in a new
   tmux pane.
+- **Ends a session only when you ask.** `X`, then `y`, asks the session's process to stop
+  (SIGTERM, as closing its window would). First caseback checks the process is still that
+  session's: the agent's own program, started when the session did. Claude Code sessions
+  run by an app (the desktop app or an IDE) are left to that app. The conversation stays
+  saved, so `r` picks it up again. If caseback opened the session's tmux pane, the pane
+  closes too.
 - **Other programs it runs.** `ps`, to find which terminal each session runs in and which
   `agy` processes are running; `lsof`, only while `agy` runs and not on Linux (which has
   `/proc`), to find each one's folder and conversation; `open` (or `xdg-open`) when you press

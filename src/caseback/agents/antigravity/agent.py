@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
+from caseback.agents import process
 from caseback.agents.antigravity import processes, store, usage
 from caseback.agents.antigravity.sessions import (
     AGENT_ID,
@@ -33,12 +35,14 @@ class AntigravityCLI(Agent):
         root: Path | None = None,
         find: Finder | None = None,
         run_usage: usage.Runner | None = None,
+        end: Callable[..., str | None] | None = None,
     ) -> None:
         super().__init__(options)
         self.root = root or default_root()
         self._reader = SessionReader(self.root, find or processes.find, options=self.options)
         self._usage = usage.UsageReader(self.options.usage_commands, run_usage or usage.run_usage)
         self._running = False  # whether agy ran at the last look
+        self._end = end or process.end
 
     def available(self) -> bool:
         try:
@@ -69,3 +73,8 @@ class AntigravityCLI(Agent):
         if not CONVERSATION_ID.fullmatch(conversation.session_id):
             return None
         return ["agy", "--conversation", conversation.session_id]
+
+    def close(self, session: Session) -> str | None:
+        if not session.alive:
+            return "it has already ended"
+        return self._end(session.pid, program="agy", started_at=session.started_at)

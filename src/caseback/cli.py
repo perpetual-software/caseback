@@ -20,7 +20,7 @@ from caseback.agents import registry
 from caseback.agents.base import Agent, AgentOptions
 from caseback.collect import gather
 from caseback.export import snapshot_json
-from caseback.model import Snapshot
+from caseback.model import Session, Snapshot
 from caseback.ui.text import Painter
 from caseback.ui.view import Context, render
 
@@ -42,8 +42,9 @@ with tmux:
 
 Started outside tmux while tmux is running, caseback opens in a tmux window of
 its own (--here keeps it where it is). caseback reads the agents' local files and
-never writes to them. It runs an agent's own command when you press n or r, and
-an agent's usage command (agy usage) while it runs (--no-usage-commands stops it).
+never writes to them. It runs an agent's own command when you press n or r, ends a
+session only when you press X and confirm, and runs an agent's usage command
+(agy usage) while it runs (--no-usage-commands stops it).
 caseback itself sends nothing over the network.
 """
 
@@ -266,6 +267,12 @@ def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
     def move(start: Start) -> bool:
         return move_into_tmux(argv, beside=start, extra_env=extra_env)
 
+    by_id = {agent.id: agent for agent in agents}
+
+    def close(session: Session) -> str | None:
+        agent = by_id.get(session.agent)
+        return agent.close(session) if agent else "its agent isn't loaded"
+
     LiveView(
         load,
         painter,
@@ -278,5 +285,6 @@ def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
         no_tmux=no_tmux_reason(args.demo),
         compact=args.compact,
         animate=animate,
+        close=None if args.demo else close,  # demo sessions' pids aren't theirs
     ).run()
     return 0

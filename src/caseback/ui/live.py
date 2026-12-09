@@ -36,7 +36,7 @@ from typing import Any
 from caseback.launch import Choice, Launcher
 from caseback.model import Session, Snapshot, Status, WaitReason
 from caseback.ui import theme as t
-from caseback.ui.text import Painter, short_home
+from caseback.ui.text import Painter, clean, short_home
 from caseback.ui.tmux import BACK_KEY_NAME, Pane, Start, Tmux, shell_line
 from caseback.ui.view import WAIT_LABELS, Context, Frame, build
 
@@ -66,6 +66,8 @@ SCREEN_OFF = "\x1b[?1004l\x1b[?25h\x1b[?1049l"
 
 Loader = Callable[[float], Snapshot]  # now -> everything to show
 WORKING = (Status.BUSY, Status.WATCHING)  # going from these to idle is finishing
+Closer = Callable[[Session], "str | None"]  # ends a session; None once asked, else why not
+CLOSE_WAIT_SECONDS = 8  # how long a closed session has to go before caseback says so
 Mover = Callable[[Start], bool]  # moves caseback into tmux with a session beside it
 
 HELP_ROWS: tuple[tuple[str, str], ...] = (
@@ -80,6 +82,7 @@ HELP_ROWS: tuple[tuple[str, str], ...] = (
     ("/", "filter sessions by title, folder, branch, agent or status"),
     ("o", "open the selected session's folder"),
     ("x", "clear all done marks"),
+    ("X", "close the selected session (asks first; r brings it back)"),
     ("Esc", "close details, filter, help, or picker"),
     ("?", "show or hide this key reference"),
     ("q", "quit caseback"),
@@ -188,8 +191,12 @@ class LiveView:
         no_tmux: str = "needs tmux",  # why jumping and starting are off, when they are
         compact: bool = False,
         animate: bool = True,
+        close: Closer | None = None,
     ) -> None:
         self.load = load
+        self.close = close  # None: closing sessions is off (--demo)
+        self.confirming: str | None = None  # the session X asked about
+        self.closing: dict[str, tuple[str, float]] = {}  # key -> (label, give up at)
         self.painter = painter
         self.interval = interval
         self.bell = bell
@@ -303,6 +310,7 @@ class LiveView:
         self._last_status = status
         self.settle_in()
         self.tell_away((finished | started_waiting) - viewed)
+        self._check_closing()
         # without animation, redraw only for news (and now and then, so times move on)
         shown = (snap.sessions, snap.limits, snap.problems, snap.watching)
         now = time.time()
@@ -352,6 +360,57 @@ class LiveView:
         self.hold_until = 0.0  # a fresh order, with whoever needs you most first
         self._dirty = True
 
+    # ── closing ─────────────────────────────────────────────────────────────
+    def _session(self, key: str) -> Session | None:
+        return next((s for s in self.sessions if s.key == key), None)
+
+    def _ask_to_close(self, key: str) -> None:
+        session = self._session(key)
+        if self.close is None:
+            self.say("closing sessions is off here")
+        elif session is None or not session.alive:
+            self.say("that session has already ended")
+        elif key in self.closing:
+            self.say(f"already closing {clean(session.label)}")
+        else:
+            self.confirming = key
+
+    def close_question(self) -> str:
+        session = self._session(self.confirming or "")
+        if session is None:
+            return ""
+        warn = {Status.BUSY: " It is working.", Status.WAITING: " It is waiting for you."}
+        return (
+            f"Close {clean(session.label)}?{warn.get(session.status, '')}"
+            "  y closes it (r brings it back), any other key keeps it"
+        )
+
+    def _answer(self, key: str) -> None:
+        asked, self.confirming = self.confirming, None
+        session = self._session(asked or "")
+        if key not in ("y", "Y") or session is None or self.close is None:
+            self.say("kept it")
+            return
+        label = clean(session.label)
+        why_not = self.close(session)
+        if why_not:
+            self.say(f"didn't close {label}: {why_not}")
+            return
+        self.closing[session.key] = (label, time.time() + CLOSE_WAIT_SECONDS)
+        self.say(f"closing {label}…")
+
+    def _check_closing(self) -> None:
+        """Say how each close went: the card goes once its process has."""
+        now = time.time()
+        alive = {s.key for s in self.sessions if s.alive}
+        for key, (label, give_up) in list(self.closing.items()):
+            if key not in alive:
+                del self.closing[key]
+                self.say(f"closed {label}")
+            elif now >= give_up:
+                del self.closing[key]
+                self.say(f"{label} is still running: close it from its own window")
+
     def look_at(self, key: str | None) -> None:
         """The user has seen this session, so it is no longer waiting to be looked at."""
         self.done.discard(key or "")
@@ -365,20 +424,27 @@ class LiveView:
                 self.back()  # came back by tmux's own keys or the mouse
             return True
         self.hold_until = time.time() + HOLD_SECONDS
-        if self.show_help:
-            if key in ("?", "\x1b", "q", "Q", "\n", "\r", " ", "\x03"):
-                self.show_help = False
-            return True
-        if self.filtering:
-            self._handle_filter(key)
-            return True
-        if self.picker is not None:
-            self.pick(key, page)
+        if self._handle_overlay(key, page):
             return True
         if key in ("q", "Q", "\x03"):
             return False
         if not self._handle_global(key) and frame.order:
             self._handle_session(key, frame, page)
+        return True
+
+    def _handle_overlay(self, key: str, page: int) -> bool:
+        """A key for whatever is open over the cards; False if nothing is."""
+        if self.confirming is not None:  # first: any key answers it
+            self._answer(key)
+        elif self.show_help:
+            if key in ("?", "\x1b", "q", "Q", "\n", "\r", " ", "\x03"):
+                self.show_help = False
+        elif self.filtering:
+            self._handle_filter(key)
+        elif self.picker is not None:
+            self.pick(key, page)
+        else:
+            return False
         return True
 
     def _handle_global(self, key: str) -> bool:
@@ -442,6 +508,8 @@ class LiveView:
                 self.say(f"opened {short_home(session.cwd, str(Path.home()))}")
             else:
                 self.say("can't open that folder here")
+        elif key == "X" and self.selected:
+            self._ask_to_close(self.selected)
         elif key == "x":
             n, self.done = len(self.done), set()
             self.say(f"cleared {n} done" if n else "nothing marked done")
@@ -677,6 +745,9 @@ class LiveView:
                 ("   " + HELP_FILTER, t.MUTED),
             ]
             return " " + p.fit(segs, max(cols - 2, 0))
+        if self.confirming is not None:
+            question = [(self.close_question(), t.bold(t.WARN))]
+            return " " + p.fit(question, max(cols - 2, 0))
         if self.show_help:
             hint = [("press ? or Esc to return to sessions", t.MUTED)]
             return " " + p.fit(hint, max(cols - 2, 0))

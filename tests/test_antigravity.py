@@ -291,13 +291,6 @@ def test_no_agy_running_means_no_lsof() -> None:
     assert calls == ["ps"]
 
 
-def test_elapsed_times() -> None:
-    assert processes.elapsed("05") == 5
-    assert processes.elapsed("01:05") == 65
-    assert processes.elapsed("02:01:05") == 7265
-    assert processes.elapsed("3-02:01:05") == 3 * 86400 + 7265
-
-
 def test_sub_agents_still_working_keep_their_session_busy(agy: FakeAgy) -> None:
     agy.conversation(A, "Review the UI", "/w", IDLE, not_fully_idle=True)
     for n in range(3):
@@ -524,3 +517,19 @@ def test_a_session_looks_the_same_from_one_look_to_the_next(agy: FakeAgy) -> Non
     agent = AntigravityCLI(root=agy.root, find=lambda presence: [Process(41, NOW, "/w", A)])
     agent._reader._started = {41: NOW - 600}
     assert agent.sessions(NOW)[0].started_at == NOW
+
+
+def test_closing_asks_for_the_agy_process_by_name_and_start(agy: FakeAgy) -> None:
+    agy.conversation(A, "Fix the parser", "/w", IDLE)
+    ended: list[tuple[int, str, float]] = []
+
+    def end(pid: int, *, program: str, started_at: float) -> str | None:
+        ended.append((pid, program, started_at))
+        return None
+
+    agent = AntigravityCLI(
+        root=agy.root, find=lambda presence: [Process(41, NOW - 600, "/w", A)], end=end
+    )
+    [s] = agent.sessions(NOW)
+    assert agent.close(s) is None
+    assert ended == [(41, "agy", NOW - 600)]

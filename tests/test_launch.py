@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import time
 from pathlib import Path
 
@@ -198,3 +199,17 @@ def test_past_conversations_from_two_agents_say_whose(fake_claude: FakeClaude, w
     assert found[0].detail.endswith("·  Other Agent")
     assert found[1].detail.endswith("·  Claude Code")
     assert found[0].command == ("other", "--resume", IDS[4])
+
+
+@pytest.mark.parametrize(
+    ("script", "stays"),
+    [("exit 3", True), ("exit 0", False), ("kill -TERM $$", False), ("kill -HUP $$", False)],
+)
+def test_a_pane_stays_open_only_when_its_agent_failed(script: str, stays: bool) -> None:
+    # a session closed with X is stopped by a signal: its pane goes with it
+    line = tmux_module.shell_line(["sh", "-c", script])
+    assert line is not None
+    done = subprocess.run(
+        ["sh", "-c", line], input="\n", capture_output=True, text=True, timeout=10, check=False
+    )
+    assert ("ended with an error" in done.stdout) is stays

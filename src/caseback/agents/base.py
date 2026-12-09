@@ -83,6 +83,15 @@ class Agent(ABC):
         """The command that picks `conversation` up again, run in its folder."""
         return None
 
+    def close(self, session: Session) -> str | None:
+        """End one of this agent's running sessions, after the user said yes.
+
+        Optional. Ask the agent's process to stop (`caseback.agents.process.end`
+        checks it is still the session's first); its conversation stays saved.
+        Returns None once asked, else why not, for the user.
+        """
+        return "caseback can't close these sessions"
+
     def commands(self) -> dict[str, Command]:
         """Extra CLI commands, run as `caseback <id> <command>`."""
         return {}

@@ -1,8 +1,17 @@
-"""Helpers any adapter can use to check on an agent's process."""
+"""Helpers any adapter can use to check on, or end, an agent's process."""
 
 from __future__ import annotations
 
 import os
+import signal
+import subprocess
+import time
+from collections.abc import Callable, Sequence
+from pathlib import Path
+
+Run = Callable[[Sequence[str]], str]
+Kill = Callable[[int, int], None]
+SAME_START_SECONDS = 5  # a start time this close to the session's is the same process
 
 
 def pid_alive(pid: int) -> bool:
@@ -18,3 +27,69 @@ def pid_alive(pid: int) -> bool:
     except OSError:
         return False
     return True
+
+
+def elapsed(text: str) -> float:
+    """`ps` elapsed time, `[[dd-]hh:]mm:ss`, as seconds."""
+    days, _, clock = text.strip().rpartition("-")
+    seconds = 0.0
+    for part in clock.split(":"):
+        seconds = seconds * 60 + float(part)
+    return seconds + (float(days) * 86400 if days else 0.0)
+
+
+def run_ps(args: Sequence[str]) -> str:
+    try:
+        return subprocess.run(
+            list(args), capture_output=True, text=True, timeout=5, check=False
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def end(
+    pid: int,
+    *,
+    program: str,
+    started_at: float,
+    run: Run = run_ps,
+    kill: Kill = os.kill,
+    now: float | None = None,
+) -> str | None:
+    """Ask a session's process to stop (SIGTERM), as Ctrl-C or closing its window would.
+
+    Only if it is still that session: the program is `program` and it started when the
+    session did. pids are reused, so a pid alone could name some other process by now.
+    Returns None once asked, else why not.
+    """
+    why_not = _not_the_session(pid, program, started_at, run, now)
+    if why_not:
+        return why_not
+    try:
+        kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return "it has already ended"
+    except PermissionError:
+        return "it isn't yours to close"
+    except OSError as exc:
+        return f"couldn't close it: {exc.strerror or exc}"
+    return None
+
+
+def _not_the_session(
+    pid: int, program: str, started_at: float, run: Run, now: float | None
+) -> str | None:
+    if pid <= 0:
+        return "it has no process caseback knows of"
+    out = run(["ps", "-o", "etime=,comm=", "-p", str(pid)]).strip()
+    if not out:
+        return "it has already ended"
+    when, _, command = out.partition(" ")
+    try:
+        started = (time.time() if now is None else now) - elapsed(when)
+    except ValueError:
+        return "couldn't check its process"
+    same = Path(command.strip()).name == program
+    if not same or abs(started - started_at) > SAME_START_SECONDS:
+        return "its process isn't the session's any more"
+    return None

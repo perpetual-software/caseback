@@ -198,3 +198,25 @@ def test_pid_alive() -> None:
     assert pid_alive(os.getpid())
     assert not pid_alive(0)
     assert not pid_alive(2**22 + 12345)  # above the default pid range
+
+
+def test_closing_a_terminal_session_and_not_an_apps(fake_claude: FakeClaude) -> None:
+    fake_claude.session(101, "s-101", "/work/app", status="busy")
+    fake_claude.session(102, "s-102", "/work/app", entrypoint="claude-desktop")
+    ended: list[tuple[int, str, float]] = []
+
+    def end(pid: int, *, program: str, started_at: float) -> str | None:
+        ended.append((pid, program, started_at))
+        return None
+
+    agent = ClaudeCode(
+        AgentOptions(include_desktop=True), root=fake_claude.root,
+        is_alive=fake_claude.is_alive, end=end,
+    )  # fmt: skip
+    found = {s.pid: s for s in agent.sessions(NOW)}
+    assert agent.close(found[101]) is None
+    assert ended == [(101, "claude", NOW - 3600)]
+    why = agent.close(found[102])
+    assert why is not None
+    assert "app" in why
+    assert len(ended) == 1

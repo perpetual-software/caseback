@@ -876,3 +876,69 @@ def test_without_animation_a_refresh_with_no_news_draws_nothing() -> None:
     view._quiet_until = 0.0  # a minute on: times have moved
     view.refresh(NOW)
     assert view._dirty
+
+
+def closing_view() -> tuple[LiveView, list[str]]:
+    asked: list[str] = []
+
+    def close(session: Session) -> str | None:
+        asked.append(session.key)
+        return None
+
+    view = make_view()
+    view.close = close
+    view.refresh(NOW)
+    return view, asked
+
+
+def test_x_closes_the_selected_session_only_after_yes() -> None:
+    view, asked = closing_view()
+    target = view.sessions[0]
+    view.selected = target.key
+    press(view, "X")
+    assert view.confirming == target.key
+    assert target.label in view.close_question()
+    press(view, "n")  # anything but y keeps it
+    assert asked == []
+    assert view.flash == "kept it"
+
+    press(view, "X")
+    press(view, "y")
+    assert asked == [target.key]
+    assert view.flash.startswith("closing")
+
+
+def test_a_closed_session_going_away_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    view, _ = closing_view()
+    gone, stays = view.sessions[0], view.sessions[1]
+    view.closing = {gone.key: ("Gone", NOW + 60), stays.key: ("Stays", 0.0)}
+    view._apply_snapshot(replace(view.snapshot, sessions=view.sessions[1:]))
+    assert view.closing == {}
+    assert "still running" in view.flash  # the one that didn't go, said last
+
+
+def test_busy_sessions_are_named_as_working_in_the_question() -> None:
+    view, _ = closing_view()
+    busy = next(s for s in view.sessions if s.status is Status.BUSY)
+    view.selected = busy.key
+    press(view, "X")
+    assert "It is working." in view.close_question()
+
+
+def test_closing_is_off_in_the_demo_and_for_ended_sessions() -> None:
+    view = make_view()
+    view.refresh(NOW)
+    view.selected = view.sessions[0].key
+    press(view, "X")
+    assert view.confirming is None
+    assert view.flash == "closing sessions is off here"
+
+
+def test_a_refusal_is_said_and_nothing_is_tracked() -> None:
+    view, _ = closing_view()
+    view.close = lambda session: "it belongs to the app that started it: close it there"
+    view.selected = view.sessions[0].key
+    press(view, "X")
+    press(view, "y")
+    assert view.closing == {}
+    assert "belongs to the app" in view.flash

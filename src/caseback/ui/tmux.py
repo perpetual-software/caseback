@@ -417,13 +417,14 @@ def shell_line(command: Sequence[str]) -> str | None:
     """One line for tmux to run in a new pane, or None if the program isn't installed.
 
     The program gets its full path, so tmux's own PATH doesn't matter. If it
-    fails, the pane stays open until you press Enter, so you can read why.
+    fails, the pane stays open until you press Enter, so you can read why. If it
+    was stopped by a signal (closed with X, say), the pane closes with it.
     """
     path = shutil.which(command[0]) if command else None
     if path is None:
         return None
     line = shlex.join([path, *command[1:]])
-    return f"{line} || {{ echo; echo {FAILED}; read _; }}"
+    return f"{line} || {{ s=$?; [ $s -gt 128 ] && exit $s; echo; echo {FAILED}; read _; }}"
 
 
 def move_into_tmux(

@@ -17,7 +17,8 @@ Security fixes go into the latest release.
 
 caseback reads coding agents' local session files and transcripts. Those contain your prompts,
 file paths and tool output. With tmux, it also moves panes, binds one key and starts agents'
-own commands. We treat these as security bugs:
+own commands, and ends a session's process when you ask it to. We treat these as security
+bugs:
 
 - caseback opening, copying or sending anything it shouldn't, for example the `*.key`
   credential files beside Claude Code's session files;
@@ -33,6 +34,8 @@ own commands. We treat these as security bugs:
   (`agy usage --json`), or
   building one from unchecked text such as a conversation id, title or folder name;
 - caseback typing into a session;
+- caseback ending any process other than the one session you chose with `X` and confirmed
+  with `y`, or ending one without that confirmation;
 - text from a session reaching tmux as a command, format or style;
 - `Ctrl-\` bound over a binding you made yourself, acting for a terminal other than the one
   you use caseback from, or left bound after caseback quits;
