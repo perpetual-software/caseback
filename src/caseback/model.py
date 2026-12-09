@@ -25,6 +25,7 @@ EventKind = Literal["prompt", "tool", "said", "error"]
 class Status(StrEnum):
     WAITING = "waiting"  # blocked on the user, usually a permission prompt
     BUSY = "busy"  # working on a turn
+    WATCHING = "watching"  # turn over, but a command it left running will wake it
     IDLE = "idle"  # finished its turn, ready for the next prompt
     NEW = "new"  # running, but no conversation yet
     EXITED = "exited"  # the process has gone
@@ -128,6 +129,22 @@ class Session:
     @property
     def label(self) -> str:
         return self.title or self.name or self.session_id[:8] or f"pid {self.pid}"
+
+
+@dataclass(frozen=True)
+class Conversation:
+    """A past session that can be picked up again."""
+
+    agent: str
+    session_id: str
+    title: str
+    cwd: str
+    last_active: float  # epoch seconds
+
+    @property
+    def key(self) -> str:
+        """The same key the session has while it runs."""
+        return f"{self.agent}:{self.session_id}"
 
 
 @dataclass(frozen=True)

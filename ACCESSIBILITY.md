@@ -7,10 +7,11 @@ barrier.
 
 ## What works today
 
-- **Keyboard only.** Everything is done with keys; there is no mouse input. The footer
-  shows the main keys, and the README lists them all.
+- **Keyboard only.** Everything is done with keys. With tmux you can also click caseback to
+  come back to it, but `Ctrl-\` does the same, so no mouse is needed. The footer shows the
+  main keys, and the README lists them all.
 - **Colour is never the only signal.** Each session's state is shown as a word (WAITING,
-  DONE, BUSY, IDLE, NEW) and a symbol as well as a colour, and a waiting session says what
+  DONE, BUSY, WATCHING, IDLE, NEW) and a symbol as well as a colour, and a waiting session says what
   it needs in words, such as "needs permission" or "asks you". Every gauge has its number
   beside it, for example `148k/200k` or `34%`.
 - **Colour can be turned off** with `--no-color` or the `NO_COLOR` environment variable.
@@ -30,6 +31,12 @@ barrier.
 - **Line-drawing and block characters** draw the gauges, the activity graph and the card
   borders. Screen readers may read them out as symbol names. The activity graph has no text
   version yet.
+- **Working from one screen is visual.** Putting a session beside caseback splits the
+  screen, and messages about other sessions appear briefly on tmux's status line, which
+  screen readers may not announce. `--bell` still rings while you're in a session, through
+  tmux, if your tmux settings let bells through (`bell-action`).
+- **caseback moves into tmux by itself** when it starts outside tmux while tmux is running,
+  which can be disorienting. `--here` keeps it in the terminal you started it from.
 - **The colours are fixed** and chosen for dark terminal backgrounds. They don't follow your
   terminal's theme, so on a light or high-contrast theme `--no-color` may be easier to read.
 

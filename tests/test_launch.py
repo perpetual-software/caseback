@@ -1,0 +1,151 @@
+"""Starting sessions: past conversations, the choices offered, and the picker."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import time
+from pathlib import Path
+
+import pytest
+
+from caseback.agents.base import AgentOptions
+from caseback.agents.claude import history
+from caseback.agents.claude.agent import ClaudeCode
+from caseback.launch import Launcher
+from caseback.ui import tmux as tmux_module
+from caseback.ui.live import Picker
+
+from conftest import FakeClaude, write_jsonl
+
+IDS = [f"{n:08x}-0000-4000-8000-000000000000" for n in range(1, 6)]
+
+
+def conversation(fake: FakeClaude, n: int, cwd: Path, records: list[dict[str, object]]) -> Path:
+    path = fake.transcript(str(cwd), IDS[n], records)
+    os.utime(path, (time.time() - 60 * (10 - n),) * 2)  # later n: more recent
+    return path
+
+
+def started(cwd: Path, entrypoint: str = "cli") -> dict[str, object]:
+    return {"type": "user", "cwd": str(cwd), "entrypoint": entrypoint, "message": {}}
+
+
+@pytest.fixture
+def work(tmp_path: Path) -> Path:
+    for name in ("alpha", "beta"):
+        (tmp_path / "work" / name).mkdir(parents=True)
+    return tmp_path / "work"
+
+
+def test_past_conversations_newest_first_named_as_you_named_them(
+    fake_claude: FakeClaude, work: Path
+) -> None:
+    conversation(fake_claude, 1, work / "alpha", [
+        started(work / "alpha"), {"type": "ai-title", "aiTitle": "Fix the build"},
+    ])  # fmt: skip
+    conversation(fake_claude, 2, work / "beta", [
+        started(work / "beta"), {"type": "ai-title", "aiTitle": "Draft"},
+        {"type": "custom-title", "customTitle": "Release notes"},
+    ])  # fmt: skip
+    conversation(fake_claude, 3, work / "beta", [
+        started(work / "beta"), {"type": "last-prompt", "lastPrompt": "why  is\nCI red"},
+    ])  # fmt: skip
+    found = history.recent(fake_claude.root / "projects", 10)
+    assert [c.title for c in found] == ["why is CI red", "Release notes", "Fix the build"]
+    assert found[1].cwd == str(work / "beta")
+    assert found[1].key == f"claude:{IDS[2]}"
+
+
+def test_the_folder_is_found_past_bookkeeping_and_huge_first_lines(
+    fake_claude: FakeClaude, work: Path
+) -> None:
+    big: dict[str, object] = {**started(work / "alpha"), "message": {"content": "x" * 200_000}}
+    bookkeeping: list[dict[str, object]] = [{"type": "mode"}] * 50
+    conversation(fake_claude, 1, work / "alpha", [*bookkeeping, big])
+    [found] = history.recent(fake_claude.root / "projects", 10)
+    assert found.cwd == str(work / "alpha")
+    assert found.title == "alpha"  # nothing better to call it
+
+
+def test_desktop_app_and_misfiled_conversations_are_left_out(
+    fake_claude: FakeClaude, work: Path
+) -> None:
+    conversation(fake_claude, 1, work / "alpha", [started(work / "alpha", "claude-desktop")])
+    path = conversation(fake_claude, 2, work / "alpha", [started(work / "beta")])  # moved
+    write_jsonl(path.parent / "subagents" / f"{IDS[3]}.jsonl", [started(work / "alpha")])
+    assert history.recent(fake_claude.root / "projects", 10) == []
+    desktop = history.recent(fake_claude.root / "projects", 10, include_desktop=True)
+    assert [c.session_id for c in desktop] == [IDS[1]]
+
+
+def test_claude_starts_and_resumes_by_id_only(fake_claude: FakeClaude, work: Path) -> None:
+    conversation(fake_claude, 1, work / "alpha", [started(work / "alpha")])
+    agent = ClaudeCode(AgentOptions(), root=fake_claude.root)
+    [past] = agent.recent(5)
+    assert agent.start_command(str(work)) == ["claude"]
+    assert agent.resume_command(past) == ["claude", "--resume", IDS[1]]
+    odd = type(past)(past.agent, "--dangerous", past.title, past.cwd, past.last_active)
+    assert agent.resume_command(odd) is None
+
+
+def test_the_launcher_offers_folders_and_conversations_not_already_running(
+    fake_claude: FakeClaude, work: Path
+) -> None:
+    for n, name in ((1, "alpha"), (2, "beta"), (3, "alpha")):
+        conversation(fake_claude, n, work / name, [
+            started(work / name), {"type": "custom-title", "customTitle": f"talk {n}"},
+        ])  # fmt: skip
+    agent = ClaudeCode(AgentOptions(), root=fake_claude.root)
+    launcher = Launcher([agent], home=str(work), here=str(work / "beta"))
+    new = launcher.new()
+    assert [c.cwd for c in new] == [str(work / "beta"), str(work / "alpha")]
+    assert new[0].label == "~/beta"
+    assert new[0].detail == "where caseback started"
+    assert new[1].detail.startswith("used ")
+    assert new[0].command == ("claude",)
+    assert new[0].env == ("CLAUDE_CONFIG_DIR",)
+    resume = launcher.resume(running={f"claude:{IDS[3]}"})
+    assert [c.label for c in resume] == ["talk 2", "talk 1"]
+    assert resume[0].command == ("claude", "--resume", IDS[2])
+
+
+def test_the_picker_narrows_by_every_word_typed(fake_claude: FakeClaude, work: Path) -> None:
+    for n, name in ((1, "alpha"), (2, "beta")):
+        conversation(fake_claude, n, work / name, [started(work / name)])
+    launcher = Launcher([ClaudeCode(root=fake_claude.root)], home=str(work), here="/nowhere")
+    picker = Picker("x", launcher.new())
+    picker.typed = "~/ ALP"
+    assert [c.label for c in picker.shown] == ["~/alpha"]
+
+
+def test_a_started_command_is_quoted_and_keeps_its_pane_open_on_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(shutil, "which", lambda name: f"/opt/my tools/{name}")
+    line = tmux_module.shell_line(["claude", "--resume", "a b"])
+    assert line is not None
+    assert line.startswith("'/opt/my tools/claude' --resume 'a b' || {")
+    assert "read _" in line
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    assert tmux_module.shell_line(["claude"]) is None
+
+
+def test_new_sessions_can_start_in_folders_inside_the_ones_you_use(
+    fake_claude: FakeClaude, work: Path
+) -> None:
+    for name in ("api", "web", ".git"):
+        (work / "alpha" / name).mkdir()
+    conversation(fake_claude, 1, work / "alpha", [started(work / "alpha")])
+    launcher = Launcher([ClaudeCode(root=fake_claude.root)], home=str(work), here="/nowhere")
+    labels = [c.label for c in launcher.new()]
+    assert labels == ["~/alpha", "~/alpha/api", "~/alpha/web"]  # no hidden ones
+
+
+def test_a_typed_path_lists_the_folders_in_it(work: Path) -> None:
+    (work / "alpha" / "api").mkdir()
+    launcher = Launcher([ClaudeCode(root=work / "none")], home=str(work), here="/nowhere")
+    assert [c.label for c in launcher.browse("~/")] == ["~", "~/alpha", "~/beta"]
+    assert [c.label for c in launcher.browse("~/AL")] == ["~/alpha"]
+    assert [c.label for c in launcher.browse(f"{work}/alpha/")] == ["~/alpha", "~/alpha/api"]
+    assert launcher.browse("~/nothing/here/") == []

@@ -9,7 +9,8 @@
 [![MIT licence](https://img.shields.io/badge/licence-MIT-6366F1)][licence]
 
 caseback shows every coding-agent session on your machine in one terminal view, live:
-which one needs you, what each is doing, and how full its context is.
+which one needs you, what each is doing, and how full its context is. With tmux, it's also
+where you work from: jump into a session, come back, and start new ones from the same screen.
 
 > **Why "caseback"?** It's a watchmaking term. Most watches have a solid metal back, but
 > some have an *exhibition caseback*: a glass window that lets you watch the movement work.
@@ -20,13 +21,15 @@ added without changing the rest of caseback ([supported agents](#supported-agent
 
 ![caseback showing six coding-agent sessions. Two need you, one with a plan to approve and one with a permission prompt, and the longest wait comes first. A busy session finishes and is marked done; selecting it turns it back to idle, and its details open.][demo]
 
-<sub>Recorded from `caseback --demo`, which shows made-up sessions.</sub>
+<sub>Recorded from `caseback --demo`, which shows made-up sessions, so it can't show jumping
+into them; see [Work from one screen](#work-from-one-screen-tmux).</sub>
 
 ## Why
 
 If you run several agent sessions at once, you spend a lot of time cycling through
 terminals to find the one waiting on a permission prompt, or the one that finished an hour
-ago. caseback puts them side by side and sorts them so the sessions that need you come first.
+ago. caseback puts them side by side and sorts them so the sessions that need you come first,
+and with tmux, `Enter` takes you straight to one.
 
 ## What it shows
 
@@ -35,14 +38,16 @@ ago. caseback puts them side by side and sorts them so the sessions that need yo
   plan to approve, with the plan's title. The header counts them and shows the longest wait.
 - **What finished while you were away.** In the live view, a session that finishes its work
   is marked *done* until you look at it. Selecting it or opening it counts as looking, and
-  `x` clears them all. caseback can't see you reading a session in its own terminal, and it
-  doesn't save these marks, so a restart clears them.
+  `x` clears them all. A session you're in, or that's beside caseback, isn't marked: you saw
+  it. caseback can't see you reading a session in some other terminal, and it doesn't save
+  these marks, so a restart clears them.
 
 For each session:
 
 - **State.** Waiting on you, done, busy, idle, or just started, and for how long. A session
   whose sub-agents are still working in the background counts as busy, because the agent
-  carries on by itself when they report back.
+  carries on by itself when they report back. One that has finished its turn but left a
+  command running, such as a watch on CI, is *watching*: it wakes when the command reports.
 - **Context.** How full the context window is, as a gauge.
 - **Activity.** Tool calls per minute over the last half hour, as a sparkline.
 - **The thread.** The last prompt, what the agent is doing right now, and its recap when a
@@ -56,9 +61,9 @@ card says which agent it is.
 
 ## Supported agents
 
-| Agent | Reads | Usage limits |
-| ----- | ----- | ------------ |
-| [Claude Code](https://code.claude.com) | `~/.claude` (or `$CLAUDE_CONFIG_DIR`) | 5-hour and weekly, [via the status line](#plan-usage-limits) |
+| Agent | Reads | Usage limits | Start and resume (`n`, `r`) |
+| ----- | ----- | ------------ | --------------------------- |
+| [Claude Code](https://code.claude.com) | `~/.claude` (or `$CLAUDE_CONFIG_DIR`) | 5-hour and weekly, [via the status line](#plan-usage-limits) | `claude`, `claude --resume` |
 
 Other agents that keep their conversations on disk, such as OpenAI's Codex CLI or Google's
 Gemini CLI, can be added with an adapter. See [adding an agent].
@@ -67,11 +72,16 @@ the ones installed. The adapter interface is new and may change before 1.0.
 
 ## Install
 
-caseback needs Python 3.11 or newer on macOS or Linux. It has no dependencies.
+caseback needs Python 3.11 or newer on macOS or Linux. It has no dependencies. To jump into
+sessions and start new ones, it also needs [tmux] (`brew install tmux` on macOS, or your
+package manager on Linux); without it, caseback still shows everything.
 
 ```sh
 uv tool install caseback     # or: pipx install caseback
 ```
+
+To upgrade, run `uv tool upgrade caseback` (or `pipx upgrade caseback`), then `caseback`. If
+an older caseback is running in tmux, it restarts as the new one, in the same place.
 
 To try it without installing anything:
 
@@ -79,10 +89,13 @@ To try it without installing anything:
 uvx caseback --demo
 ```
 
+The demo shows made-up sessions, so it can't jump into them or start new ones.
+
 ## Use
 
 ```sh
 caseback              # live view of every agent found, refreshed every 2 seconds
+caseback --here       # stay in this terminal, even when tmux is running
 caseback -a claude    # only Claude Code (repeat -a to pick several agents)
 caseback agents       # which agents caseback can read, and which it found here
 caseback --bell       # also ring the terminal bell when a session finishes or needs you
@@ -92,19 +105,84 @@ caseback --json       # print one snapshot as JSON, for scripts
 caseback --demo       # made-up sessions, safe to screenshot
 ```
 
-Run `caseback --help` for the rest.
+Run `caseback --help` for the rest. If tmux is running, plain `caseback` opens in a tmux
+window of its own and takes your terminal there ([why](#work-from-one-screen-tmux)).
 
-| Key            | Does                                              |
-| -------------- | ------------------------------------------------- |
-| `↑` `↓` `j` `k` | Select a session                                 |
-| `Enter`        | Show details: edited files and recent activity    |
-| `o`            | Open the session's folder                         |
-| `x`            | Clear every *done* mark                           |
-| `g` `G`        | Jump to the first or last session                 |
-| `PgUp` `PgDn`  | Scroll                                            |
-| `q`            | Quit                                              |
+| Key             | Does                                                        |
+| --------------- | ----------------------------------------------------------- |
+| `↑` `↓` `j` `k` | Select a session                                            |
+| `Enter`         | Jump into the session ([tmux](#work-from-one-screen-tmux)); otherwise show its details |
+| `Ctrl-\`        | Come back to caseback; on caseback, widen the list or split it again |
+| `Space`         | Show details: edited files and recent activity              |
+| `Esc`           | Close details                                               |
+| `n`             | Start a new session (tmux)                                  |
+| `r`             | Pick up a past conversation (tmux)                          |
+| `o`             | Open the session's folder                                   |
+| `x`             | Clear every *done* mark                                     |
+| `g` `G`         | Go to the first or last session                             |
+| `PgUp` `PgDn`   | Scroll                                                      |
+| `q`             | Quit                                                        |
 
-### Plan usage limits
+In the `n` and `r` lists, type to narrow the list, use `↑` `↓` to choose, `Enter` to start,
+`Backspace` to delete what you typed and `Esc` to cancel. In the `n` list you can also type a
+path, and `Tab` opens the selected folder.
+
+Cards stay in place while you move between them. caseback re-sorts them 20 seconds after
+your last key press, or when you come back from a session, so whoever needs you most is on
+top again.
+
+## Work from one screen (tmux)
+
+With [tmux], caseback is where you work from: jump into a session, come back, and start
+new ones. tmux keeps terminal sessions running in the background and can show several side
+by side; caseback uses it to put a session next to the list.
+
+**What you can jump to.** A session you can jump into runs in a tmux pane: any session you
+start or pick up from caseback with `n` or `r`, and any you started yourself inside tmux.
+A session running in a plain terminal tab says *not in tmux* on its card, and `Enter` shows
+its details instead. caseback finds panes through the agent's process, so this works for any
+agent whose adapter reports it.
+
+**Getting there.** Start `caseback` while tmux is running and it opens in a tmux window of
+its own, in the tmux session you used last, and takes your terminal there. You can leave
+tmux at any time with `Ctrl-b d` (*detach*): everything keeps running, and `caseback` takes
+you back. If caseback is already running in tmux, `caseback` goes back to it rather than
+opening another. `--here` keeps caseback in the terminal you started it from.
+
+**In and out.** Select a session and press `Enter`. Its pane moves onto the right half of
+caseback's window, and you're in it. The next `Enter` swaps another session in, and the one
+it replaces goes back to where the new one was. To come back, press `Ctrl-\` or click
+caseback. Press `Ctrl-\` again to widen the list to the full window, and once more (or
+`Enter`) to split it again. When you come back, the session that needs you most is selected,
+so `Enter` takes you straight to the next one.
+
+**New sessions.** `n` offers the folder you started caseback in, the folders you've worked
+in, most recent first, and the folders inside those, such as each of your repos. To go
+anywhere else, type a path such as `~/Code/`: the list shows the folders in it, and `Tab`
+opens the selected one. `r` offers your recent conversations by title, newest first, leaving out
+any already running; for Claude Code it runs `claude --resume <id>` in the folder the
+conversation began in. The session opens on caseback's right, and you're in it. If the agent
+exits with an error, its pane stays open until you press `Enter`, so you can read why.
+Starting a session from outside tmux moves caseback into tmux first, starting tmux if it
+isn't running. With no sessions running, caseback says how to start one.
+
+**Nothing is closed.** Sessions keep running when you leave them, when caseback moves them
+out of the way (each goes to a tmux window of its own, named after it), and when you quit
+caseback (its window is then named after the session left in it).
+
+**While you're away.** If caseback can't be seen, tmux's status line says when another
+session needs you or finishes. A session that finishes while you're in it, or beside
+caseback, isn't marked *done*: you saw it.
+
+**With `--here`.** caseback stays in your terminal. `Enter` takes the terminal into tmux,
+showing the session's pane zoomed to fill the window, and `Ctrl-\` (or `Ctrl-b d`) comes
+back. A session you start opens in a tmux window of its own, the same way.
+
+**About `Ctrl-\`.** Claude Code leaves this key alone. caseback binds it in tmux only while it
+runs, only for the terminal you use caseback from, and never if you've bound it yourself; in
+any other terminal the key does what it always did.
+
+## Plan usage limits
 
 Claude Code shares your plan's 5-hour and weekly usage only with its
 [status line](https://code.claude.com/docs/en/statusline) command. To show them
@@ -119,7 +197,7 @@ in caseback, make caseback that command. In `~/.claude/settings.json`:
 Claude Code then shows a short status line (model, context used, and both limits), and
 caseback saves the limits for the dashboard. This replaces any status line you already have.
 
-### JSON output
+## JSON output
 
 `caseback --json` prints every session, from every agent, with its state and activity, plus
 usage limits and any agent that couldn't be read. The output has a
@@ -143,10 +221,22 @@ long sessions.
 ### What it touches
 
 - **No network.** caseback makes no network requests.
-- **Read-only.** caseback never writes to an agent's files. `caseback claude statusline`
-  writes one file of its own: `~/.cache/caseback/claude/limits.json`.
+- **Agents' files are read, never written.** caseback reads session files and transcripts.
+  `caseback claude statusline` writes one file of its own:
+  `~/.cache/caseback/claude/limits.json`.
 - **No credentials.** Claude Code keeps credentials in `*.key` files next to the session
   files. caseback never opens them.
+- **Never types into a session.** caseback starts a session only when you press `n` or `r`,
+  by running the agent's own command (`claude`, or `claude --resume <id>`) in a new tmux pane.
+- **Other programs it runs.** `ps`, to find which terminal each session runs in; `open` (or
+  `xdg-open`) when you press `o`; and `tmux`.
+- **tmux, when you use it.** caseback asks tmux to move, zoom, swap and open panes; to start
+  a server if none is running when you start a session; to attach your terminal and, with
+  `--here`, detach it again; to open a window for caseback itself; and to name the windows it
+  moves sessions into. It marks its own pane (a `@caseback` pane option holding its version)
+  so it can find itself again, binds `Ctrl-\` while it runs inside tmux, and shows short
+  messages on tmux's status line. Messages and window names are sent as plain text, so a
+  session's title can't run tmux commands or restyle the status line.
 - **Safe display.** All text is stripped of control characters before it is drawn, so a
   tool's output can't send escape sequences to your terminal.
 
@@ -192,3 +282,4 @@ production software, with AI where it fits.
 [security]: https://github.com/perpetual-software/caseback/blob/main/SECURITY.md
 [accessibility]: https://github.com/perpetual-software/caseback/blob/main/ACCESSIBILITY.md
 [contributing]: https://github.com/perpetual-software/caseback/blob/main/CONTRIBUTING.md
+[tmux]: https://github.com/tmux/tmux/wiki

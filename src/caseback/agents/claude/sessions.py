@@ -33,7 +33,14 @@ AGENT_NAME = "Claude Code"
 # alive while the app is open, so they are hidden unless asked for.
 DESKTOP_ENTRYPOINTS = frozenset({"claude-desktop"})
 
-_KNOWN_STATUS = {"busy": Status.BUSY, "idle": Status.IDLE, "waiting": Status.WAITING}
+_KNOWN_STATUS = {
+    "busy": Status.BUSY,
+    "idle": Status.IDLE,
+    "waiting": Status.WAITING,
+    # the turn has ended with a background command or monitor still running; Claude
+    # carries on when it reports (seen in Claude Code 2.1.340)
+    "shell": Status.WATCHING,
+}
 # Claude Code's `waitingFor` values; anything else is shown as plain "needs you"
 _WAITING_FOR = {
     "permission prompt": WaitReason.PERMISSION,

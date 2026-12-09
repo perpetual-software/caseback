@@ -10,7 +10,7 @@ agent and the snapshot tests stable.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, tzinfo
 
@@ -61,6 +61,8 @@ class Context:
     selected: str | None = None
     expanded: set[str] = field(default_factory=set)
     done: Collection[str] = ()  # sessions seen to finish that the viewer hasn't looked at yet
+    held: Sequence[str] = ()  # an order to keep (the viewer is moving around); new ones go last
+    untracked: Collection[str] = ()  # running sessions with no tmux pane to jump to
 
     def clock(self, ts: float, fmt: str) -> str:
         return datetime.fromtimestamp(ts, self.tz).strftime(fmt)
@@ -186,6 +188,8 @@ def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
         meta += [("  ", ""), (a.permission_mode, t.MUTED)]
     if s.entrypoint and s.entrypoint not in ("cli", "terminal"):
         meta += [("  ", ""), (s.entrypoint, t.MUTED)]
+    elif s.key in ctx.untracked:
+        meta += [("  not in tmux", t.MUTED)]
     if s.started_at:
         meta += [("  up ", t.MUTED), (duration(ctx.now - s.started_at), t.TEXT)]
     rows: list[Row] = [meta]
@@ -234,7 +238,7 @@ def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
         else:
             rows.append([("↳ ", colour), (clean(a.last_action), t.MUTED)])
 
-    resting = s.status in (Status.IDLE, Status.WAITING, Status.EXITED)
+    resting = s.status in (Status.IDLE, Status.WAITING, Status.WATCHING, Status.EXITED)
     if resting and a.recap and a.recap_at >= a.last_turn_end - 1:
         rows.append([("⟲ ", t.RECAP), (clean(a.recap), f"{t.ITALIC};{t.RECAP}")])
 
@@ -415,6 +419,9 @@ def header(snap: Snapshot, ctx: Context) -> list[str]:
 # ── frame ───────────────────────────────────────────────────────────────────
 def build(snap: Snapshot, ctx: Context) -> Frame:
     sessions = sort_sessions(snap.sessions, ctx.done)
+    if ctx.held:
+        place = {key: i for i, key in enumerate(ctx.held)}
+        sessions.sort(key=lambda s: place.get(s.key, len(place)))  # stable: new ones keep rank
     names = {s.agent_name for s in sessions} | {lim.agent_name for lim in snap.limits}
     ctx.show_agent = ctx.show_agent or len(names) > 1
     body: list[str] = []

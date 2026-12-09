@@ -16,14 +16,22 @@ Security fixes go into the latest release.
 ## What's in scope
 
 caseback reads coding agents' local session files and transcripts. Those contain your prompts,
-file paths and tool output, so we treat these as security bugs:
+file paths and tool output. With tmux, it also moves panes, binds one key and starts agents'
+own commands. We treat these as security bugs:
 
 - caseback opening, copying or sending anything it shouldn't, for example the `*.key`
   credential files beside Claude Code's session files;
 - caseback making any network request;
 - text from a transcript reaching the terminal as an escape sequence;
 - an agent command, such as `caseback claude statusline`, writing anywhere other than its
-  own cache file.
+  own cache file;
+- caseback running any command other than an adapter's own start or resume command, or
+  building one from unchecked text such as a conversation id, title or folder name;
+- caseback typing into a session;
+- text from a session reaching tmux as a command, format or style;
+- `Ctrl-\` bound over a binding you made yourself, acting for a terminal other than the one
+  you use caseback from, or left bound after caseback quits;
+- caseback acting on a tmux server other than your own.
 
 Plugin adapters are ordinary Python packages that you choose to install. They run with your
 permissions, so install them only from sources you trust. Bugs in a third-party plugin

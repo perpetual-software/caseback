@@ -1,9 +1,10 @@
 # Adding an agent
 
 caseback reads each coding agent through an **adapter**: a small class that knows where
-one agent keeps its state and turns it into caseback's own types. The dashboard, the JSON
-output and the tests know nothing about any particular agent, so a new agent needs only a
-new adapter.
+one agent keeps its state and turns it into caseback's own types. Optionally, it also says
+how to start or resume a session, so `n` and `r` in caseback can offer your agent. The
+dashboard, the JSON output and the tests know nothing about any particular agent, so a new
+agent needs only a new adapter.
 
 Claude Code is the only adapter so far. Good candidates are agents that keep their
 conversations on disk, such as OpenAI's Codex CLI (`~/.codex/sessions/`) or Google's Gemini
@@ -25,7 +26,7 @@ CLI (`~/.gemini/tmp/<project>/chats/`).
 ```
 
 - **`caseback.model`** holds the agent-neutral types: `Session`, `Activity`, `Status`,
-  `UsageLimits` and `Snapshot`.
+  `UsageLimits`, `Snapshot`, and `Conversation` for past conversations.
 - **`caseback.agents.base.Agent`** is the interface.
 - **`caseback.agents.registry`** finds adapters: the built-in ones, and plugins declared
   through Python entry points.
@@ -34,7 +35,9 @@ CLI (`~/.gemini/tmp/<project>/chats/`).
 
 ## Write the adapter
 
-Implement `available()` and `sessions()`. The rest is optional.
+Implement `available()` and `sessions()`. The rest is optional: `usage_limits()`,
+`commands()`, and, to start and resume sessions from caseback, `start_command()`,
+`resume_command()`, `recent()` and `env` (see [below](#starting-and-resuming-sessions-optional)).
 
 ```python
 from pathlib import Path
@@ -91,7 +94,8 @@ calls, edited files, tokens, context size. Anything you leave at its default is 
 the card. When a session waits on the user, set `Session.waiting_for` to say why
 (`WaitReason.PERMISSION`, `QUESTION`, `PLAN` or `INPUT`) and put the call or question in
 `Activity.waiting_on`. If the agent's turn has ended but its sub-agents carry on in the
-background, report `Status.BUSY` and count them in `Activity.background_agents`. If the agent has account-wide limits, return them from `usage_limits()`. If it
+background, report `Status.BUSY` and count them in `Activity.background_agents`. If the
+agent has account-wide limits, return them from `usage_limits()`. If it
 needs its own command, for example a hook the agent calls, return it from `commands()`.
 Users run it as `caseback <id> <command>`.
 
@@ -102,12 +106,32 @@ only write the conversation. For those, the adapter decides what counts as live:
 
 - **Running or not.** Look for the agent's processes (the pid and working folder can tie
   a process to a conversation), or treat a conversation updated in the last few minutes
-  as live. Leave `pid` at 0 if you can't find it.
+  as live. Leave `pid` at 0 if you can't find it, but report it if you can: caseback finds
+  a session's tmux pane through its process, so without a pid `Enter` can't jump to it.
 - **State.** Infer it from the conversation's end. A pending tool call means `WAITING`, a
   reply still streaming means `BUSY`, and a finished reply means `IDLE`. Put a short note
   of what you inferred in `raw_status`.
 - **History.** Agents often keep weeks of old conversations. Return only live sessions,
   plus recently finished ones when `options.include_exited` is set.
+
+### Starting and resuming sessions (optional)
+
+Three methods let people start your agent from caseback with `n` and `r`. Leave them out
+and those keys simply don't offer your agent.
+
+- **`start_command(cwd)`** returns the command that starts a new session, such as
+  `["codex"]`. caseback runs it in a new tmux pane in `cwd`, and never types into it.
+- **`recent(limit)`** returns past conversations as `Conversation`s (from `caseback.model`),
+  most recent first.
+  Read as little as you can: the Claude Code adapter reads only the start and end of each
+  transcript. Use the same `session_id` the session has while it runs, so running ones
+  can be left out.
+- **`resume_command(conversation)`** returns the command that picks one up again, run in
+  its `cwd`. Return `None` for anything you can't vouch for. Never build a command from
+  unchecked text in the agent's files.
+
+Set `env` to the names of environment variables your agent reads its settings from (Claude
+Code's is `CLAUDE_CONFIG_DIR`), so a session started from caseback sees the same ones.
 
 ### Rules that keep the dashboard reliable
 
@@ -117,9 +141,12 @@ only write the conversation. For those, the adapter decides what counts as live:
   has changed. The Claude Code adapter reads each transcript once, then only the bytes
   appended since.
 - **Read only.** Don't write to the agent's files. Don't open credentials. Make no network
-  requests.
+  requests. Never type into a session: to start or resume one, return a command and let
+  caseback run it.
 - **Map states honestly.** Use `Status.WAITING` only when the session really needs the
-  user. Use `Status.OTHER`, with `raw_status` set, for a state you can't place.
+  user. Use `Status.WATCHING` for a session that has finished its turn but will wake when a
+  command it left running reports. Use `Status.OTHER`, with `raw_status` set, for a state you
+  can't place.
 
 ## Check it against the contract
 

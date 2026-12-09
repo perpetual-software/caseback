@@ -1,0 +1,478 @@
+"""Everything caseback asks tmux to do.
+
+Jumping from the live view into the tmux pane a session runs in, and back;
+starting sessions in new panes; moving caseback itself into a tmux window of its
+own; marking its pane (`@caseback`, its version) so it can find itself again;
+naming the windows it moves sessions into; binding the back key; and short
+messages on tmux's status line.
+
+A session's pane is found by its terminal: the agent's process and the pane
+share a tty, so this works for any agent, however the session was started.
+
+caseback never types into a pane. Where it runs decides what Enter does:
+
+- In a tmux pane of its own, the session's pane is moved next to caseback, on
+  the right half of its window, and the next jump swaps another session in.
+  caseback stays on screen; click it, or press Ctrl-\\, to come back.
+- Outside tmux, the session's pane is zoomed to fill its window and your
+  terminal attaches to tmux. Ctrl-\\ (or Ctrl-b d) detaches, back to caseback.
+
+Ctrl-\\ is bound in tmux only while caseback runs, only acts in the terminal
+you use caseback from, and is passed through untouched everywhere else.
+
+Every call goes to the tmux server that `tmux` would pick on its own: the one
+in `$TMUX`, else the default. Pane and session ids are only ever taken from
+tmux's own listings and passed as separate arguments, never through a shell.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from caseback import __version__
+from caseback.model import Session
+
+Runner = Callable[[list[str]], "str | None"]
+TtyReader = Callable[[list[int]], dict[int, str]]
+
+PANE_ID = re.compile(r"%\d+")
+TTY = re.compile(r"/dev/[\w/.-]+")
+BACK_KEY = "C-\\"  # Ctrl-backslash: Claude Code leaves it to the terminal
+BACK_KEY_NAME = "Ctrl-\\"
+WINDOW_NAME = "caseback"
+MARK = "@caseback"  # a pane option on the pane caseback runs in: its version
+FAILED = shlex.quote("caseback: that ended with an error. Press Enter to close.")
+PASSED_ENV = ("CLAUDE_CONFIG_DIR", "NO_COLOR")  # settings tmux's own environment lacks
+SESSION_ID = re.compile(r"\$\d+")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+MESSAGE_MS = 6000  # how long a message stays on tmux's status line
+
+
+def run_tmux(args: list[str]) -> str | None:
+    """Run one tmux command; its output, or None if it failed or there is no server."""
+    try:
+        done = subprocess.run(
+            ["tmux", *args], capture_output=True, text=True, timeout=3, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def ttys_of(pids: list[int]) -> dict[int, str]:
+    """Each process's terminal, named as tmux names it (`/dev/ttys003`, `/dev/pts/3`)."""
+    if not pids:
+        return {}
+    try:
+        out = subprocess.run(
+            ["ps", "-o", "pid=", "-o", "tty=", "-p", ",".join(str(p) for p in pids)],
+            capture_output=True, text=True, timeout=3, check=False,
+        ).stdout  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    ttys: dict[int, str] = {}
+    for line in out.splitlines():
+        pid, _, tty = line.strip().partition(" ")
+        tty = tty.strip()
+        if pid.isdigit() and tty and tty not in ("?", "??", "-"):
+            ttys[int(pid)] = tty if tty.startswith("/dev/") else f"/dev/{tty}"
+    return ttys
+
+
+def own_tty() -> str | None:
+    try:
+        return os.ttyname(sys.stdin.fileno())
+    except (OSError, ValueError):
+        return None
+
+
+def clean(text: str, limit: int = 200) -> str:
+    """Text safe to hand to tmux as a literal message.
+
+    `display-message -l` stops formats such as `#(command)` being expanded, but
+    tmux still applies `#[style]` when it draws the message; `##[` draws as `#[`.
+    """
+    return _CONTROL.sub("", text)[:limit].replace("#[", "##[")
+
+
+@dataclass(frozen=True)
+class Start:
+    """A session to start in a new tmux pane."""
+
+    line: str  # what the pane runs, with sh; see `shell_line`
+    cwd: str
+    env: tuple[str, ...] = ()  # names of variables to copy into it
+
+
+@dataclass(frozen=True)
+class Pane:
+    id: str  # %3
+    session: str  # $0, the tmux session the pane is in
+    window: str  # @1
+    tty: str
+
+
+class Tmux:
+    """What tmux knows about the sessions' terminals, refreshed with each snapshot."""
+
+    def __init__(
+        self,
+        run: Runner = run_tmux,
+        ttys: TtyReader = ttys_of,
+        tty: str | None = None,
+    ) -> None:
+        self.run = run
+        self.ttys = ttys
+        self.tty = tty  # caseback's own terminal
+        self.running = False  # a tmux server answered
+        self.layout: dict[str, Pane] = {}  # every pane, by id
+        self.zoomed: set[str] = set()  # windows showing one pane zoomed
+        self.own_window: set[str] = set()  # windows named "caseback"
+        self.panes: dict[str, Pane] = {}  # session key -> its pane
+        self.viewed: set[str] = set()  # session keys on your screen in tmux
+        self.own: Pane | None = None  # caseback's own pane, when it runs inside tmux
+        self.clients: dict[str, str] = {}  # client tty -> the pane it is in
+        self.home: str | None = None  # the client you use caseback from
+        self.staged: str | None = None  # the pane caseback put beside itself
+        self.bound = False  # the back key is bound, by us
+        self.bound_for: str | None = None  # the client it takes back
+        self.yours = False  # you bound the back key yourself, so caseback never does
+        self.marked: str | None = None  # the pane marked as caseback's
+        self.labels: dict[str, str] = {}  # pane id -> the name of the session in it
+        self._prefix = ""
+
+    @classmethod
+    def find(cls) -> Tmux | None:
+        """A Tmux, if tmux is installed and caseback has a terminal of its own."""
+        tty = own_tty()
+        if not shutil.which("tmux") or tty is None or not TTY.fullmatch(tty):
+            return None
+        return cls(tty=tty)
+
+    @property
+    def inside(self) -> bool:
+        return self.own is not None
+
+    def refresh(self, sessions: Iterable[Session]) -> None:
+        fields = (
+            "#{pane_id}\t#{session_id}\t#{window_id}\t#{pane_tty}\t#{window_zoomed_flag}"
+            "\t#{window_name}"
+        )
+        listing = self.run(["list-panes", "-a", "-F", fields])
+        self.running = listing is not None
+        self.layout, self.zoomed, self.own_window = {}, set(), set()
+        by_tty: dict[str, Pane] = {}
+        for line in (listing or "").splitlines():
+            parts = line.split("\t")
+            if len(parts) != 6 or not PANE_ID.fullmatch(parts[0]):
+                continue
+            if not SESSION_ID.fullmatch(parts[1]):
+                continue
+            pane = Pane(*parts[:4])
+            self.layout[pane.id] = pane
+            by_tty.setdefault(pane.tty, pane)
+            if parts[4] == "1":
+                self.zoomed.add(pane.window)
+            if parts[5] == WINDOW_NAME:
+                self.own_window.add(pane.window)
+        self.own = by_tty.get(self.tty or "")
+        if self.own is not None and self.marked != self.own.id:
+            self.run(["set-option", "-p", "-t", self.own.id, MARK, __version__])
+            self.marked = self.own.id
+        live = [s for s in sessions if s.alive and s.pid > 0]
+        ttys = self.ttys([s.pid for s in live]) if by_tty else {}
+        self.panes = {s.key: by_tty[t] for s in live if (t := ttys.get(s.pid, "")) in by_tty}
+        self.labels = {self.panes[s.key].id: s.label for s in live if s.key in self.panes}
+
+        clients = self.run(["list-clients", "-F", "#{client_tty}\t#{pane_id}"]) if by_tty else None
+        self.clients = {}
+        for line in (clients or "").splitlines():
+            client, _, pane_id = line.partition("\t")
+            if TTY.fullmatch(client) and pane_id in self.layout:
+                self.clients[client] = pane_id
+        # Only your own client counts as looking, never another terminal attached to
+        # the same server. Outside tmux, caseback's terminal is a client only while you
+        # are in a session; inside, it is the client last seen showing caseback.
+        own = self.own
+        if own is None:
+            self.home = self.tty
+        else:
+            showing = (c for c, p in self.clients.items() if self.layout[p].window == own.window)
+            self.home = next(showing, self.home if self.home in self.clients else None)
+        staged = self.layout.get(self.staged or "")
+        if own is None or staged is None or staged.window != own.window:
+            self.staged = None
+        if own is not None and self.staged is None and own.window in self.own_window:
+            # in caseback's own window, the one other pane is the one beside it
+            others = [p.id for p in self.layout.values() if p.window == own.window and p != own]
+            self.staged = others[0] if len(others) == 1 else None
+        on_screen = self.on_screen(self.home)
+        self.viewed = {key for key, pane in self.panes.items() if pane.id in on_screen}
+
+    def on_screen(self, client: str | None) -> set[str]:
+        """The panes a client is showing: its window's, or one if the window is zoomed."""
+        current = self.clients.get(client or "")
+        if current is None:
+            return set()
+        window = self.layout[current].window
+        if window in self.zoomed:
+            return {current}
+        return {p for p, pane in self.layout.items() if pane.window == window}
+
+    @property
+    def caseback_on_screen(self) -> bool:
+        return self.own is not None and self.own.id in self.on_screen(self.home)
+
+    # ── moving between panes ────────────────────────────────────────────────
+    def show(self, key: str) -> Pane | None:
+        """Make the session's pane the one its window shows, filling the window."""
+        pane = self.panes.get(key)
+        if pane is None or self.run(["select-window", "-t", pane.id]) is None:
+            return None
+        self.run(["select-pane", "-Z", "-t", pane.id])  # -Z: stay zoomed if it was
+        state = self.run(
+            ["display-message", "-p", "-t", pane.id, "#{window_zoomed_flag} #{window_panes}"]
+        )
+        zoomed, _, count = (state or "").strip().partition(" ")
+        if zoomed == "0" and count.isdigit() and int(count) > 1:
+            self.run(["resize-pane", "-Z", "-t", pane.id])
+        return pane
+
+    def attach(self, pane: Pane) -> list[str]:
+        """The command that puts this terminal into tmux, showing `pane`."""
+        return ["tmux", "attach-session", "-t", pane.session]
+
+    def beside(self, key: str) -> str | None:
+        """From inside tmux, put the session's pane on caseback's right and go to it.
+
+        The first jump moves the pane into caseback's window; later jumps swap the
+        new pane with the one already there, so nothing is closed or lost. Returns
+        the client you use caseback from, or None if it couldn't.
+        """
+        own, target, client = self.own, self.panes.get(key), self.home
+        if own is None or target is None or client is None or client not in self.clients:
+            return None
+        if own.window in self.zoomed:
+            self.run(["resize-pane", "-Z", "-t", own.id])  # unzoom, to make room
+        if target.window != own.window:
+            if self.staged and self.staged != target.id:
+                alone = [p for p in self.layout.values() if p.window == target.window] == [target]
+                moved = self.run(["swap-pane", "-s", target.id, "-t", self.staged])
+                if moved is not None and alone:
+                    self.name_window(target.window, self.staged)  # it now holds that session
+            else:
+                moved = self.run(["join-pane", "-h", "-l", "50%", "-s", target.id, "-t", own.id])
+            if moved is None:
+                return None
+            self.staged = target.id
+        self.run(["select-pane", "-t", target.id])
+        return client
+
+    def start_beside(self, start: Start) -> str | None:
+        """From inside tmux, start a session in a new pane on caseback's right.
+
+        The session already there moves to a window of its own, so nothing is
+        closed. Returns the client you use caseback from, or None if it couldn't.
+        """
+        own, client = self.own, self.home
+        if own is None or client is None or client not in self.clients:
+            return None
+        if own.window in self.zoomed:
+            self.run(["resize-pane", "-Z", "-t", own.id])
+        if self.staged in self.layout and self.layout[self.staged].window == own.window:
+            # to a window of its own, named after its session
+            self.run(["break-pane", "-d", "-s", self.staged, *self.name_option(self.staged)])
+        made = self.run(
+            ["split-window", "-h", "-l", "50%", "-t", own.id, "-c", start.cwd,
+             "-P", "-F", "#{pane_id}", *passed_env(start.env), "sh", "-c", start.line]
+        )  # fmt: skip
+        pane = (made or "").strip()
+        if not PANE_ID.fullmatch(pane):
+            return None
+        self.staged = pane
+        return client
+
+    def start_window(self, start: Start) -> Pane | None:
+        """From outside tmux, start a session in a new tmux window, ready to attach to.
+
+        It goes in the tmux session you used last, or a new one if none is running.
+        """
+        session = latest_session(self.run)
+        where = ["new-window", "-t", f"{session}:"] if session else ["new-session", "-d"]
+        made = self.run(
+            [*where, "-c", start.cwd, "-P", "-F", "#{pane_id}\t#{session_id}\t#{window_id}",
+             *passed_env(start.env), "sh", "-c", start.line]
+        )  # fmt: skip
+        parts = (made or "").strip().split("\t")
+        if len(parts) != 3 or not PANE_ID.fullmatch(parts[0]) or not SESSION_ID.fullmatch(parts[1]):
+            return None
+        return Pane(parts[0], parts[1], parts[2], "")
+
+    def bind_back(self, client: str) -> bool:
+        """Make Ctrl-\\ take `client` back to caseback, unless the key is already yours.
+
+        Pressed on caseback itself, it widens the list to the full window, or splits it
+        again.
+
+        Every other client gets the key passed through, exactly as if unbound.
+        """
+        if not TTY.fullmatch(client):
+            return False
+        if self.yours:
+            return False
+        if not self.bound and self.run(["list-keys", "-T", "root", BACK_KEY]) is not None:
+            self.yours = True  # you have bound it yourself: leave it alone
+            return False
+        own = self.own
+        back = "detach-client"
+        if own is not None:
+            # from a session, back to caseback; on caseback, the list full width or split again
+            on_caseback = f"#{{==:#{{pane_id}},{own.id}}}"
+            go_back = f"switch-client -t {own.id} ; select-pane -t {own.id}"
+            back = f'if-shell -F "{on_caseback}" "resize-pane -Z -t {own.id}" "{go_back}"'
+        is_you = f"#{{==:#{{client_tty}},{client}}}"
+        bound = self.run(
+            ["bind-key", "-T", "root", BACK_KEY, "if-shell", "-F", is_you, back, "send-keys -H 1c"]
+        )
+        self.bound = self.bound or bound is not None
+        if bound is not None:
+            self.bound_for = client
+        return bound is not None
+
+    def leave(self) -> None:
+        """caseback is quitting: tidy up what it changed in tmux."""
+        self.unbind_back()
+        own = self.own
+        if own is None or own.window not in self.own_window:
+            return
+        # the window is the session's now: name it after the session left in it
+        if not (self.staged and self.name_window(own.window, self.staged)):
+            self.run(["set-option", "-w", "-t", own.window, "automatic-rename", "on"])
+
+    def window_name(self, pane: str) -> str | None:
+        """A tmux window name for the session in `pane`, if it is one."""
+        label = clean(self.labels.get(pane, ""), 30).replace("#", "").strip()
+        return label or None
+
+    def name_option(self, pane: str) -> list[str]:
+        name = self.window_name(pane)
+        return ["-n", name] if name else []
+
+    def name_window(self, window: str, pane: str) -> bool:
+        name = self.window_name(pane)
+        return name is not None and self.run(["rename-window", "-t", window, name]) is not None
+
+    def unbind_back(self) -> None:
+        if self.bound:
+            self.run(["unbind-key", "-T", "root", BACK_KEY])
+            self.bound, self.bound_for = False, None
+
+    def tell(self, client: str, message: str) -> bool:
+        """A short message on one client's status line. `-l`: never expanded as a format."""
+        args = ["display-message", "-l", "-c", client, "-d", str(MESSAGE_MS), clean(message)]
+        return self.run(args) is not None
+
+    def prefix(self) -> str:
+        """tmux's prefix key, as people write it: "Ctrl-b"."""
+        if not self._prefix:
+            raw = clean((self.run(["show-options", "-gv", "prefix"]) or "").strip(), 20)
+            self._prefix = f"Ctrl-{raw[2:]}" if raw.startswith("C-") else raw or "Ctrl-b"
+        return self._prefix
+
+
+def latest_session(run: Runner) -> str | None:
+    """The tmux session you used last, if a server is running."""
+    listing = run(["list-sessions", "-F", "#{session_last_attached}\t#{session_id}"])
+    recent = []
+    for line in (listing or "").splitlines():
+        last, _, session = line.partition("\t")
+        if SESSION_ID.fullmatch(session):
+            recent.append((int(last) if last.isdigit() else 0, session))
+    return max(recent)[1] if recent else None
+
+
+def passed_env(names: Iterable[str] = PASSED_ENV) -> list[str]:
+    """`-e NAME=value` for settings a new tmux pane wouldn't otherwise have."""
+    return [
+        arg
+        for name in names
+        if (value := os.environ.get(name))
+        for arg in ("-e", f"{name}={value}")
+    ]
+
+
+def shell_line(command: Sequence[str]) -> str | None:
+    """One line for tmux to run in a new pane, or None if the program isn't installed.
+
+    The program gets its full path, so tmux's own PATH doesn't matter. If it
+    fails, the pane stays open until you press Enter, so you can read why.
+    """
+    path = shutil.which(command[0]) if command else None
+    if path is None:
+        return None
+    line = shlex.join([path, *command[1:]])
+    return f"{line} || {{ echo; echo {FAILED}; read _; }}"
+
+
+def move_into_tmux(
+    argv: Sequence[str],
+    run: Runner = run_tmux,
+    exec_: Callable[[str, list[str]], object] = os.execvp,
+    beside: Start | None = None,
+) -> bool:
+    """Reopen caseback in a tmux window of its own, and take this terminal there.
+
+    Used when caseback starts outside tmux while a tmux server is running, so that
+    jumping can put a session beside it, and when you start a session from
+    caseback outside tmux (`beside`: the session to start on its right; tmux is
+    started if it isn't running). If caseback is already running in tmux, that
+    window is reused, and an older version there is restarted as this one.
+    Returns False, having changed nothing, if there is no tmux to move into;
+    otherwise this process becomes `tmux attach` and never returns.
+    """
+    if not shutil.which("tmux"):
+        return False
+    session = latest_session(run)
+    if session is None and beside is None:
+        return False
+    here = str(Path.cwd())
+    caseback = [sys.executable, "-m", "caseback", *argv]  # several arguments: no shell
+    own = None
+    if session is None:
+        cols, rows = shutil.get_terminal_size()
+        made = run(
+            ["new-session", "-d", "-x", str(cols), "-y", str(rows), "-n", WINDOW_NAME, "-c", here,
+             "-P", "-F", "#{pane_id}\t#{session_id}", *passed_env(), *caseback]
+        )  # fmt: skip
+        own, _, session = (made or "").strip().partition("\t")
+    else:
+        panes = run(["list-panes", "-s", "-t", session, "-F", f"#{{{MARK}}}\t#{{pane_id}}"]) or ""
+        marks = (line.partition("\t") for line in panes.splitlines())
+        running = [(pane, mark) for mark, _, pane in marks if mark]
+        if running and run(["select-window", "-t", running[0][0]]) is not None:
+            own, version = running[0]  # caseback is already running there
+            if version != __version__:  # an older one: restart it as this one, in place
+                run(["respawn-pane", "-k", "-t", own, "-c", here, *passed_env(), *caseback])
+        else:
+            made = run(
+                ["new-window", "-t", f"{session}:", "-n", WINDOW_NAME, "-c", here,
+                 "-P", "-F", "#{pane_id}", *passed_env(), *caseback]
+            )  # fmt: skip
+            own = (made or "").strip()
+    if not (PANE_ID.fullmatch(own or "") and SESSION_ID.fullmatch(session or "")):
+        return False
+    if beside is not None:
+        run(
+            ["split-window", "-h", "-l", "50%", "-t", own, "-c", beside.cwd,
+             *passed_env(beside.env), "sh", "-c", beside.line]
+        )  # fmt: skip
+    exec_("tmux", ["tmux", "attach-session", "-t", session])
+    return True

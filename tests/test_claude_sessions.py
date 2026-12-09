@@ -112,16 +112,17 @@ def test_idle_with_background_agents_still_working_is_busy(fake_claude: FakeClau
 
 def test_status_mapping(fake_claude: FakeClaude) -> None:
     fake_claude.session(1, "", "/w", status=None)  # nothing typed yet
-    fake_claude.session(2, "b", "/w", status="shell")  # a state we don't know
+    fake_claude.session(2, "b", "/w", status="shell")  # a background command still running
     fake_claude.session(3, "c", "/w", status="idle", alive=False)
-    assert by_pid(fake_claude) == {1: Status.NEW, 2: Status.OTHER}
+    fake_claude.session(4, "d", "/w", status="dreaming")  # a state we don't know
+    assert by_pid(fake_claude) == {1: Status.NEW, 2: Status.WATCHING, 4: Status.OTHER}
     assert by_pid(fake_claude, include_exited=True)[3] is Status.EXITED
 
 
 def test_unknown_states_keep_what_the_agent_reported(fake_claude: FakeClaude) -> None:
-    fake_claude.session(2, "b", "/w", status="shell")
+    fake_claude.session(2, "b", "/w", status="dreaming")
     [s] = source(fake_claude).sessions(NOW)
-    assert s.raw_status == "shell"
+    assert s.raw_status == "dreaming"
 
 
 def test_desktop_app_sessions_are_hidden_unless_asked_for(fake_claude: FakeClaude) -> None:

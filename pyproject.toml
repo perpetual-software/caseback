@@ -1,14 +1,14 @@
 [project]
 name = "caseback"
 dynamic = ["version"]
-description = "A see-through caseback for your coding agents: a live terminal view of every session on your machine, starting with Claude Code."
+description = "A see-through caseback for your coding agents: every session on your machine in one live terminal view, and with tmux, the screen you jump into them and start new ones from. Starting with Claude Code."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Perpetual Software Ltd" }]
 requires-python = ">=3.11"
 dependencies = []
-keywords = ["coding-agents", "claude-code", "ai", "terminal", "dashboard", "tui", "monitoring"]
+keywords = ["coding-agents", "claude-code", "ai", "terminal", "dashboard", "tui", "tmux", "monitoring"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",

@@ -24,14 +24,25 @@ from caseback.model import Snapshot
 from caseback.ui.text import Painter
 from caseback.ui.view import Context, render
 
-DESCRIPTION = "A live terminal view of the coding-agent sessions running on this machine."
+DESCRIPTION = (
+    "A live terminal view of the coding-agent sessions running on this machine. With tmux,\n"
+    "it's also where you work from: jump into a session, come back, and start new ones."
+)
 EPILOG = """\
 other commands:
   caseback agents                 list the agents caseback can read, and which it found
   caseback claude statusline      Claude Code status-line command; also feeds plan
                                   usage limits to the dashboard (see the README)
 
-caseback only reads the agents' local files. Nothing leaves your machine.
+keys, with tmux:
+  Enter       jump into the selected session; it opens beside caseback
+  Ctrl-\\      come back to caseback; press again to widen the list
+  n / r       start a new session, or pick up a past conversation
+
+Started outside tmux while tmux is running, caseback opens in a tmux window of
+its own (--here keeps it where it is). caseback reads the agents' local files and
+never writes to them; it runs an agent's own command only when you press n or r.
+Nothing leaves your machine.
 """
 
 
@@ -82,6 +93,12 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         "--demo",
         action="store_true",
         help="show made-up sessions instead of real ones (safe to screenshot)",
+    )
+    ap.add_argument(
+        "--here",
+        action="store_true",
+        help="stay in this terminal; otherwise, when tmux is running, caseback opens in a "
+        "tmux window of its own, so a session can be put beside it",
     )
     ap.add_argument("--no-color", action="store_true", help="plain text, no colour")
     ap.add_argument("-V", "--version", action="version", version=f"caseback {__version__}")
@@ -142,7 +159,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return list_agents()
     if argv and argv[0] in registry.specs():
         return run_agent_command(argv[0], argv[1:])
-    return dashboard(parse_args(argv))
+    return dashboard(parse_args(argv), argv)
 
 
 def watched_agents(args: argparse.Namespace, home: str) -> tuple[list[Agent], dict[str, str]]:
@@ -156,7 +173,16 @@ def watched_agents(args: argparse.Namespace, home: str) -> tuple[list[Agent], di
     return loaded.agents, loaded.problems
 
 
-def dashboard(args: argparse.Namespace) -> int:
+def no_tmux_reason(demo: bool) -> str:
+    """Why caseback can't jump into or start sessions, said after "jumping into a session"."""
+    if demo:
+        return "is off in --demo, whose sessions are made up"
+    if sys.platform == "darwin":
+        return "needs tmux (brew install tmux)"
+    return "needs tmux (install it with your package manager)"
+
+
+def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
     home = str(Path.home())
     agents, problems = watched_agents(args, home)
 
@@ -181,7 +207,17 @@ def dashboard(args: argparse.Namespace) -> int:
         print("caseback: the live view needs a terminal; try --once or --json", file=sys.stderr)
         return 2
 
+    from caseback.launch import Launcher  # noqa: PLC0415
     from caseback.ui.live import LiveView  # noqa: PLC0415  (termios: POSIX only)
+    from caseback.ui.tmux import Start, Tmux, move_into_tmux  # noqa: PLC0415
+
+    if not (args.demo or args.here) and "TMUX" not in os.environ:
+        move_into_tmux(argv)  # returns only if there is no tmux to move into
+
+    tmux = None if args.demo else Tmux.find()  # demo sessions' pids aren't theirs
+
+    def move(start: Start) -> bool:
+        return move_into_tmux(argv, beside=start)
 
     LiveView(
         load,
@@ -189,5 +225,9 @@ def dashboard(args: argparse.Namespace) -> int:
         interval=max(args.interval, 0.5),
         bell=args.bell,
         context_window=args.window,
+        tmux=tmux,
+        launcher=Launcher(agents, home, str(Path.cwd())) if tmux else None,
+        move=None if args.here else move,
+        no_tmux=no_tmux_reason(args.demo),
     ).run()
     return 0
