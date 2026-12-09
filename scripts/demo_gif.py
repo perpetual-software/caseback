@@ -1,9 +1,10 @@
-"""Record the README demo (docs/demo.gif) from the live view running on demo sessions.
+"""Record the README demo (docs/demo.gif): caseback in tmux, with sessions opening beside it.
 
-Each frame is drawn by the real `LiveView`, fed scripted key presses, so the GIF
-shows exactly what the tool does. Nothing touches real sessions. Needs Google
-Chrome to turn frames into images (set CHROME to its path if it isn't the macOS
-default):
+The left pane is drawn by the real `LiveView` on the demo sessions, fed scripted key
+presses, so it shows exactly what caseback does. The rest is a mock-up of the tmux window
+around it: the session pane on the right (made-up agent output) and tmux's status bar.
+Nothing touches real sessions or a real tmux. Needs Google Chrome to turn frames into
+images (set CHROME to its path if it isn't the macOS default):
 
     uv run python scripts/demo_gif.py
 """
@@ -18,7 +19,9 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable, Iterable
 from contextlib import redirect_stdout
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from PIL import Image
@@ -27,34 +30,158 @@ from rich.text import Text
 
 from caseback.collect import gather
 from caseback.demo import demo_agents
+from caseback.launch import Launcher
+from caseback.model import Session, Snapshot, Status
 from caseback.ui import live
 from caseback.ui.live import LiveView
-from caseback.ui.text import Painter
+from caseback.ui.text import Painter, width
+from caseback.ui.tmux import Pane, Tmux
 
 sys.path.insert(0, str(Path(__file__).parent))
 from screenshot import THEME  # same colours as the static screenshot
 
-COLS, ROWS = 100, 40
+COLS, ROWS = 160, 40  # the whole terminal; tmux's status bar takes the last row
+LEFT = 80  # caseback's pane once a session is beside it; the divider, then the session
 FRAME_MS = 220
 OUT = Path(__file__).resolve().parent.parent / "docs" / "demo.gif"
 CHROME = os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 BATCH = 8  # frames per Chrome screenshot (a tall page, cut up afterwards)
+FOLDERS = ("billing", "docs", "infra", "ledger", "payments-api", "search", "storefront")
 
-# (key, caption shown in the footer, frames to hold). The docs session finishes
-# 6 seconds into the demo, which the refresh at frame 24 picks up.
-SCRIPT = [
-    ("", "", 8),
-    ("", "two sessions need you: the longest wait comes first", 12),
-    ("", "", 4),
-    ("", "a session just finished: it stays done until you look at it", 12),
-    ("j", "j · next session", 4),
-    ("j", "j · selecting it counts as looking, so it's just idle again", 12),
-    (" ", "space · details: edited files and recent activity", 10),
-    ("\x1b", "esc · close details", 4),
-    ("g", "g · back to the session that has waited longest", 8),
+
+def rgb(r: int, g: int, b: int) -> str:
+    return f"\x1b[38;2;{r};{g};{b}m"
+
+
+RESET = "\x1b[0m"
+DIM, TEXT, BRIGHT = rgb(107, 114, 128), rgb(209, 213, 219), "\x1b[1m" + rgb(255, 255, 255)
+GREEN, YELLOW = rgb(102, 187, 106), rgb(255, 202, 40)
+CYAN, VIOLET = rgb(38, 198, 218), rgb(129, 140, 248)
+SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+
+# ── the session pane: a made-up agent at work ────────────────────────────────
+def ledger(approved: bool, tick: int) -> list[str]:
+    lines = [
+        f" {DIM}~/src/ledger",
+        "",
+        f" {BRIGHT}› Find the flaky integration test",
+        "",
+        f" {GREEN}●{TEXT} Read tests/integration/test_settle.py",
+        f" {GREEN}●{TEXT} Ran pytest tests/integration --count 20  {DIM}3 of 20 failed",
+        f" {GREEN}●{TEXT} Read ledger/settle.py",
+        "",
+        f"   {TEXT}The test reads the balance before the settlement worker",
+        f"   {TEXT}commits. Under load the commit lands about 40 ms late.",
+        "",
+        f" {VIOLET}┌ Plan ─────────────────────────────────────────────┐",
+        f" {VIOLET}│{TEXT} 1. Wait for the worker's settled event, not 50 ms {VIOLET}│",
+        f" {VIOLET}│{TEXT} 2. Add a test that delays the commit on purpose   {VIOLET}│",
+        f" {VIOLET}│{TEXT} 3. Run the suite 50 times to confirm              {VIOLET}│",
+        f" {VIOLET}└───────────────────────────────────────────────────┘",
+    ]
+    if not approved:
+        return [*lines, f" {YELLOW}Approve this plan?{TEXT}  y yes   n keep planning"]
+    return [
+        *lines,
+        f" {BRIGHT}› y",
+        "",
+        f" {GREEN}●{TEXT} Edit tests/integration/test_settle.py  {DIM}+6 -2",
+        f" {GREEN}●{TEXT} Edit tests/integration/test_slow_commit.py  {DIM}new",
+        f" {CYAN}{SPIN[tick % len(SPIN)]}{TEXT} Running pytest tests/integration --count 50 …",
+    ]
+
+
+def billing(typed: str, tick: int) -> list[str]:
+    cursor = "▏" if tick % 4 < 2 else " "
+    return [
+        f" {DIM}~/src/billing",
+        "",
+        f" {TEXT}New session. What should we work on?",
+        "",
+        f" {BRIGHT}› {typed}{cursor}",
+    ]
+
+
+# ── the script ───────────────────────────────────────────────────────────────
+@dataclass
+class Scene:
+    """The demo's world: what is beside caseback, and what has happened."""
+
+    beside: Callable[[int], list[str]] | None = None
+    approved: bool = False
+    started: bool = False
+    closed: set[str] = field(default_factory=set)
+    focus_right: bool = False
+
+
+Action = Callable[[Scene, LiveView], None]
+
+
+def open_ledger(scene: Scene, view: LiveView) -> None:
+    view.jump_to = None  # caseback asks tmux to put it beside; here the scene does
+    view.away = "you"
+    scene.focus_right = True
+    scene.beside = lambda tick: ledger(scene.approved, tick)
+
+
+def approve(scene: Scene, view: LiveView) -> None:
+    scene.approved = True
+
+
+def come_back(scene: Scene, view: LiveView) -> None:
+    scene.focus_right = False
+    press(view, "focus")  # what tmux tells caseback as you come back
+
+
+def start_billing(scene: Scene, view: LiveView) -> None:
+    view.start_with = None  # tmux would start it beside caseback; here the scene does
+    view.away = "you"
+    scene.started, scene.focus_right = True, True
+    words = "Add PDF export to invoices"
+    drawn = [0]
+
+    def pane(tick: int) -> list[str]:
+        drawn[0] += 1
+        return billing(words[: max(drawn[0] - 4, 0)], tick)
+
+    scene.beside = pane
+
+
+def back_to(label: str) -> Action:
+    def go(scene: Scene, view: LiveView) -> None:
+        come_back(scene, view)
+        for _ in range(8):
+            current = next((s for s in view.sessions if s.key == view.selected), None)
+            if current is not None and current.label == label:
+                return
+            press(view, "j")
+
+    return go
+
+
+# (a key for caseback, or what you do outside it; the caption; frames to hold).
+# A caption of None leaves caseback's own messages showing.
+SCRIPT: list[tuple[str | Action, str | None, int]] = [
+    ("", "", 6),
+    ("", "caseback in tmux: two sessions need you, the longest wait first", 14),
+    ("\r", "", 1),
+    (open_ledger, "⏎ · the session opens beside caseback, and you're in it", 12),
+    (approve, "answer it there: approve the plan", 14),
+    (come_back, "Ctrl-\\ · back to caseback: the next session that needs you is selected", 16),
+    ("n", "n · start a session: browse folders from where caseback started", 12),
+    ("b", "type to narrow the folders", 2),
+    ("i", "type to narrow the folders", 8),
+    ("\r", "⏎ · it starts beside caseback", 1),
+    (start_billing, "⏎ · it starts beside caseback", 30),
+    (back_to("Write the v2 upgrade guide"), "Ctrl-\\ · back, and select a finished session", 8),
+    ("X", None, 12),
+    ("y", None, 18),
+    ("", "", 6),
 ]
 
 
+# ── recording ────────────────────────────────────────────────────────────────
 class _Clock:
     """Recording time: one frame every FRAME_MS, however long rendering takes."""
 
@@ -65,45 +192,151 @@ class _Clock:
         return self.now
 
 
-def frames() -> list[str]:
+class _Tmux(Tmux):
+    """tmux as caseback sees it in the demo: every session has a pane to jump to."""
+
+    def __init__(self) -> None:
+        super().__init__(run=lambda args: "", ttys=lambda pids: {}, tty=None)
+
+    def refresh(self, sessions: Iterable[Session]) -> None:
+        self.running = True
+        self.panes = {
+            s.key: Pane(f"%{i}", "$0", f"@{i}", "") for i, s in enumerate(sessions, 1) if s.alive
+        }
+
+
+class _Starter:
+    """The one agent the folder picker offers to start (never run)."""
+
+    id, name, env = "demo", "Claude Code (demo)", ()
+
+    def start_command(self, cwd: str) -> list[str]:
+        return ["claude"]
+
+    def recent(self, limit: int) -> list[object]:
+        return []
+
+
+_last: dict[int, tuple[object, int]] = {}  # the view's last frame, for its key handler
+
+
+def press(view: LiveView, key: str) -> None:
+    frame, page = _last[id(view)]
+    view.handle(key, frame, page)  # type: ignore[arg-type]
+
+
+def world(scene: Scene, snap: Snapshot, now: float) -> Snapshot:
+    """The demo sessions, changed by what has happened in the scene."""
+    sessions: list[Session] = []
+    for s in snap.sessions:
+        if s.label in scene.closed:
+            continue
+        approved = s.title == "Find the flaky integration test" and scene.approved
+        busy = replace(s, status=Status.BUSY, raw_status="busy", waiting_for=None)
+        sessions.append(busy if approved else s)
+    if scene.started:
+        new = next(s for s in snap.sessions if s.status is Status.NEW)
+        cwd = str(Path(new.cwd).parent / "billing")
+        sessions.append(replace(new, pid=41750, cwd=cwd, name="billing", started_at=now))
+    return replace(snap, sessions=sessions)
+
+
+def frames(tree: Path) -> list[str]:
     now = time.time()
     clock = _Clock(now)
     live.time = clock  # type: ignore[assignment,attr-defined]  # the view reads this clock
     agents = demo_agents(home=str(Path.home()), started=now - 1)  # shown as ~/src/...
+    scene = Scene()
+    size = [COLS]
+    shutil.get_terminal_size = lambda fallback=(0, 0): os.terminal_size((size[0] + 1, ROWS - 1))
+    closed: list[str] = []
+
+    def close(session: Session) -> str | None:
+        closed.append(session.label)
+        return None
+
     view = LiveView(
-        lambda t: gather(agents, t),
+        lambda t: world(scene, gather(agents, t), t),
         Painter(color=True, truecolor=True),
         interval=1.0,
         bell=False,
         context_window=0,
+        tmux=_Tmux(),
+        launcher=Launcher([_Starter()], home=str(tree), here=str(tree / "src")),  # type: ignore[list-item]
+        close=close,
     )
-    shutil.get_terminal_size = lambda fallback=(0, 0): os.terminal_size((COLS + 1, ROWS))
     out, tick = [], 0
     view.refresh(now)
-    with redirect_stdout(io.StringIO()):
-        frame, page = view.draw(tick)  # establishes the selection
-    for key, caption, hold in SCRIPT:
-        if key:
-            view.handle(key, frame, page)
+
+    def draw() -> list[str]:
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            _last[id(view)] = view.draw(tick)
+        ansi = re.sub(r"\x1b\[(H|K|J)", "", buf.getvalue())
+        return ansi.split("\n")[: ROWS - 1]
+
+    draw()
+    for action, caption, hold in SCRIPT:
+        if callable(action):
+            action(scene, view)
+        elif action:
+            press(view, action)
         for i in range(hold):
             clock.now = now + tick * FRAME_MS / 1000
             if i % 4 == 0:
+                scene.closed.update(closed)  # its process has ended: gone at this refresh
                 view.refresh(clock.now)
-            view.flash, view.flash_until = caption, (clock.now + 60 if caption else 0)
-            buf = io.StringIO()
-            with redirect_stdout(buf):
-                frame, page = view.draw(tick)
-            ansi = re.sub(r"\x1b\[(H|K|J)", "", buf.getvalue())
-            out.append(ansi)
+            if caption is not None:
+                view.flash, view.flash_until = caption, (clock.now + 60 if caption else 0)
+            size[0] = LEFT - 1 if scene.beside else COLS
+            out.append(compose(draw(), scene, tick))
             tick += 1
     return out
+
+
+def fit(line: str, cols: int) -> str:
+    """Pad or cut an ANSI line to `cols` visible cells."""
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", line)
+    if width(plain) <= cols:
+        return line + RESET + " " * (cols - width(plain))
+    out, seen = "", 0
+    for part in re.split(r"(\x1b\[[0-9;]*m)", line):
+        if part.startswith("\x1b["):
+            out += part
+            continue
+        for ch in part:
+            if seen + width(ch) > cols:
+                return out + RESET
+            out += ch
+            seen += width(ch)
+    return out + RESET
+
+
+def compose(left: list[str], scene: Scene, tick: int) -> str:
+    rows = ROWS - 1
+    left = left + [""] * (rows - len(left))
+    if scene.beside is None:
+        body = [fit(line, COLS) for line in left]
+    else:
+        right = scene.beside(tick)
+        right = right + [""] * (rows - len(right))
+        edge = GREEN if scene.focus_right else DIM  # tmux marks the active pane's border
+        body = [
+            fit(a, LEFT - 1) + edge + "│" + RESET + fit(TEXT + b, COLS - LEFT)
+            for a, b in zip(left, right, strict=False)
+        ]
+    status = "[demo] 0:caseback*  1:payments-api  2:storefront  3:search"
+    clock = '"dev-laptop" 14:32 '
+    gap = " " * (COLS - len(status) - len(clock))
+    bar = "\x1b[48;2;102;187;106m\x1b[38;2;17;24;39m" + status + gap + clock + RESET
+    return "\n".join([*body, bar])
 
 
 def to_svg(ansi: str, path: Path) -> tuple[int, int]:
     console = Console(
         file=io.StringIO(),
         record=True,
-        width=COLS + 1,
+        width=COLS,
         force_terminal=True,
         color_system="truecolor",
     )
@@ -114,10 +347,13 @@ def to_svg(ansi: str, path: Path) -> tuple[int, int]:
 
 
 def main() -> int:
-    ansi_frames = frames()
-    images: list[Image.Image] = []
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
+        tree = work / "home"
+        for name in FOLDERS:
+            (tree / "src" / name).mkdir(parents=True)
+        ansi_frames = frames(tree)
+        images: list[Image.Image] = []
         size = (0, 0)
         svgs = []
         for i, ansi in enumerate(ansi_frames):

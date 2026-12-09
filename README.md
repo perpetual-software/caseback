@@ -20,10 +20,11 @@ It supports Claude Code and Antigravity CLI out of the box. Each agent is read t
 adapter, so others can be added without changing the rest of caseback
 ([supported agents](#supported-agents)).
 
-![caseback showing six coding-agent sessions. Two need you, one with a plan to approve and one with a permission prompt, and the longest wait comes first. A busy session finishes and is marked done; selecting it turns it back to idle, and its details open.][demo]
+![caseback in tmux with six coding-agent sessions; two need you, the longest wait first. Enter opens the one with a plan to approve beside caseback, where the plan is approved and it gets back to work. Ctrl-\\ returns to caseback, which selects the next session that needs you. n browses folders and starts a new session beside caseback. X, then y, closes a finished session and its card goes.][demo]
 
-<sub>Recorded from `caseback --demo`, which shows made-up sessions, so it can't show jumping
-into them; see [Work from one screen](#work-from-one-screen-tmux).</sub>
+<sub>The caseback pane is the real live view on `caseback --demo`'s made-up sessions; the
+session beside it and the tmux window around it are mocked up for the recording. See
+[Work from one screen](#work-from-one-screen-tmux).</sub>
 
 ## Why
 
