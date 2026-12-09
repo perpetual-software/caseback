@@ -149,7 +149,8 @@ Code's is `CLAUDE_CONFIG_DIR`), so a session started from caseback sees the same
 and confirms. Call `caseback.agents.process.end(pid, program=..., started_at=...)`: it
 asks the process to stop (SIGTERM) only if it is still the agent's own program and started
 when the session did, since pids get reused. Return `None` once asked, or a short reason
-the user will see. Refuse sessions another app runs and would want to end itself. Leave
+the user will see. It runs on the main thread, so return quickly; don't raise (caseback
+reports an exception as a failure, but your reason will be clearer). Refuse sessions another app runs and would want to end itself. Leave
 `close` out and `X` says caseback can't close your agent's sessions.
 
 ### Rules that keep the dashboard reliable

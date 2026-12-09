@@ -65,7 +65,7 @@ class Launcher:
         base = base or "/"
         now = time.time()
         out = []
-        if not prefix and Path(base).is_dir():
+        if not prefix and Path(base).is_dir() and os.access(base, os.R_OK | os.X_OK):
             out += self.choices([(base, "start here")], label="./")
         for child in subfolders(base, prefix):
             out += self.choices(

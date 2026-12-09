@@ -198,6 +198,8 @@ class LiveView:
         self.load = load
         self.close = close  # None: closing sessions is off (--demo)
         self.confirming: str | None = None  # the session X asked about
+        self._asked: tuple[int, float] = (0, 0.0)  # its process when asked: pid, start
+        self._question_shown = False  # no answer counts before the question is on screen
         self.closing: dict[str, tuple[str, float]] = {}  # key -> (label, give up at)
         self.painter = painter
         self.interval = interval
@@ -313,6 +315,10 @@ class LiveView:
         self.settle_in()
         self.tell_away((finished | started_waiting) - viewed)
         self._check_closing()
+        if self.confirming is not None and not any(
+            s.key == self.confirming and s.alive for s in self.sessions
+        ):
+            self.cancel_question("that session ended")
         # without animation, redraw only for news (and now and then, so times move on)
         shown = (snap.sessions, snap.limits, snap.problems, snap.watching)
         now = time.time()
@@ -357,6 +363,7 @@ class LiveView:
 
     def back(self) -> None:
         """You are back from a session: start again at whoever needs you most."""
+        self.cancel_question()  # asked before you went: ask again if you still want to
         self.away = None
         self.selected, self.scroll = None, 0
         self.hold_until = 0.0  # a fresh order, with whoever needs you most first
@@ -374,8 +381,17 @@ class LiveView:
             self.say("that session has already ended")
         elif key in self.closing:
             self.say(f"already closing {clean(session.label)}")
+        elif sum(s.key == key and s.alive for s in self.sessions) > 1:
+            self.say("two sessions share that conversation: close one from its own window")
         else:
-            self.confirming = key
+            self.confirming, self._question_shown = key, False
+            self._asked = (session.pid, session.started_at)
+
+    def cancel_question(self, why: str = "") -> None:
+        if self.confirming is not None:
+            self.confirming = None
+            if why:
+                self.say(why)
 
     def close_question(self) -> str:
         session = self._session(self.confirming or "")
@@ -388,10 +404,16 @@ class LiveView:
         )
 
     def _answer(self, key: str) -> None:
+        if not self._question_shown:
+            return  # typed ahead or pasted with the X: not an answer to a question unseen
         asked, self.confirming = self.confirming, None
         session = self._session(asked or "")
-        if key not in ("y", "Y") or session is None or self.close is None:
+        if key != "y" or session is None or self.close is None:
             self.say("kept it")
+            return
+        same = [s for s in self.sessions if s.key == asked and s.alive]
+        if len(same) != 1 or (session.pid, session.started_at) != self._asked:
+            self.say("that session changed meanwhile: kept it; press X again")
             return
         label = clean(session.label)
         why_not = self.close(session)
@@ -422,6 +444,7 @@ class LiveView:
         """Apply one key press. Returns False to quit."""
         self._dirty = True
         if key in ("focus", "blur"):  # not keys: whatever is open, coming back counts
+            self.cancel_question()  # you looked away: a question left open isn't answered
             if key == "focus" and self.away:
                 self.back()  # came back by tmux's own keys or the mouse
             return True
@@ -590,7 +613,9 @@ class LiveView:
             chosen = shown[min(picker.index, len(shown) - 1)]
             following = picker.then(chosen) if picker.then else []
             if len(following) > 1:  # several agents could start here: which one?
-                self.picker = Picker(f"Start in {chosen.label} with", following, parent=picker)
+                home = self.launcher.home if self.launcher else str(Path.home())
+                where = short_home(chosen.cwd, home)
+                self.picker = Picker(f"Start in {where} with", following, parent=picker)
             else:
                 self.start_with, self.picker = (following or [chosen])[0], None
         elif key in ("down", "up", "pgdn", "pgup", "\x0e", "\x10"):
@@ -773,6 +798,7 @@ class LiveView:
             return " " + p.fit(segs, max(cols - 2, 0))
         if self.confirming is not None:
             question = [(self.close_question(), t.bold(t.WARN))]
+            self._question_shown = True  # drawn now: the next key answers it
             return " " + p.fit(question, max(cols - 2, 0))
         if self.show_help:
             hint = [("press ? or Esc to return to sessions", t.MUTED)]

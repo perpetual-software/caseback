@@ -215,7 +215,15 @@ def test_past_conversations_from_two_agents_say_whose(fake_claude: FakeClaude, w
 
 @pytest.mark.parametrize(
     ("script", "stays"),
-    [("exit 3", True), ("exit 0", False), ("kill -TERM $$", False), ("kill -HUP $$", False)],
+    [
+        ("exit 3", True),
+        ("exit 130", True),
+        ("kill -KILL $$", True),  # failed or crashed
+        ("kill -SEGV $$", True),
+        ("exit 0", False),
+        ("kill -TERM $$", False),
+        ("kill -HUP $$", False),  # asked to stop: X, or SIGHUP
+    ],
 )
 def test_a_pane_stays_open_only_when_its_agent_failed(script: str, stays: bool) -> None:
     # a session closed with X is stopped by a signal: its pane goes with it

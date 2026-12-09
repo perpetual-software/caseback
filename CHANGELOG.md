@@ -9,12 +9,11 @@ All notable changes to caseback are listed here. The format follows
 ### Added
 
 - `X` closes the selected session, after you confirm with `y` (the question says if it is
-  working or waiting for you). caseback asks its process to stop, as closing its window
-  would, after checking the process is still that session's own; the conversation stays
+  working or waiting for you). Only a `y` pressed once the question is on screen counts, so a
+  paste can't close anything. caseback asks its process to stop (SIGTERM) after checking it
+  is still the process you were asked about; the conversation stays
   saved, so `r` brings it back. Its card goes when the process does. Claude Code sessions
   run by the desktop app or an IDE are left to that app. Adapters opt in with `close()`.
-- A tmux pane caseback opened for a session closes when the session is stopped, rather than
-  saying it ended with an error.
 - Claude Code sessions show their real context window (200k or 1M) from the first reply,
   rather than 200k until they pass it. Claude Code tells only its status line, so this needs
   `caseback claude statusline` set up, as the usage limits do. Elsewhere the card guesses
@@ -27,7 +26,10 @@ All notable changes to caseback are listed here. The format follows
   narrows the list. Folders show by name, with when you last used them. `Ctrl-R` lists the
   folders you've used recently. Before, `n` listed every folder inside every one you'd
   used, which grew long.
-- Cards and the header no longer count errors. Most are normal work (a failing test while
+- Cards and the header no longer count errors.
+- A tmux pane caseback opened closes with its session when the session was asked to stop
+  (`X`, or SIGHUP), rather than saying it ended with an error. After a crash or any other
+  failure it still stays open so you can read why. Most are normal work (a failing test while
   fixing it, a search that finds nothing, a permission you refused), so the number said
   little. Failed commands are still listed in the details (`Space`), and `--json` still has
   `errors`.

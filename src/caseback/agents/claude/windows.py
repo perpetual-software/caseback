@@ -10,6 +10,7 @@ the status line, the card guesses as before.
 from __future__ import annotations
 
 import contextlib
+import os
 import re
 import time
 from pathlib import Path
@@ -48,7 +49,7 @@ def save(data: dict[str, Any], now: float | None = None) -> None:
     if path is None or not size or load(data["session_id"]) == size:
         return  # the status line runs after every reply: write only news
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")  # status lines run side by side
     tmp.write_text(str(size))
     tmp.replace(path)
     _prune(path.parent, time.time() if now is None else now)

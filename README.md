@@ -181,17 +181,17 @@ caseback. Press `Ctrl-\` again to widen the list to the full window, and once mo
 `Enter`) to split it again. When you come back, the session that needs you most is selected,
 so `Enter` takes you straight to the next one.
 
-**New sessions.** `n` offers the folder you started caseback in, the folders you've worked
-in, most recent first, and the folders inside those, such as each of your repos. To go
-anywhere else, type a path such as `~/Code/`: the list shows the folders in it, and `Tab`
-opens the selected one. `r` offers your recent conversations by title, newest first, leaving out
+**New sessions.** `n` opens on the folders inside the one you started caseback in, and you
+move around them as in a file manager (see the keys above); folders you've worked in say
+when. `Ctrl-R` lists just the folders you've worked in, most recent first. `r` offers your recent conversations by title, newest first, leaving out
 any already running; for Claude Code it runs `claude --resume <id>` in the folder the
 conversation began in. The session opens on caseback's right, and you're in it. If the agent
-exits with an error, its pane stays open until you press `Enter`, so you can read why.
+exits with an error or crashes, its pane stays open until you press `Enter`, so you can read
+why.
 Starting a session from outside tmux moves caseback into tmux first, starting tmux if it
 isn't running. With no sessions running, caseback says how to start one.
 
-**Nothing is closed.** Sessions keep running when you leave them, when caseback moves them
+**Nothing is closed** unless you close it with `X`. Sessions keep running when you leave them, when caseback moves them
 out of the way (each goes to a tmux window of its own, named after it), and when you quit
 caseback (its window is then named after the session left in it).
 
@@ -260,7 +260,7 @@ long sessions.
   CLI's databases from a copy in a private temporary folder, removed straight after.
   `caseback claude statusline` writes only in its own cache folder:
   `~/.cache/caseback/claude/limits.json`, and one file per session in `windows/` holding its
-  context window size (removed a month after the session was last heard from).
+  context window size (removed once it hasn't changed for a month).
 - **No credentials.** Claude Code keeps credentials in `*.key` files next to the session
   files. caseback never opens them.
 - **Runs agents' usage commands when needed**, such as `agy usage` for Antigravity CLI's
@@ -270,7 +270,7 @@ long sessions.
   by running the agent's own command (such as `claude`, or `claude --resume <id>`) in a new
   tmux pane.
 - **Ends a session only when you ask.** `X`, then `y`, asks the session's process to stop
-  (SIGTERM, as closing its window would). First caseback checks the process is still that
+  (SIGTERM, the polite way to ask a program to quit). First caseback checks the process is still that
   session's: the agent's own program, started when the session did. Claude Code sessions
   run by an app (the desktop app or an IDE) are left to that app. The conversation stays
   saved, so `r` picks it up again. If caseback opened the session's tmux pane, the pane

@@ -906,21 +906,78 @@ def closing_view() -> tuple[LiveView, list[str]]:
     return view, asked
 
 
+def ask(view: LiveView, key: str) -> None:
+    """Select a card, press X, and draw the question, as the live view would."""
+    view.selected = key
+    press(view, "X")
+    assert view.confirming == key
+    view.footer(100, 0, 10)
+
+
 def test_x_closes_the_selected_session_only_after_yes() -> None:
     view, asked = closing_view()
     target = view.sessions[0]
-    view.selected = target.key
-    press(view, "X")
-    assert view.confirming == target.key
+    ask(view, target.key)
     assert target.label in view.close_question()
     press(view, "n")  # anything but y keeps it
     assert asked == []
     assert view.flash == "kept it"
 
-    press(view, "X")
+    ask(view, target.key)
+    press(view, "Y")  # only a lowercase y: a shifted one is likely a stray key
+    assert asked == []
+    ask(view, target.key)
     press(view, "y")
     assert asked == [target.key]
     assert view.flash.startswith("closing")
+
+
+def test_a_y_typed_ahead_or_pasted_with_the_x_is_not_an_answer() -> None:
+    view, asked = closing_view()
+    view.selected = view.sessions[0].key
+    for key in "PROXY":  # pasted into caseback's pane by mistake
+        press(view, key)
+    assert asked == []
+    assert view.confirming == view.sessions[0].key  # still asking, once it's on screen
+    view.footer(100, 0, 10)
+    press(view, "n")
+    assert asked == []
+
+
+def test_the_answer_is_for_the_process_that_was_asked_about() -> None:
+    view, asked = closing_view()
+    target = view.sessions[0]
+    ask(view, target.key)
+    moved = replace(target, pid=99999)  # the same conversation, now another process
+    view.snapshot = replace(view.snapshot, sessions=[moved, *view.sessions[1:]])
+    press(view, "y")
+    assert asked == []
+    assert "changed" in view.flash
+
+
+def test_two_processes_on_one_conversation_are_not_closed_from_here() -> None:
+    view, _ = closing_view()
+    target = view.sessions[0]
+    twin = replace(target, pid=target.pid + 1)
+    view.snapshot = replace(view.snapshot, sessions=[target, twin, *view.sessions[1:]])
+    view.selected = target.key
+    press(view, "X")
+    assert view.confirming is None
+    assert "share" in view.flash
+
+
+def test_looking_away_or_the_session_ending_drops_the_question() -> None:
+    view, asked = closing_view()
+    target = view.sessions[0]
+    ask(view, target.key)
+    press(view, "blur")
+    assert view.confirming is None
+    ask(view, target.key)
+    view._apply_snapshot(replace(view.snapshot, sessions=view.sessions[1:]))
+    assert view.confirming is None
+    assert view.flash == "that session ended"
+    press(view, "y")  # the next key is a key again, not an answer
+    assert asked == []
 
 
 def test_a_closed_session_going_away_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -935,8 +992,7 @@ def test_a_closed_session_going_away_is_reported(monkeypatch: pytest.MonkeyPatch
 def test_busy_sessions_are_named_as_working_in_the_question() -> None:
     view, _ = closing_view()
     busy = next(s for s in view.sessions if s.status is Status.BUSY)
-    view.selected = busy.key
-    press(view, "X")
+    ask(view, busy.key)
     assert "It is working." in view.close_question()
 
 
@@ -952,8 +1008,7 @@ def test_closing_is_off_in_the_demo_and_for_ended_sessions() -> None:
 def test_a_refusal_is_said_and_nothing_is_tracked() -> None:
     view, _ = closing_view()
     view.close = lambda session: "it belongs to the app that started it: close it there"
-    view.selected = view.sessions[0].key
-    press(view, "X")
+    ask(view, view.sessions[0].key)
     press(view, "y")
     assert view.closing == {}
     assert "belongs to the app" in view.flash

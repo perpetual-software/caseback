@@ -56,7 +56,7 @@ def end(
     kill: Kill = os.kill,
     now: float | None = None,
 ) -> str | None:
-    """Ask a session's process to stop (SIGTERM), as Ctrl-C or closing its window would.
+    """Ask a session's process to stop with SIGTERM, the polite way to ask a program to quit.
 
     Only if it is still that session: the program is `program` and it started when the
     session did. pids are reused, so a pid alone could name some other process by now.

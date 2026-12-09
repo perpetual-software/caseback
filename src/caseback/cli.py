@@ -271,7 +271,12 @@ def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
 
     def close(session: Session) -> str | None:
         agent = by_id.get(session.agent)
-        return agent.close(session) if agent else "its agent isn't loaded"
+        if agent is None:
+            return "its agent isn't loaded"
+        try:
+            return agent.close(session)
+        except Exception as exc:  # a plugin's bug mustn't end the dashboard
+            return f"its adapter failed: {exc}"
 
     LiveView(
         load,

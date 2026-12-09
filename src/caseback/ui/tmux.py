@@ -418,13 +418,14 @@ def shell_line(command: Sequence[str]) -> str | None:
 
     The program gets its full path, so tmux's own PATH doesn't matter. If it
     fails, the pane stays open until you press Enter, so you can read why. If it
-    was stopped by a signal (closed with X, say), the pane closes with it.
+    was asked to stop (closed with X: SIGTERM, or SIGHUP), the pane closes with it.
     """
     path = shutil.which(command[0]) if command else None
     if path is None:
         return None
     line = shlex.join([path, *command[1:]])
-    return f"{line} || {{ s=$?; [ $s -gt 128 ] && exit $s; echo; echo {FAILED}; read _; }}"
+    # 143, 129: stopped by SIGTERM (X) or SIGHUP; a crash or any other failure stays shown
+    return f"{line} || {{ s=$?; case $s in 129|143) exit $s;; esac; echo; echo {FAILED}; read _; }}"
 
 
 def move_into_tmux(
