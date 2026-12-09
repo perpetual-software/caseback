@@ -17,10 +17,12 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from caseback.agents.process import elapsed
+
 COMMAND = "agy"
 # `agy <subcommand>` does one job and exits; so do --print runs
 SUBCOMMANDS = frozenset({
-    "acp", "agent", "agents", "changelog", "conversations", "help", "install", "mcp",
+    "acp", "agent", "agents", "changelog", "conversations", "help", "install", "mcp", "models",
     "mic-serve", "remote-control", "usage",
 })  # fmt: skip
 ONE_OFF_FLAGS = frozenset({"-p", "--print", "--prompt", "-h", "--help", "--version"})
@@ -78,15 +80,6 @@ def find(presence: Path, run: Run | None = None, proc: Path = Path("/proc")) -> 
         where = _from_lsof(pids, presence, run)
     out = [Process(pid, found[pid][1], *where.get(pid, ("", ""))) for pid in pids]
     return sorted(out, key=lambda p: p.started_at)
-
-
-def elapsed(text: str) -> float:
-    """`ps` elapsed time, `[[dd-]hh:]mm:ss`, as seconds."""
-    days, _, clock = text.strip().rpartition("-")
-    seconds = 0.0
-    for part in clock.split(":"):
-        seconds = seconds * 60 + float(part)
-    return seconds + (float(days) * 86400 if days else 0.0)
 
 
 def _conversation(path: str, presence: Path) -> str:

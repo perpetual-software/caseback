@@ -39,7 +39,7 @@ Codex CLI (`~/.codex/sessions/`).
 ## Write the adapter
 
 Implement `available()` and `sessions()`. The rest is optional: `usage_limits()`,
-`commands()`, and, to start and resume sessions from caseback, `start_command()`,
+`commands()`, `close()`, and, to start and resume sessions from caseback, `start_command()`,
 `resume_command()`, `recent()` and `env` (see [below](#starting-and-resuming-sessions-optional)).
 
 ```python
@@ -142,6 +142,16 @@ and those keys simply don't offer your agent.
 
 Set `env` to the names of environment variables your agent reads its settings from (Claude
 Code's is `CLAUDE_CONFIG_DIR`), so a session started from caseback sees the same ones.
+
+### Closing sessions (optional)
+
+**`close(session)`** ends one of your agent's running sessions when the user presses `X`
+and confirms. Call `caseback.agents.process.end(pid, program=..., started_at=...)`: it
+asks the process to stop (SIGTERM) only if it is still the agent's own program and started
+when the session did, since pids get reused. Return `None` once asked, or a short reason
+the user will see. It runs on the main thread, so return quickly; don't raise (caseback
+reports an exception as a failure, but your reason will be clearer). Refuse sessions another app runs and would want to end itself. Leave
+`close` out and `X` says caseback can't close your agent's sessions.
 
 ### Rules that keep the dashboard reliable
 

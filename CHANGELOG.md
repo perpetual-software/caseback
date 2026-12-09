@@ -6,6 +6,50 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-09
+
+### Added
+
+- `X` closes the selected session, after you confirm with `y` (the question says if it is
+  working or waiting for you). Only a `y` pressed once the question is on screen counts, so a
+  paste can't close anything. caseback asks its process to stop (SIGTERM) after checking it
+  is still the process you were asked about; the conversation stays saved, so `r` brings it
+  back. Its card goes when the process does. Claude Code sessions
+  run by the desktop app or an IDE are left to that app. Adapters opt in with `close()`.
+- Claude Code sessions show their real context window (200k or 1M) from the first reply,
+  rather than 200k until they pass it. Claude Code tells only its status line, so this needs
+  `caseback claude statusline` set up, as the usage limits do. Elsewhere the card guesses
+  as before.
+
+### Changed
+
+- `n` browses folders like a file manager, starting in the folder caseback started in: `→`
+  opens a folder, `←` goes up, `Enter` starts the session in the selected one, and typing
+  narrows the list. Folders show by name, with when you last used them. `Ctrl-R` lists the
+  folders you've used recently. Before, `n` listed every folder inside every one you'd
+  used, which grew long.
+- If caseback took your terminal into tmux, `q` takes it back out (detaches), so quitting
+  leaves you in the terminal you started from, not in tmux. Sessions keep running there.
+  Started inside tmux yourself, `q` just quits as before.
+- Opening a session beside caseback no longer freezes both panes for 6 seconds. tmux
+  doesn't draw a terminal's panes while it shows a status message, and caseback showed one
+  on every jump. caseback's footer now says how to come back instead. Its other tmux
+  messages (when a session needs you while you're in another) last 2 seconds, and typing
+  clears them.
+- caseback draws at once on starting, saying it's loading, rather than a blank screen
+  until the first load ends (seconds, with long Claude Code conversations).
+- Cards and the header no longer count errors. Most are normal work (a failing test while
+  fixing it, a search that finds nothing, a permission you refused), so the number said
+  little. Failed commands are still listed in the details (`Space`), and `--json` still has
+  `errors`.
+- A tmux pane caseback opened closes with its session when the session was asked to stop
+  (`X`, or SIGHUP), rather than saying it ended with an error. After a crash or any other
+  failure it still stays open so you can read why.
+
+### Fixed
+
+- `agy models`, a one-off command, no longer shows as a new session while it runs.
+
 ## [0.4.0] - 2026-12-09
 
 Antigravity CLI support, and a screen that copes with more sessions and smaller panes.
@@ -159,7 +203,8 @@ First release.
 - `--once` and `--json` snapshots, and a `--demo` mode with made-up sessions.
 - Keyboard navigation, a details view, and opening a session's folder.
 
-[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/perpetual-software/caseback/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/perpetual-software/caseback/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/perpetual-software/caseback/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/perpetual-software/caseback/compare/v0.1.1...v0.2.0

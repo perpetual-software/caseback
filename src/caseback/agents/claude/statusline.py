@@ -1,7 +1,8 @@
 """`caseback claude statusline`: a Claude Code status-line command that also feeds caseback.
 
 Claude Code runs the status-line command after each reply with the session's
-JSON on stdin. This one saves the plan limits for the dashboard and prints a
+JSON on stdin. This one saves the plan limits and the session's context window
+size for the dashboard, and prints a
 short line for Claude Code to show:
 
     Opus 5.5 · ctx 38% · 5h 12% ↻2h41m · week 30% ↻3d4h
@@ -19,7 +20,7 @@ import time
 from collections.abc import Sequence
 from typing import Any, TextIO
 
-from caseback.agents.claude import limits
+from caseback.agents.claude import limits, windows
 from caseback.ui.text import clean, duration
 
 GREEN, YELLOW, RED, DIM, RESET = "\033[32m", "\033[33m", "\033[31m", "\033[2m", "\033[0m"
@@ -67,5 +68,7 @@ def main(
         return 0
     with contextlib.suppress(OSError):  # a read-only cache must not blank the status line
         limits.save(limits.raw_windows(data), now=now)
+    with contextlib.suppress(OSError):
+        windows.save(data, now=now)
     print(line(data, now), file=stdout)
     return 0

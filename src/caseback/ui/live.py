@@ -36,7 +36,7 @@ from typing import Any
 from caseback.launch import Choice, Launcher
 from caseback.model import Session, Snapshot, Status, WaitReason
 from caseback.ui import theme as t
-from caseback.ui.text import Painter, short_home
+from caseback.ui.text import Painter, Seg, clean, short_home, width
 from caseback.ui.tmux import BACK_KEY_NAME, Pane, Start, Tmux, shell_line
 from caseback.ui.view import WAIT_LABELS, Context, Frame, build
 
@@ -50,7 +50,8 @@ HELP_TMUX_WIDE = (
 )
 HELP_TMUX_NARROW = "⏎ jump in  n new  r resume  c compact  / filter  ? help  q quit"
 HELP_PICK = "type to filter   ↑↓/^N^P select   ⏎ start   esc back/cancel"
-HELP_FOLDERS = "type to filter or path (~/…)   tab open folder   ↑↓ select   ⏎ start   esc cancel"
+HELP_FOLDERS = "⏎ start in it   → open   ← up   type to filter   ^R recent folders   esc cancel"
+HELP_RECENT = "⏎ start in it   → open   type to filter   ^R browse folders   esc cancel"
 HELP_FILTER = "type to filter sessions   ⏎ keep   esc clear"
 FRAME_SECONDS = 0.25  # spinner rate; also poll granularity
 HOLD_SECONDS = 20  # after a key press, the cards keep their order this long
@@ -66,6 +67,8 @@ SCREEN_OFF = "\x1b[?1004l\x1b[?25h\x1b[?1049l"
 
 Loader = Callable[[float], Snapshot]  # now -> everything to show
 WORKING = (Status.BUSY, Status.WATCHING)  # going from these to idle is finishing
+Closer = Callable[[Session], "str | None"]  # ends a session; None once asked, else why not
+CLOSE_WAIT_SECONDS = 8  # how long a closed session has to go before caseback says so
 Mover = Callable[[Start], bool]  # moves caseback into tmux with a session beside it
 
 HELP_ROWS: tuple[tuple[str, str], ...] = (
@@ -76,10 +79,12 @@ HELP_ROWS: tuple[tuple[str, str], ...] = (
     ("Space", "toggle session details (edited files, recent activity)"),
     ("Ctrl-\\", "return from a session; on caseback, widen or split again"),
     ("n / r", "start a new session or resume a past conversation (tmux)"),
+    ("→ ← in n", "open a folder, or go up; Ctrl-R for recent folders"),
     ("c", "toggle compact 3-line cards"),
     ("/", "filter sessions by title, folder, branch, agent or status"),
     ("o", "open the selected session's folder"),
     ("x", "clear all done marks"),
+    ("X", "close the selected session (asks first; r brings it back)"),
     ("Esc", "close details, filter, help, or picker"),
     ("?", "show or hide this key reference"),
     ("q", "quit caseback"),
@@ -188,8 +193,14 @@ class LiveView:
         no_tmux: str = "needs tmux",  # why jumping and starting are off, when they are
         compact: bool = False,
         animate: bool = True,
+        close: Closer | None = None,
     ) -> None:
         self.load = load
+        self.close = close  # None: closing sessions is off (--demo)
+        self.confirming: str | None = None  # the session X asked about
+        self._asked: tuple[int, float] = (0, 0.0)  # its process when asked: pid, start
+        self._question_shown = False  # no answer counts before the question is on screen
+        self.closing: dict[str, tuple[str, float]] = {}  # key -> (label, give up at)
         self.painter = painter
         self.interval = interval
         self.bell = bell
@@ -303,6 +314,11 @@ class LiveView:
         self._last_status = status
         self.settle_in()
         self.tell_away((finished | started_waiting) - viewed)
+        self._check_closing()
+        if self.confirming is not None and not any(
+            s.key == self.confirming and s.alive for s in self.sessions
+        ):
+            self.cancel_question("that session ended")
         # without animation, redraw only for news (and now and then, so times move on)
         shown = (snap.sessions, snap.limits, snap.problems, snap.watching)
         now = time.time()
@@ -347,10 +363,77 @@ class LiveView:
 
     def back(self) -> None:
         """You are back from a session: start again at whoever needs you most."""
+        self.cancel_question()  # asked before you went: ask again if you still want to
         self.away = None
         self.selected, self.scroll = None, 0
         self.hold_until = 0.0  # a fresh order, with whoever needs you most first
         self._dirty = True
+
+    # ── closing ─────────────────────────────────────────────────────────────
+    def _session(self, key: str) -> Session | None:
+        return next((s for s in self.sessions if s.key == key), None)
+
+    def _ask_to_close(self, key: str) -> None:
+        session = self._session(key)
+        if self.close is None:
+            self.say("closing sessions is off here")
+        elif session is None or not session.alive:
+            self.say("that session has already ended")
+        elif key in self.closing:
+            self.say(f"already closing {clean(session.label)}")
+        elif sum(s.key == key and s.alive for s in self.sessions) > 1:
+            self.say("two sessions share that conversation: close one from its own window")
+        else:
+            self.confirming, self._question_shown = key, False
+            self._asked = (session.pid, session.started_at)
+
+    def cancel_question(self, why: str = "") -> None:
+        if self.confirming is not None:
+            self.confirming = None
+            if why:
+                self.say(why)
+
+    def close_question(self) -> str:
+        session = self._session(self.confirming or "")
+        if session is None:
+            return ""
+        warn = {Status.BUSY: " It is working.", Status.WAITING: " It is waiting for you."}
+        return (
+            f"Close {clean(session.label)}?{warn.get(session.status, '')}"
+            "  y closes it (r brings it back), any other key keeps it"
+        )
+
+    def _answer(self, key: str) -> None:
+        if not self._question_shown:
+            return  # typed ahead or pasted with the X: not an answer to a question unseen
+        asked, self.confirming = self.confirming, None
+        session = self._session(asked or "")
+        if key != "y" or session is None or self.close is None:
+            self.say("kept it")
+            return
+        same = [s for s in self.sessions if s.key == asked and s.alive]
+        if len(same) != 1 or (session.pid, session.started_at) != self._asked:
+            self.say("that session changed meanwhile: kept it; press X again")
+            return
+        label = clean(session.label)
+        why_not = self.close(session)
+        if why_not:
+            self.say(f"didn't close {label}: {why_not}")
+            return
+        self.closing[session.key] = (label, time.time() + CLOSE_WAIT_SECONDS)
+        self.say(f"closing {label}…")
+
+    def _check_closing(self) -> None:
+        """Say how each close went: the card goes once its process has."""
+        now = time.time()
+        alive = {s.key for s in self.sessions if s.alive}
+        for key, (label, give_up) in list(self.closing.items()):
+            if key not in alive:
+                del self.closing[key]
+                self.say(f"closed {label}")
+            elif now >= give_up:
+                del self.closing[key]
+                self.say(f"{label} is still running: close it from its own window")
 
     def look_at(self, key: str | None) -> None:
         """The user has seen this session, so it is no longer waiting to be looked at."""
@@ -361,24 +444,32 @@ class LiveView:
         """Apply one key press. Returns False to quit."""
         self._dirty = True
         if key in ("focus", "blur"):  # not keys: whatever is open, coming back counts
+            self.cancel_question()  # you looked away: a question left open isn't answered
             if key == "focus" and self.away:
                 self.back()  # came back by tmux's own keys or the mouse
             return True
         self.hold_until = time.time() + HOLD_SECONDS
-        if self.show_help:
-            if key in ("?", "\x1b", "q", "Q", "\n", "\r", " ", "\x03"):
-                self.show_help = False
-            return True
-        if self.filtering:
-            self._handle_filter(key)
-            return True
-        if self.picker is not None:
-            self.pick(key, page)
+        if self._handle_overlay(key, page):
             return True
         if key in ("q", "Q", "\x03"):
             return False
         if not self._handle_global(key) and frame.order:
             self._handle_session(key, frame, page)
+        return True
+
+    def _handle_overlay(self, key: str, page: int) -> bool:
+        """A key for whatever is open over the cards; False if nothing is."""
+        if self.confirming is not None:  # first: any key answers it
+            self._answer(key)
+        elif self.show_help:
+            if key in ("?", "\x1b", "q", "Q", "\n", "\r", " ", "\x03"):
+                self.show_help = False
+        elif self.filtering:
+            self._handle_filter(key)
+        elif self.picker is not None:
+            self.pick(key, page)
+        else:
+            return False
         return True
 
     def _handle_global(self, key: str) -> bool:
@@ -442,6 +533,8 @@ class LiveView:
                 self.say(f"opened {short_home(session.cwd, str(Path.home()))}")
             else:
                 self.say("can't open that folder here")
+        elif key == "X" and self.selected:
+            self._ask_to_close(self.selected)
         elif key == "x":
             n, self.done = len(self.done), set()
             self.say(f"cleared {n} done" if n else "nothing marked done")
@@ -487,11 +580,12 @@ class LiveView:
         if self.launcher is None or self.tmux is None:
             self.say(f"starting a session {self.no_tmux}")
             return
-        if key == "n":
+        if key == "n":  # opens on the folders in the one caseback started in
             launcher = self.launcher
             self.picker = Picker(
                 "Start a new session in",
                 launcher.new(),
+                typed=launcher.folder_path(launcher.here) if Path(launcher.here).is_dir() else "",
                 browse=launcher.browse,
                 then=launcher.agents_in,
             )
@@ -519,7 +613,9 @@ class LiveView:
             chosen = shown[min(picker.index, len(shown) - 1)]
             following = picker.then(chosen) if picker.then else []
             if len(following) > 1:  # several agents could start here: which one?
-                self.picker = Picker(f"Start in {chosen.label} with", following, parent=picker)
+                home = self.launcher.home if self.launcher else str(Path.home())
+                where = short_home(chosen.cwd, home)
+                self.picker = Picker(f"Start in {where} with", following, parent=picker)
             else:
                 self.start_with, self.picker = (following or [chosen])[0], None
         elif key in ("down", "up", "pgdn", "pgup", "\x0e", "\x10"):
@@ -527,10 +623,12 @@ class LiveView:
                 "down": 1, "\x0e": 1, "up": -1, "\x10": -1, "pgdn": page, "pgup": -page
             }[key]  # fmt: skip
             picker.index = max(0, min(picker.index + step, len(shown) - 1))
-        elif key == "\t" and picker.browse is not None and shown:
-            # into the selected folder: type on to narrow, or Enter to start there
-            label = shown[min(picker.index, len(shown) - 1)].label
-            picker.typed, picker.index, picker.top = label.rstrip("/") + "/", 0, 0
+        elif (
+            picker.browse is not None
+            and self.launcher is not None
+            and self._browse_key(picker, key, shown)
+        ):
+            return
         elif key in ("\x7f", "\x08"):
             picker.typed, picker.index, picker.top = picker.typed[:-1], 0, 0
         elif key == "\x15":  # Ctrl-U
@@ -539,6 +637,26 @@ class LiveView:
             picker.typed, picker.index, picker.top = _trim_word(picker.typed), 0, 0
         elif len(key) == 1 and key.isprintable():
             picker.typed, picker.index, picker.top = picker.typed + key, 0, 0
+
+    def _browse_key(self, picker: Picker, key: str, shown: list[Choice]) -> bool:
+        """Moving between folders in `n`: True if the key did."""
+        launcher = self.launcher
+        assert launcher is not None
+        chosen = shown[min(picker.index, len(shown) - 1)] if shown else None
+        if key in ("right", "\t") and chosen is not None:
+            typed = launcher.folder_path(chosen.cwd)
+            if typed == picker.typed:  # ./ : already in it
+                return True
+        elif key == "left" or (key in ("\x7f", "\x08") and picker.typed.endswith("/")):
+            if not picker.browsing:
+                return key == "left"
+            typed = launcher.up(picker.typed)
+        elif key == "\x12":  # Ctrl-R: your recent folders, or back to browsing
+            typed = "" if picker.browsing else launcher.folder_path(launcher.here)
+        else:
+            return False
+        picker.typed, picker.index, picker.top = typed, 0, 0
+        return True
 
     # ── drawing ─────────────────────────────────────────────────────────────
     def _display_snapshot(self) -> Snapshot:
@@ -587,6 +705,8 @@ class LiveView:
             visible = self.help_lines(cols, view)
         elif self.picker is not None:
             visible = self.picker_lines(self.picker, cols, view)
+        elif not frame.body and not self.snapshot.taken_at:  # the first load is under way
+            visible = ["", " " + self.painter.fit([("Loading your sessions…", t.MUTED)], cols - 2)]
         elif not frame.body and self.filter_text:
             visible = [
                 "",
@@ -634,13 +754,13 @@ class LiveView:
 
     def picker_lines(self, picker: Picker, cols: int, view: int) -> list[str]:
         p = self.painter
-        typed = picker.typed + "▏"
-        lines = [
-            "",
-            " " + p.fit([(picker.title, t.bold(t.TEXT)), ("  " + typed, t.ACCENT)], cols - 2),
-            "",
-        ]
+        title: list[Seg] = [(picker.title, t.bold(t.TEXT)), ("  " + picker.typed + "▏", t.ACCENT)]
+        if picker.browse is not None and not picker.typed:
+            title.append(("recent folders", t.MUTED))
+        lines = ["", " " + p.fit(title, cols - 2), ""]
         shown = picker.shown
+        # notes in a column, unless a long label would push them off the screen
+        label_w = min(max((width(c.label) for c in shown), default=0), max(cols // 2, 20))
         room = max(view - len(lines), 1)
         if picker.index < picker.top:
             picker.top = picker.index
@@ -649,10 +769,11 @@ class LiveView:
         picker.top = max(0, min(picker.top, max(len(shown) - room, 0)))
         for i, choice in enumerate(shown[picker.top : picker.top + room], picker.top):
             here = i == picker.index
+            pad = " " * max(label_w - width(choice.label), 0)
             lines.append(" " + p.fit([
                 (" › " if here else "   ", t.ACCENT),
                 (choice.label, t.bold(t.TEXT) if here else t.TEXT),
-                ("   " + choice.detail, t.MUTED),
+                (pad + "   " + choice.detail, t.MUTED),
             ], cols - 2))  # fmt: skip
         if not shown:
             lines.append(" " + p.fit([("   nothing matches", t.MUTED)], cols - 2))
@@ -677,6 +798,10 @@ class LiveView:
                 ("   " + HELP_FILTER, t.MUTED),
             ]
             return " " + p.fit(segs, max(cols - 2, 0))
+        if self.confirming is not None:
+            question = [(self.close_question(), t.bold(t.WARN))]
+            self._question_shown = True  # drawn now: the next key answers it
+            return " " + p.fit(question, max(cols - 2, 0))
         if self.show_help:
             hint = [("press ? or Esc to return to sessions", t.MUTED)]
             return " " + p.fit(hint, max(cols - 2, 0))
@@ -684,8 +809,11 @@ class LiveView:
         wide_help = HELP_TMUX_WIDE if has_tmux else HELP_WIDE
         narrow_help = HELP_TMUX_NARROW if has_tmux else HELP_NARROW
         help_line = wide_help if len(wide_help) <= room else narrow_help
+        if self.away and self.back_key and self.tmux and self.tmux.inside:
+            help_line = f"you're in a session beside caseback: {self.back_key} comes back"
         if self.picker is not None:
-            help_line, where = (HELP_FOLDERS if self.picker.browse else HELP_PICK), ""
+            folders = HELP_FOLDERS if self.picker.browsing else HELP_RECENT
+            help_line, where = (folders if self.picker.browse else HELP_PICK), ""
         message = (self.flash, t.fg(222)) if flashing else (help_line, t.MUTED)
         text = " " + p.fit([message], room)  # cut to fit, never wrapped
         if where:
@@ -752,7 +880,7 @@ class LiveView:
         self.away = client
         key_name = BACK_KEY_NAME if tmux.bind_back(client) else f"{tmux.prefix()} ;"
         self.back_key = f"{key_name} or a click on caseback"
-        tmux.tell(client, f"caseback: {self.back_key} comes back")
+        # caseback's own footer says so: a tmux message would stop the panes drawing
 
     def attach(
         self, tmux: Tmux, pane: Pane, key: str | None, fd: int, saved: list[Any] | None
@@ -831,7 +959,7 @@ class LiveView:
         previous_quit = signal.signal(signal.SIGQUIT, signal.SIG_IGN)
         self.screen(on=True, fd=fd, saved=saved)
         try:
-            self.refresh(time.time())
+            self._start_async_refresh(time.time())  # draw at once; the cards follow
             tick = 0
             next_refresh = time.time() + self.interval
             last_second = -1

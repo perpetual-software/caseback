@@ -49,11 +49,14 @@ For each session:
   whose sub-agents are still working in the background counts as busy, because the agent
   carries on by itself when they report back. One that has finished its turn but left a
   command running, such as a watch on CI, is *watching*: it wakes when the command reports.
-- **Context.** How full the context window is, as a gauge.
+- **Context.** How full the context window is, as a gauge. Agents don't record the window's
+  size, so caseback guesses it (1M for Gemini models or past 200k, else 200k), unless Claude
+  Code's [status line](#plan-usage-limits) has told it the real one.
 - **Activity.** Tool calls per minute over the last half hour, as a sparkline.
 - **The thread.** The last prompt, what the agent is doing right now, and its recap when a
   session goes quiet (Claude Code writes one).
-- **Work done.** Tool calls by type, errors, files edited, turns, and tokens.
+- **Work done.** Tool calls by type, files edited, turns, and tokens. Failed commands are in
+  the details (`Space`).
 - **Where.** The folder, git branch, model and permission mode.
 
 Across all sessions, the header shows totals and, optionally,
@@ -133,6 +136,7 @@ window of its own and takes your terminal there ([why](#work-from-one-screen-tmu
 | `r`             | Pick up a past conversation (tmux)                          |
 | `o`             | Open the session's folder                                   |
 | `x`             | Clear every *done* mark                                     |
+| `X`             | Close the session, after asking (`r` brings it back)        |
 | `g` `G`         | Go to the first or last session                             |
 | `PgUp` `PgDn`   | Move a screen of sessions at a time                         |
 | `?`             | Show all keyboard shortcuts                                 |
@@ -140,8 +144,13 @@ window of its own and takes your terminal there ([why](#work-from-one-screen-tmu
 
 In the `n` and `r` lists, type to narrow the list, use `↑` `↓` (or `Ctrl-N` `Ctrl-P`) to
 choose, `Enter` to start, `Backspace` to delete what you typed (`Ctrl-W` a word, `Ctrl-U`
-all of it) and `Esc` to cancel. In the `n` list you can also type a
-path, and `Tab` opens the selected folder.
+all of it) and `Esc` to cancel.
+
+`n` opens on the folders inside the one caseback started in. `→` (or `Tab`) opens the
+selected folder, `←` (or `Backspace`) goes up, and `Enter` starts the session in the selected
+folder; `./` is the folder you're in. Typing narrows the folders shown, and a path such as
+`~/Code/` jumps there. Folders you've used say when. `Ctrl-R` switches to just the folders
+you've used recently, and back.
 
 Cards stay in place while you move between them. caseback re-sorts them 20 seconds after
 your last key press, or when you come back from a session, so whoever needs you most is on
@@ -162,7 +171,8 @@ agent whose adapter reports it.
 **Getting there.** Start `caseback` while tmux is running and it opens in a tmux window of
 its own, in the tmux session you used last, and takes your terminal there. You can leave
 tmux at any time with `Ctrl-b d` (*detach*): everything keeps running, and `caseback` takes
-you back. If caseback is already running in tmux, `caseback` goes back to it rather than
+you back. Quitting with `q` does the same: you're back in the terminal you started from, and
+the sessions keep running in tmux. If caseback is already running in tmux, `caseback` goes back to it rather than
 opening another. `--here` keeps caseback in the terminal you started it from.
 
 **In and out.** Select a session and press `Enter`. Its pane moves onto the right half of
@@ -172,17 +182,18 @@ caseback. Press `Ctrl-\` again to widen the list to the full window, and once mo
 `Enter`) to split it again. When you come back, the session that needs you most is selected,
 so `Enter` takes you straight to the next one.
 
-**New sessions.** `n` offers the folder you started caseback in, the folders you've worked
-in, most recent first, and the folders inside those, such as each of your repos. To go
-anywhere else, type a path such as `~/Code/`: the list shows the folders in it, and `Tab`
-opens the selected one. `r` offers your recent conversations by title, newest first, leaving out
+**New sessions.** `n` opens on the folders inside the one you started caseback in, and you
+move around them as in a file manager (see the keys above); folders you've worked in say
+when. `Ctrl-R` lists just the folders you've worked in, most recent first. `r` offers your recent conversations by title, newest first, leaving out
 any already running; for Claude Code it runs `claude --resume <id>` in the folder the
 conversation began in. The session opens on caseback's right, and you're in it. If the agent
-exits with an error, its pane stays open until you press `Enter`, so you can read why.
+exits with an error or crashes, its pane stays open until you press `Enter`, so you can read
+why.
 Starting a session from outside tmux moves caseback into tmux first, starting tmux if it
 isn't running. With no sessions running, caseback says how to start one.
 
-**Nothing is closed.** Sessions keep running when you leave them, when caseback moves them
+**Nothing is closed** unless you close it with `X`. Sessions keep running when you leave
+them, when caseback moves them
 out of the way (each goes to a tmux window of its own, named after it), and when you quit
 caseback (its window is then named after the session left in it).
 
@@ -211,7 +222,8 @@ in caseback, make caseback that command. In `~/.claude/settings.json`:
 ```
 
 Claude Code then shows a short status line (model, context used, and both limits), and
-caseback saves the limits for the dashboard. This replaces any status line you already have.
+caseback saves the limits, and each session's context window size, for the dashboard. This
+replaces any status line you already have.
 
 Antigravity CLI keeps its limits on Google's servers, so caseback asks `agy usage --json` for
 them, in the background, while an agy session is running, and at most once every 5 minutes.
@@ -248,8 +260,9 @@ long sessions.
   folder or the nearest folder above it.
   Opening a SQLite database writes beside it, even read-only, so caseback reads Antigravity
   CLI's databases from a copy in a private temporary folder, removed straight after.
-  `caseback claude statusline` writes one file of its own:
-  `~/.cache/caseback/claude/limits.json`.
+  `caseback claude statusline` writes only in its own cache folder:
+  `~/.cache/caseback/claude/limits.json`, and one file per session in `windows/` holding its
+  context window size (removed once it hasn't changed for a month).
 - **No credentials.** Claude Code keeps credentials in `*.key` files next to the session
   files. caseback never opens them.
 - **Runs agents' usage commands when needed**, such as `agy usage` for Antigravity CLI's
@@ -258,6 +271,12 @@ long sessions.
 - **Never types into a session.** caseback starts a session only when you press `n` or `r`,
   by running the agent's own command (such as `claude`, or `claude --resume <id>`) in a new
   tmux pane.
+- **Ends a session only when you ask.** `X`, then `y`, asks the session's process to stop
+  (SIGTERM, the polite way to ask a program to quit). First caseback checks the process is still that
+  session's: the agent's own program, started when the session did. Claude Code sessions
+  run by an app (the desktop app or an IDE) are left to that app. The conversation stays
+  saved, so `r` picks it up again. If caseback opened the session's tmux pane, the pane
+  closes too.
 - **Other programs it runs.** `ps`, to find which terminal each session runs in and which
   `agy` processes are running; `lsof`, only while `agy` runs and not on Linux (which has
   `/proc`), to find each one's folder and conversation; `open` (or `xdg-open`) when you press

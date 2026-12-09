@@ -22,6 +22,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from caseback.agents.base import AgentOptions
+from caseback.agents.claude import windows
 from caseback.agents.claude.transcript import PLAN_TOOL, QUESTION_TOOL, Transcript
 from caseback.agents.process import pid_alive
 from caseback.model import Session, Status, WaitReason
@@ -142,6 +143,7 @@ class SessionReader:
         if transcript is not None:
             transcript.update(now, process_started=started)
             session.activity = activity = transcript.activity
+            activity.context_window = windows.load(session.session_id)  # 0: not told
             session.title = transcript.display_title
             tool = transcript.waiting_tool
             if session.status is Status.IDLE:

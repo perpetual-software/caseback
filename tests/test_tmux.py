@@ -31,8 +31,10 @@ class FakeServer:
         sessions: str = "",
         windows: str = "",
         marked: dict[str, str] | None = None,
+        outside: bool = False,
     ) -> None:
         self.sessions, self.windows, self.marked = sessions, windows, marked or {}
+        self.outside = outside  # caseback brought its terminal into tmux
         self.panes, self.clients = list(panes), list(clients)
         self.zoomed, self.count, self.fail, self.prefix = zoomed, count, fail, prefix
         self.bound = set(bound)  # root-table keys someone has bound
@@ -43,6 +45,8 @@ class FakeServer:
         command = args[0]
         if command in self.fail:
             return None
+        if command == "show-options" and tmux_module.CAME_FROM_OUTSIDE in args:
+            return "1\n" if self.outside else ""
         if command == "display-message" and "-p" in args:
             return f"{self.zoomed} {self.count}\n"
         if "-P" in args:  # a new pane, described in the format asked for
@@ -316,6 +320,8 @@ def test_caseback_opens_in_a_window_of_its_own_in_your_latest_session(
     assert ("-e", "CUSTOM_AGENT_HOME=/tmp/custom") in pairs
     assert "split-window" not in server.commands()  # nothing to start beside it
     assert exec_.calls == [["tmux", "attach-session", "-t", "$4"]]
+    # so that quitting takes this terminal back out of tmux
+    assert ["set-option", "-p", "-t", "%9", "@caseback-outside", "1"] in server.calls
 
 
 def test_the_window_caseback_is_running_in_is_reused(tmux_installed: None) -> None:
@@ -357,7 +363,7 @@ def test_starting_a_session_from_outside_tmux_puts_it_beside_caseback(
 def test_with_no_tmux_running_starting_a_session_starts_tmux(tmux_installed: None) -> None:
     server, exec_ = FakeServer(), Exec()  # no sessions
     assert tmux_module.move_into_tmux([], run=server, exec_=exec_, beside=START)
-    assert server.commands()[-2:] == ["new-session", "split-window"]
+    assert server.commands()[-3:] == ["new-session", "set-option", "split-window"]
     assert exec_.calls == [["tmux", "attach-session", "-t", "$7"]]
 
 
@@ -399,6 +405,29 @@ def test_on_quit_the_window_is_handed_back_to_its_session() -> None:
     tmux.refresh(SESSIONS)
     tmux.leave()
     assert server.calls[-1] == ["rename-window", "-t", "@2", "s100"]  # its session's name
+
+
+def test_quitting_takes_you_back_out_of_tmux_if_caseback_brought_you_in() -> None:
+    for outside, detached in ((True, True), (False, False)):
+        server = FakeServer(
+            [pane("%7", YOU, "@2", name="caseback")], ["/dev/ttys090\t%7"], outside=outside
+        )
+        tmux = make(server)
+        tmux.refresh(SESSIONS)
+        tmux.leave()
+        assert (["detach-client", "-t", "/dev/ttys090"] in server.calls) is detached
+
+
+def test_quitting_leaves_you_in_tmux_if_you_are_looking_elsewhere() -> None:
+    server = FakeServer(
+        [pane("%7", YOU, "@2", name="caseback"), pane("%1", "/dev/ttys001", "@3")],
+        ["/dev/ttys090\t%1"],  # your terminal is on a session, not on caseback
+        outside=True,
+    )
+    tmux = make(server)
+    tmux.refresh(SESSIONS)
+    tmux.leave()
+    assert "detach-client" not in server.commands()
 
 
 def test_on_quit_a_window_with_no_known_session_names_itself() -> None:

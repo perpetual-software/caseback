@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import time
 from pathlib import Path
 
@@ -132,24 +133,36 @@ def test_a_started_command_is_quoted_and_keeps_its_pane_open_on_failure(
     assert tmux_module.shell_line(["claude"]) is None
 
 
-def test_new_sessions_can_start_in_folders_inside_the_ones_you_use(
-    fake_claude: FakeClaude, work: Path
-) -> None:
-    for name in ("api", "web", ".git"):
+def test_recent_folders_are_just_the_ones_you_used(fake_claude: FakeClaude, work: Path) -> None:
+    for name in ("api", "web"):
         (work / "alpha" / name).mkdir()
     conversation(fake_claude, 1, work / "alpha", [started(work / "alpha")])
     launcher = Launcher([ClaudeCode(root=fake_claude.root)], home=str(work), here="/nowhere")
-    labels = [c.label for c in launcher.new()]
-    assert labels == ["~/alpha", "~/alpha/api", "~/alpha/web"]  # no hidden ones
+    assert [c.label for c in launcher.new()] == ["~/alpha"]  # not every folder inside it
 
 
-def test_a_typed_path_lists_the_folders_in_it(work: Path) -> None:
+def test_browsing_lists_one_folder_by_name(fake_claude: FakeClaude, work: Path) -> None:
     (work / "alpha" / "api").mkdir()
-    launcher = Launcher([ClaudeCode(root=work / "none")], home=str(work), here="/nowhere")
-    assert [c.label for c in launcher.browse("~/")] == ["~", "~/alpha", "~/beta"]
-    assert [c.label for c in launcher.browse("~/AL")] == ["~/alpha"]
-    assert [c.label for c in launcher.browse(f"{work}/alpha/")] == ["~/alpha", "~/alpha/api"]
+    (work / "alpha" / ".git").mkdir()
+    conversation(fake_claude, 1, work / "alpha", [started(work / "alpha")])
+    launcher = Launcher([ClaudeCode(root=fake_claude.root)], home=str(work), here=str(work))
+    launcher.new()  # notes which folders you've used
+    shown = launcher.browse("~/")
+    assert [c.label for c in shown] == ["./", "alpha/", "beta/"]
+    assert [c.cwd for c in shown] == [str(work), str(work / "alpha"), str(work / "beta")]
+    assert shown[0].detail == "start here"
+    assert shown[1].detail.startswith("used ")
+    assert [c.label for c in launcher.browse("~/AL")] == ["alpha/"]
+    assert [c.label for c in launcher.browse(f"{work}/alpha/")] == ["./", "api/"]  # no hidden
     assert launcher.browse("~/nothing/here/") == []
+
+
+def test_going_up_a_folder(work: Path) -> None:
+    launcher = Launcher([ClaudeCode(root=work / "none")], home=str(work), here=str(work))
+    assert launcher.folder_path(str(work / "alpha")) == "~/alpha/"
+    assert launcher.up("~/alpha/") == "~/"
+    assert launcher.up("~/alpha/ap") == "~/"  # what was typed after it goes too
+    assert launcher.up("/") == "/"
 
 
 class Starter(ClaudeCode):
@@ -198,3 +211,25 @@ def test_past_conversations_from_two_agents_say_whose(fake_claude: FakeClaude, w
     assert found[0].detail.endswith("·  Other Agent")
     assert found[1].detail.endswith("·  Claude Code")
     assert found[0].command == ("other", "--resume", IDS[4])
+
+
+@pytest.mark.parametrize(
+    ("script", "stays"),
+    [
+        ("exit 3", True),
+        ("exit 130", True),
+        ("kill -KILL $$", True),  # failed or crashed
+        ("kill -SEGV $$", True),
+        ("exit 0", False),
+        ("kill -TERM $$", False),
+        ("kill -HUP $$", False),  # asked to stop: X, or SIGHUP
+    ],
+)
+def test_a_pane_stays_open_only_when_its_agent_failed(script: str, stays: bool) -> None:
+    # a session closed with X is stopped by a signal: its pane goes with it
+    line = tmux_module.shell_line(["sh", "-c", script])
+    assert line is not None
+    done = subprocess.run(
+        ["sh", "-c", line], input="\n", capture_output=True, text=True, timeout=10, check=False
+    )
+    assert ("ended with an error" in done.stdout) is stays

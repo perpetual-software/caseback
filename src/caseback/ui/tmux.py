@@ -49,11 +49,14 @@ BACK_KEY = "C-\\"  # Ctrl-backslash: leaves common agent keys alone
 BACK_KEY_NAME = "Ctrl-\\"
 WINDOW_NAME = "caseback"
 MARK = "@caseback"  # a pane option on the pane caseback runs in: its version
+CAME_FROM_OUTSIDE = "@caseback-outside"  # set when caseback took your terminal into tmux
 FAILED = shlex.quote("caseback: that ended with an error. Press Enter to close.")
 BASE_ENV = ("NO_COLOR", "FORCE_COLOR", "COLORTERM", "XDG_CACHE_HOME", "REDUCED_MOTION")
 SESSION_ID = re.compile(r"\$\d+")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
-MESSAGE_MS = 6000  # how long a message stays on tmux's status line
+# How long a message stays on tmux's status line. tmux doesn't draw that terminal's
+# panes while one shows (typing clears it), so keep it short and rare.
+MESSAGE_MS = 2000
 
 
 def run_tmux(args: list[str]) -> str | None:
@@ -348,10 +351,21 @@ class Tmux:
         return bound is not None
 
     def leave(self) -> None:
-        """caseback is quitting: tidy up what it changed in tmux."""
+        """caseback is quitting: tidy up what it changed in tmux.
+
+        If caseback brought your terminal into tmux, it takes it back out (detaches),
+        so quitting leaves you where you started; the sessions keep running in tmux.
+        """
         self.unbind_back()
         own = self.own
-        if own is None or own.window not in self.own_window:
+        if own is None:
+            return
+        outside = self.run(["show-options", "-p", "-q", "-v", "-t", own.id, CAME_FROM_OUTSIDE])
+        if (outside or "").strip():
+            self.run(["set-option", "-p", "-u", "-t", own.id, CAME_FROM_OUTSIDE])
+            if self.home and self.caseback_on_screen:
+                self.run(["detach-client", "-t", self.home])
+        if own.window not in self.own_window:
             return
         # the window is the session's now: name it after the session left in it
         if not (self.staged and self.name_window(own.window, self.staged)):
@@ -417,13 +431,15 @@ def shell_line(command: Sequence[str]) -> str | None:
     """One line for tmux to run in a new pane, or None if the program isn't installed.
 
     The program gets its full path, so tmux's own PATH doesn't matter. If it
-    fails, the pane stays open until you press Enter, so you can read why.
+    fails, the pane stays open until you press Enter, so you can read why. If it
+    was asked to stop (closed with X: SIGTERM, or SIGHUP), the pane closes with it.
     """
     path = shutil.which(command[0]) if command else None
     if path is None:
         return None
     line = shlex.join([path, *command[1:]])
-    return f"{line} || {{ echo; echo {FAILED}; read _; }}"
+    # 143, 129: stopped by SIGTERM (X) or SIGHUP; a crash or any other failure stays shown
+    return f"{line} || {{ s=$?; case $s in 129|143) exit $s;; esac; echo; echo {FAILED}; read _; }}"
 
 
 def move_into_tmux(
@@ -475,6 +491,7 @@ def move_into_tmux(
             own = (made or "").strip()
     if not (PANE_ID.fullmatch(own or "") and SESSION_ID.fullmatch(session or "")):
         return False
+    run(["set-option", "-p", "-t", own, CAME_FROM_OUTSIDE, "1"])  # q takes you back out
     if beside is not None:
         run(
             ["split-window", "-h", "-l", "50%", "-t", own, "-c", beside.cwd,

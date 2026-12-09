@@ -1,0 +1,91 @@
+from __future__ import annotations
+
+import signal
+from collections.abc import Sequence
+
+import pytest
+
+from caseback.agents import process
+
+from conftest import NOW
+
+
+def test_elapsed_times() -> None:
+    assert process.elapsed("05") == 5
+    assert process.elapsed("01:05") == 65
+    assert process.elapsed("02:01:05") == 7265
+    assert process.elapsed("3-02:01:05") == 3 * 86400 + 7265
+
+
+class Ps:
+    def __init__(self, out: str) -> None:
+        self.out = out
+        self.asked: list[Sequence[str]] = []
+
+    def __call__(self, args: Sequence[str]) -> str:
+        self.asked.append(args)
+        return self.out
+
+
+def ended(out: str, *, pid: int = 42, started_at: float = NOW - 3600) -> tuple[str | None, list]:  # type: ignore[type-arg]
+    killed: list[tuple[int, int]] = []
+    why = process.end(
+        pid, program="claude", started_at=started_at, run=Ps(out),
+        kill=lambda p, s: killed.append((p, s)), now=NOW,
+    )  # fmt: skip
+    return why, killed
+
+
+def test_the_sessions_own_process_is_asked_to_stop() -> None:
+    why, killed = ended("   01:00:02 /Users/me/.local/bin/claude\n")
+    assert why is None
+    assert killed == [(42, signal.SIGTERM)]
+
+
+def test_a_session_slow_to_start_is_still_its_process() -> None:
+    # Claude Code recorded the session 10s after its process started (seen for real)
+    why, killed = ended("01:00:10 /Users/me/.local/bin/claude")
+    assert why is None
+    assert killed == [(42, signal.SIGTERM)]
+
+
+@pytest.mark.parametrize(
+    ("out", "reason"),
+    [
+        ("", "already ended"),
+        ("01:00:00 /usr/bin/vim", "isn't the session's"),  # the pid was reused
+        ("00:05 /Users/me/.local/bin/claude", "isn't the session's"),  # a newer claude
+        ("59:55 /Users/me/.local/bin/claude", "isn't the session's"),  # started 5s after
+        ("01:03:00 /Users/me/.local/bin/claude", "isn't the session's"),  # far too early
+        ("garbage /x/claude", "couldn't check"),
+    ],
+)
+def test_anything_else_is_left_alone(out: str, reason: str) -> None:
+    why, killed = ended(out)
+    assert why is not None
+    assert reason in why
+    assert killed == []
+
+
+def test_no_pid_no_ps() -> None:
+    ps = Ps("01:00:00 claude")
+    why = process.end(0, program="claude", started_at=NOW, run=ps, kill=lambda p, s: None)
+    assert why is not None
+    assert ps.asked == []
+
+
+def test_a_process_that_ends_meanwhile_or_isnt_yours() -> None:
+    for error, words in (
+        (ProcessLookupError(), "already ended"),
+        (PermissionError(), "isn't yours"),
+    ):
+
+        def kill(pid: int, sig: int, error: Exception = error) -> None:
+            raise error
+
+        why = process.end(
+            42, program="claude", started_at=NOW - 3600,
+            run=Ps("01:00:00 claude"), kill=kill, now=NOW,
+        )  # fmt: skip
+        assert why is not None
+        assert words in why

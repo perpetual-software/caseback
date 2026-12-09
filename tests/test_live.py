@@ -414,7 +414,9 @@ def test_a_jump_from_inside_tmux_puts_the_session_beside_caseback() -> None:
     assert ["join-pane", "-h", "-l", "50%", "-s", "%1", "-t", "%7"] in tmux.calls
     assert any(c[0] == "bind-key" and "/dev/ttys090" in c[6] for c in tmux.calls)
     assert (view.away, view.back_key) == ("/dev/ttys090", "Ctrl-\\ or a click on caseback")
-    assert tmux.told() == ["caseback: Ctrl-\\ or a click on caseback comes back"]
+    # no tmux message: while one shows, tmux stops drawing your panes. caseback says it
+    assert tmux.told() == []
+    assert "Ctrl-\\ or a click on caseback comes back" in view.footer(120, 0, 10)
 
 
 def test_no_messages_while_caseback_is_on_screen_beside_the_session() -> None:
@@ -571,6 +573,17 @@ def test_with_no_sessions_the_view_says_how_to_start_one(
     assert "Press n to start a session" in capsys.readouterr().out
 
 
+def test_before_the_first_load_the_view_says_it_is_loading(
+    terminal: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    view = launch_view()
+    view.snapshot = Snapshot(taken_at=0.0)  # as caseback starts: drawn before any load
+    view.draw(0)
+    out = capsys.readouterr().out
+    assert "Loading your sessions" in out
+    assert "Press n to start" not in out  # not "no sessions" while they're loading
+
+
 def test_inside_tmux_the_back_key_works_from_the_start_and_says_so_once() -> None:
     tmux = FakeTmux({LEDGER: "%1"})
     view = tmux_view(tmux)
@@ -669,24 +682,39 @@ def test_without_tmux_enter_says_once_why_it_shows_details() -> None:
     assert view.flash == ""  # once is enough
 
 
-def test_tab_opens_the_selected_folder_in_the_new_session_picker(tmp_path: Path) -> None:
+def test_n_browses_folders_from_where_caseback_started(tmp_path: Path) -> None:
     (tmp_path / "repo" / "src").mkdir(parents=True)
+    (tmp_path / "other").mkdir()
     view = launch_view()
-    launcher = Launcher([], home=str(tmp_path), here=str(tmp_path))
+    launcher = Launcher([], home=str(tmp_path), here=str(tmp_path / "repo"))
 
-    def choices(folders: Sequence[tuple[str, str]]) -> list[Choice]:
-        return [Choice(f"~{cwd[len(str(tmp_path)) :]}", n, cwd, ("sh",)) for cwd, n in folders]
+    def choices(folders: Sequence[tuple[str, str]], label: str = "") -> list[Choice]:
+        return [Choice(label or cwd, n, cwd, ("sh",)) for cwd, n in folders]
 
     launcher.choices = choices  # type: ignore[method-assign]
     view.launcher = launcher
     press(view, "n")
-    for key in "~/re":
+    picker = view.picker
+    assert picker is not None
+    assert picker.typed == "~/repo/"  # where caseback started
+    assert [c.label for c in picker.shown] == ["./", "src/"]
+    press(view, "left")  # up
+    assert picker.typed == "~/"
+    assert [c.label for c in picker.shown] == ["./", "other/", "repo/"]
+    for key in "re":  # narrows this folder
         press(view, key)
-    assert view.picker is not None
-    assert [c.label for c in view.picker.shown] == ["~/repo"]
-    press(view, "\t")
-    assert view.picker.typed == "~/repo/"
-    assert [c.label for c in view.picker.shown] == ["~/repo", "~/repo/src"]
+    assert [c.label for c in picker.shown] == ["repo/"]
+    press(view, "right")  # into it
+    assert picker.typed == "~/repo/"
+    press(view, "\x7f")  # Backspace on a folder: up too
+    assert picker.typed == "~/"
+    press(view, "\t")  # Tab opens like →; on ./ it stays
+    assert picker.typed == "~/"
+    press(view, "\x12")  # Ctrl-R: recent folders
+    assert picker.typed == ""
+    assert not picker.browsing
+    press(view, "\x12")  # and back to browsing where caseback started
+    assert picker.typed == "~/repo/"
     press(view, "down")
     press(view, "\r")
     assert view.start_with is not None
@@ -876,3 +904,124 @@ def test_without_animation_a_refresh_with_no_news_draws_nothing() -> None:
     view._quiet_until = 0.0  # a minute on: times have moved
     view.refresh(NOW)
     assert view._dirty
+
+
+def closing_view() -> tuple[LiveView, list[str]]:
+    asked: list[str] = []
+
+    def close(session: Session) -> str | None:
+        asked.append(session.key)
+        return None
+
+    view = make_view()
+    view.close = close
+    view.refresh(NOW)
+    return view, asked
+
+
+def ask(view: LiveView, key: str) -> None:
+    """Select a card, press X, and draw the question, as the live view would."""
+    view.selected = key
+    press(view, "X")
+    assert view.confirming == key
+    view.footer(100, 0, 10)
+
+
+def test_x_closes_the_selected_session_only_after_yes() -> None:
+    view, asked = closing_view()
+    target = view.sessions[0]
+    ask(view, target.key)
+    assert target.label in view.close_question()
+    press(view, "n")  # anything but y keeps it
+    assert asked == []
+    assert view.flash == "kept it"
+
+    ask(view, target.key)
+    press(view, "Y")  # only a lowercase y: a shifted one is likely a stray key
+    assert asked == []
+    ask(view, target.key)
+    press(view, "y")
+    assert asked == [target.key]
+    assert view.flash.startswith("closing")
+
+
+def test_a_y_typed_ahead_or_pasted_with_the_x_is_not_an_answer() -> None:
+    view, asked = closing_view()
+    view.selected = view.sessions[0].key
+    for key in "PROXY":  # pasted into caseback's pane by mistake
+        press(view, key)
+    assert asked == []
+    assert view.confirming == view.sessions[0].key  # still asking, once it's on screen
+    view.footer(100, 0, 10)
+    press(view, "n")
+    assert asked == []
+
+
+def test_the_answer_is_for_the_process_that_was_asked_about() -> None:
+    view, asked = closing_view()
+    target = view.sessions[0]
+    ask(view, target.key)
+    moved = replace(target, pid=99999)  # the same conversation, now another process
+    view.snapshot = replace(view.snapshot, sessions=[moved, *view.sessions[1:]])
+    press(view, "y")
+    assert asked == []
+    assert "changed" in view.flash
+
+
+def test_two_processes_on_one_conversation_are_not_closed_from_here() -> None:
+    view, _ = closing_view()
+    target = view.sessions[0]
+    twin = replace(target, pid=target.pid + 1)
+    view.snapshot = replace(view.snapshot, sessions=[target, twin, *view.sessions[1:]])
+    view.selected = target.key
+    press(view, "X")
+    assert view.confirming is None
+    assert "share" in view.flash
+
+
+def test_looking_away_or_the_session_ending_drops_the_question() -> None:
+    view, asked = closing_view()
+    target = view.sessions[0]
+    ask(view, target.key)
+    press(view, "blur")
+    assert view.confirming is None
+    ask(view, target.key)
+    view._apply_snapshot(replace(view.snapshot, sessions=view.sessions[1:]))
+    assert view.confirming is None
+    assert view.flash == "that session ended"
+    press(view, "y")  # the next key is a key again, not an answer
+    assert asked == []
+
+
+def test_a_closed_session_going_away_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    view, _ = closing_view()
+    gone, stays = view.sessions[0], view.sessions[1]
+    view.closing = {gone.key: ("Gone", NOW + 60), stays.key: ("Stays", 0.0)}
+    view._apply_snapshot(replace(view.snapshot, sessions=view.sessions[1:]))
+    assert view.closing == {}
+    assert "still running" in view.flash  # the one that didn't go, said last
+
+
+def test_busy_sessions_are_named_as_working_in_the_question() -> None:
+    view, _ = closing_view()
+    busy = next(s for s in view.sessions if s.status is Status.BUSY)
+    ask(view, busy.key)
+    assert "It is working." in view.close_question()
+
+
+def test_closing_is_off_in_the_demo_and_for_ended_sessions() -> None:
+    view = make_view()
+    view.refresh(NOW)
+    view.selected = view.sessions[0].key
+    press(view, "X")
+    assert view.confirming is None
+    assert view.flash == "closing sessions is off here"
+
+
+def test_a_refusal_is_said_and_nothing_is_tracked() -> None:
+    view, _ = closing_view()
+    view.close = lambda session: "it belongs to the app that started it: close it there"
+    ask(view, view.sessions[0].key)
+    press(view, "y")
+    assert view.closing == {}
+    assert "belongs to the app" in view.flash
