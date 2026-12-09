@@ -156,6 +156,7 @@ def test_a_running_session_with_what_it_has_done(agy: FakeAgy) -> None:
     assert (a.tokens.input, a.tokens.cache_read, a.tokens.output) == (36000, 4000, 800)
     assert a.context_tokens == 10000
     assert a.recent[-1].text == "Fixed: the parser now handles empty lines."
+    assert a.last_action == "said: Fixed: the parser now handles empty lines."
 
 
 def test_states(agy: FakeAgy) -> None:

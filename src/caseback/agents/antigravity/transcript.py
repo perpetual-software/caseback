@@ -143,6 +143,7 @@ class Transcript:
         said = str(d.get("content") or "").strip()
         if said:
             self._event(ts, "said", said)
+            a.last_action = "said: " + " ".join(said.split())
             a.last_turn_end = ts
         calls = d.get("tool_calls")
         for call in calls if isinstance(calls, list) else []:
