@@ -31,7 +31,8 @@ other commands:
   caseback claude statusline      Claude Code status-line command; also feeds plan
                                   usage limits to the dashboard (see the README)
 
-caseback only reads the agents' local files. Nothing leaves your machine.
+caseback only reads the agents' local files; with tmux, Enter jumps you into a
+session's pane. Nothing leaves your machine.
 """
 
 
@@ -182,6 +183,7 @@ def dashboard(args: argparse.Namespace) -> int:
         return 2
 
     from caseback.ui.live import LiveView  # noqa: PLC0415  (termios: POSIX only)
+    from caseback.ui.tmux import Tmux  # noqa: PLC0415
 
     LiveView(
         load,
@@ -189,5 +191,6 @@ def dashboard(args: argparse.Namespace) -> int:
         interval=max(args.interval, 0.5),
         bell=args.bell,
         context_window=args.window,
+        tmux=None if args.demo else Tmux.find(),  # demo sessions' pids aren't theirs
     ).run()
     return 0

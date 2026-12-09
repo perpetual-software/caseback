@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
+from collections.abc import Collection
 from pathlib import Path
 
 import pytest
@@ -13,6 +15,7 @@ from caseback.model import Session, Snapshot, Status
 from caseback.ui import live
 from caseback.ui.live import LiveView, read_keys
 from caseback.ui.text import Painter, width
+from caseback.ui.tmux import Pane, Tmux
 
 from conftest import NOW
 
@@ -212,3 +215,163 @@ def _with_status(s: Session, status: Status) -> Session:
     from dataclasses import replace
 
     return replace(s, status=status)
+
+
+# ── jumping into tmux panes ─────────────────────────────────────────────────
+LEDGER = "demo:c27e88b1-demo-0001"  # waiting, top of the list
+
+
+class FakeTmux(Tmux):
+    """A Tmux whose sessions sit in panes by fiat, recording what it is asked to do."""
+
+    def __init__(self, panes: dict[str, str], on_screen: Collection[str] = ()) -> None:
+        super().__init__(run=self.answer, ttys=lambda pids: {}, tty="/dev/ttys050")
+        self.layout, self.on_screen = panes, set(on_screen)
+        self.calls: list[list[str]] = []
+
+    def answer(self, args: list[str]) -> str | None:
+        self.calls.append(args)
+        return "1 2\n" if args[0] == "display-message" and "-p" in args else ""
+
+    def refresh(self, sessions: object) -> None:
+        self.running = True
+        self.panes = {k: Pane(p, "$0", "@1", "/dev/x") for k, p in self.layout.items()}
+        self.viewed = {k for k, p in self.layout.items() if p in self.on_screen}
+
+    def told(self) -> list[str]:
+        return [c[-1] for c in self.calls if c[:2] == ["display-message", "-l"]]
+
+
+def where(view: LiveView) -> tuple[str | None, str | None]:
+    """Where the view is, read through a call so type narrowing doesn't hide changes."""
+    return view.away, view.selected
+
+
+def tmux_view(tmux: FakeTmux) -> LiveView:
+    view = make_view()
+    view.tmux = tmux
+    return view
+
+
+def test_focus_events_are_keys() -> None:
+    r, w = os.pipe()
+    os.write(w, b"\x1b[I\x1b[O")
+    assert read_keys(r) == ["focus", "blur"]
+    os.close(r)
+    os.close(w)
+
+
+def test_enter_jumps_to_a_session_in_tmux(
+    terminal: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    view = tmux_view(FakeTmux({LEDGER: "%1"}))
+    view.refresh(NOW)
+    frame, page = view.draw(0)
+    assert "⏎ jump in" in capsys.readouterr().out
+    assert view.selected == LEDGER
+    view.handle("\r", frame, page)
+    assert (view.jump_to, view.expanded) == (LEDGER, set())
+    view.handle(" ", frame, page)  # space still opens the details
+    assert view.expanded == {LEDGER}
+
+
+def test_enter_shows_details_for_a_session_outside_tmux(
+    terminal: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    view = tmux_view(FakeTmux({DOCS: "%1"}))
+    view.refresh(NOW)
+    frame, page = view.draw(0)
+    view.handle("\r", frame, page)  # the ledger session has no pane
+    assert view.jump_to is None
+    assert view.expanded == {LEDGER}
+    assert "isn't in a tmux pane" in view.flash
+
+
+def test_a_session_on_screen_in_tmux_is_never_done() -> None:
+    view = tmux_view(FakeTmux({DOCS: "%1"}, on_screen={"%1"}))
+    view.refresh(NOW)
+    view.refresh(NOW + demo.DOCS_FINISH_AFTER + 1)
+    assert view.done == set()
+
+
+def test_while_away_caseback_says_who_needs_you() -> None:
+    tmux = FakeTmux({LEDGER: "%1"})
+    view = tmux_view(tmux)
+    view.refresh(NOW)
+    view.away, view.back_key = "/dev/ttys050", "Ctrl-b d"
+    view.refresh(NOW + demo.DOCS_FINISH_AFTER + 1)
+    assert tmux.told() == ["caseback  ✓ Write the v2 upgrade guide: done  (Ctrl-b d to go back)"]
+    view.away = None
+    view.refresh(NOW + 30)
+    assert len(tmux.told()) == 1  # only while you're away
+
+
+def test_coming_back_starts_at_whoever_needs_you_most(
+    terminal: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    view = tmux_view(FakeTmux({LEDGER: "%1"}))
+    view.refresh(NOW)
+    frame, page = view.draw(0)
+    view.handle("j", frame, page)
+    view.handle("focus", frame, page)  # not away: nothing happens
+    assert view.selected != LEDGER
+    view.away = "/dev/ttys080"
+    view.handle("focus", frame, page)
+    assert where(view) == (None, None)
+    view.draw(0)
+    assert view.selected == LEDGER
+
+
+class FakeProcess:
+    def __init__(self, args: list[str], env: dict[str, str]) -> None:
+        self.args, self.env, self.waits = args, env, 0
+
+    def wait(self, timeout: float) -> int:
+        self.waits += 1
+        if self.waits == 1:
+            raise subprocess.TimeoutExpired(self.args, timeout)
+        return 0
+
+    def poll(self) -> int:
+        return 0
+
+
+def test_a_jump_from_outside_tmux_attaches_and_comes_back(
+    terminal: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    started: list[FakeProcess] = []
+
+    def popen(args: list[str], env: dict[str, str]) -> FakeProcess:
+        started.append(FakeProcess(args, env))
+        return started[-1]
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setenv("TMUX", "/tmp/elsewhere,1,0")
+    tmux = FakeTmux({LEDGER: "%1"})
+    view = tmux_view(tmux)
+    view.refresh(NOW)
+    view.jump_to = LEDGER
+    view.jump(fd=0, saved=None)
+
+    [proc] = started
+    assert proc.args == ["tmux", "attach-session", "-t", "$0"]
+    assert "TMUX" not in proc.env  # attach from outside, never nested
+    assert ["select-window", "-t", "%1"] in tmux.calls
+    assert tmux.told() == ["caseback: Ctrl-b d comes back here"]
+    out = capsys.readouterr().out
+    assert out.index(live.SCREEN_OFF) < out.index(live.SCREEN_ON)  # handed over, then back
+    assert where(view) == (None, None)
+    assert view.jump_to is None
+
+
+def test_a_jump_from_inside_tmux_switches_the_client() -> None:
+    tmux = FakeTmux({LEDGER: "%1"})
+    view = tmux_view(tmux)
+    view.refresh(NOW)
+    tmux.own = Pane("%7", "$0", "@2", "/dev/ttys050")
+    tmux.clients, tmux.home = {"/dev/ttys090": "%7"}, "/dev/ttys090"
+    view.jump_to = LEDGER
+    view.jump(fd=0, saved=None)
+    assert ["switch-client", "-c", "/dev/ttys090", "-t", "%1"] in tmux.calls
+    assert (view.away, view.back_key) == ("/dev/ttys090", "Ctrl-b l")  # another window
+    assert tmux.told() == ["caseback: Ctrl-b l comes back here"]

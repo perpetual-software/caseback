@@ -97,12 +97,32 @@ Run `caseback --help` for the rest.
 | Key            | Does                                              |
 | -------------- | ------------------------------------------------- |
 | `↑` `↓` `j` `k` | Select a session                                 |
-| `Enter`        | Show details: edited files and recent activity    |
+| `Enter`        | Jump into the session's tmux pane; without tmux, show details |
+| `Space`        | Show details: edited files and recent activity    |
 | `o`            | Open the session's folder                         |
 | `x`            | Clear every *done* mark                           |
 | `g` `G`        | Jump to the first or last session                 |
 | `PgUp` `PgDn`  | Scroll                                            |
 | `q`            | Quit                                              |
+
+### Jump in and out (tmux)
+
+If your agents run in [tmux] panes, caseback can be the one screen you work from. Select a
+session and press `Enter`:
+
+- **caseback outside tmux:** your terminal switches into tmux, showing that session's pane
+  zoomed to fill the window. Detach (`Ctrl-b d`) to come back to caseback.
+- **caseback in a tmux window of its own:** tmux switches to the session's pane. `Ctrl-b l`
+  (last window) comes back.
+
+When you come back, the session that needs you most is selected, so `Enter` takes you
+straight to the next one. While you're in a session, caseback keeps watching the others
+and says on tmux's status line when one needs you or finishes. A session finishing while
+you're in it isn't marked *done*: you saw it.
+
+caseback finds each session's pane by its terminal, so this works for any agent, however
+you started it. Sessions outside tmux, such as the Claude desktop app's, show their details
+instead.
 
 ### Plan usage limits
 
@@ -143,10 +163,14 @@ long sessions.
 ### What it touches
 
 - **No network.** caseback makes no network requests.
-- **Read-only.** caseback never writes to an agent's files. `caseback claude statusline`
+- **Read-only.** caseback never writes to an agent's files, and never types into a
+  session. `caseback claude statusline`
   writes one file of its own: `~/.cache/caseback/claude/limits.json`.
 - **No credentials.** Claude Code keeps credentials in `*.key` files next to the session
   files. caseback never opens them.
+- **tmux, when you jump.** `Enter` asks tmux to select and zoom the session's pane and
+  attach to it, and caseback shows short messages on tmux's status line. Messages are sent
+  as plain text, so a session's title can't run tmux commands or restyle the status line.
 - **Safe display.** All text is stripped of control characters before it is drawn, so a
   tool's output can't send escape sequences to your terminal.
 
@@ -192,3 +216,4 @@ production software, with AI where it fits.
 [security]: https://github.com/perpetual-software/caseback/blob/main/SECURITY.md
 [accessibility]: https://github.com/perpetual-software/caseback/blob/main/ACCESSIBILITY.md
 [contributing]: https://github.com/perpetual-software/caseback/blob/main/CONTRIBUTING.md
+[tmux]: https://github.com/tmux/tmux/wiki

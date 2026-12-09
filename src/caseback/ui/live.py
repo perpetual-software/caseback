@@ -3,8 +3,13 @@
 Besides drawing, it keeps the one piece of state a snapshot can't: which
 sessions finished while you were watching and haven't been looked at since.
 A session is marked done when it goes from busy to idle, and stops being done
-when you select it, open it, press `x`, or it starts working again. Nothing is
-saved, so a restart forgets them.
+when you select it, open it, press `x`, or it starts working again. A session
+you are in through tmux is being looked at, so it is never marked done.
+Nothing is saved, so a restart forgets them.
+
+With tmux, Enter jumps into the selected session's pane (see `caseback.ui.tmux`).
+While you are away, caseback keeps reading, and says on tmux's status line when
+another session needs you or finishes.
 """
 
 from __future__ import annotations
@@ -21,15 +26,23 @@ import tty
 from collections.abc import Callable
 from pathlib import Path
 from types import FrameType
+from typing import Any
 
-from caseback.model import Session, Snapshot, Status
+from caseback.model import Session, Snapshot, Status, WaitReason
 from caseback.ui import theme as t
 from caseback.ui.text import Painter, short_home
-from caseback.ui.view import Context, Frame, build
+from caseback.ui.tmux import Tmux
+from caseback.ui.view import WAIT_LABELS, Context, Frame, build
 
 HELP = "↑↓ jk select   ⏎ details   o open folder   x clear done   g/G top/bottom   q quit"
+HELP_TMUX = "↑↓ jk select   ⏎ jump in   space details   o open folder   x clear done   q quit"
 FRAME_SECONDS = 0.25  # redraw rate; also how often keys are read
-KEYS = {"A": "up", "B": "down", "H": "home", "F": "end", "5": "pgup", "6": "pgdn"}
+KEYS = {
+    "A": "up", "B": "down", "H": "home", "F": "end", "5": "pgup", "6": "pgdn",
+    "I": "focus", "O": "blur",  # the terminal or tmux pane gained or lost focus
+}  # fmt: skip
+SCREEN_ON = "\x1b[?1049h\x1b[?25l\x1b[?1004h"  # alternate screen, hide cursor, report focus
+SCREEN_OFF = "\x1b[?1004l\x1b[?25h\x1b[?1049l"
 
 Loader = Callable[[float], Snapshot]  # now -> everything to show
 
@@ -65,6 +78,7 @@ class LiveView:
         interval: float,
         bell: bool,
         context_window: int,
+        tmux: Tmux | None = None,
     ) -> None:
         self.load = load
         self.painter = painter
@@ -79,6 +93,10 @@ class LiveView:
         self.snapshot = Snapshot(taken_at=0.0)
         self.done: set[str] = set()  # finished while watched, not looked at since
         self._last_status: dict[str, Status] = {}
+        self.tmux = tmux
+        self.jump_to: str | None = None  # set by a key, carried out by the main loop
+        self.away: str | None = None  # the tmux client you went to a session with
+        self.back_key = ""  # how to come back from there
 
     def say(self, message: str) -> None:
         self.flash, self.flash_until = message, time.time() + 4
@@ -90,6 +108,10 @@ class LiveView:
 
     def refresh(self, now: float) -> None:
         self.snapshot = self.load(now)
+        viewed: set[str] = set()
+        if self.tmux:
+            self.tmux.refresh(self.sessions)
+            viewed = self.tmux.viewed
         status = {s.key: s.status for s in self.sessions}
         before = self._last_status
         if self.bell and any(
@@ -98,11 +120,40 @@ class LiveView:
         ):
             sys.stdout.write("\a")
         # finished on its own; idle right after you answered it doesn't count
-        self.done |= {
+        finished = {
             k for k, st in status.items() if st is Status.IDLE and before.get(k) is Status.BUSY
         }
-        self.done = {k for k in self.done if status.get(k) is Status.IDLE}
+        started_waiting = {
+            k for k, st in status.items()
+            if st is Status.WAITING and k in before and before[k] is not Status.WAITING
+        }  # fmt: skip
+        self.done |= finished
+        # a session you are in through tmux is being looked at
+        self.done = {k for k in self.done if status.get(k) is Status.IDLE} - viewed
         self._last_status = status
+        self.tell_away((finished | started_waiting) - viewed)
+
+    def tell_away(self, keys: set[str]) -> None:
+        """While you are in another session, say which ones now need you."""
+        if not (keys and self.away and self.tmux):
+            return
+        parts = []
+        for s in self.sessions:
+            if s.key not in keys:
+                continue
+            if s.status is Status.WAITING:
+                glyph, words = WAIT_LABELS[s.waiting_for or WaitReason.INPUT]
+                parts.append(f"{glyph} {s.label}: {words}")
+            else:
+                parts.append(f"✓ {s.label}: done")
+        if parts:
+            message = "caseback  " + "  ·  ".join(parts) + f"  ({self.back_key} to go back)"
+            self.tmux.tell(self.away, message)
+
+    def back(self) -> None:
+        """You are back from a session: start again at whoever needs you most."""
+        self.away = None
+        self.selected, self.scroll = None, 0
 
     def look_at(self, key: str | None) -> None:
         """The user has seen this session, so it is no longer waiting to be looked at."""
@@ -130,9 +181,19 @@ class LiveView:
             self.scroll += page
         elif key == "pgup":
             self.scroll = max(self.scroll - page, 0)
-        elif key in ("\n", "\r", " ") and self.selected:
+        elif key in ("\n", "\r") and self.selected:
+            self.look_at(self.selected)
+            if self.tmux and self.selected in self.tmux.panes:
+                self.jump_to = self.selected
+            else:
+                self.expanded ^= {self.selected}
+                if self.tmux and self.tmux.running:
+                    self.say("that session isn't in a tmux pane, so here are its details")
+        elif key == " " and self.selected:
             self.expanded ^= {self.selected}
             self.look_at(self.selected)
+        elif key == "focus" and self.away:
+            self.back()  # came back by tmux's own keys or the mouse
         elif key == "\x1b" and self.selected:
             self.expanded.discard(self.selected)
         elif key == "o" and self.selected:
@@ -185,11 +246,80 @@ class LiveView:
             where = f"{self.scroll + 1}-{min(self.scroll + view, total)}/{total}"
         room = max(cols - 2 - (len(where) + 1 if where else 0), 0)
         flashing = self.flash and time.time() < self.flash_until
-        message = (self.flash, t.fg(222)) if flashing else (HELP, t.MUTED)
+        help_line = HELP_TMUX if self.tmux and self.tmux.panes else HELP
+        message = (self.flash, t.fg(222)) if flashing else (help_line, t.MUTED)
         text = " " + p.fit([message], room)  # cut to fit, never wrapped
         if where:
             text += " " + p.paint(where, t.MUTED)
         return text
+
+    # ── jumping into a session ──────────────────────────────────────────────
+    def jump(self, fd: int, saved: list[Any] | None) -> None:
+        """Carry out a jump asked for by Enter: into the session's tmux pane."""
+        key, self.jump_to = self.jump_to, None
+        tmux = self.tmux
+        if tmux is None or key is None or key not in tmux.panes:
+            return
+        prefix = tmux.prefix()
+        if tmux.inside:
+            client = tmux.switch(key)
+            if client is None:
+                self.say("couldn't switch to that pane")
+                return
+            own, target = tmux.own, tmux.panes[key]
+            self.away = client
+            self.back_key = f"{prefix} {'l' if own and own.window != target.window else ';'}"
+            tmux.tell(client, f"caseback: {self.back_key} comes back here")
+            return
+
+        pane = tmux.show(key)
+        if pane is None:
+            self.say("couldn't find that pane in tmux")
+            return
+        # hand this terminal to tmux until you detach
+        self.screen(on=False, fd=fd, saved=saved)
+        self.away, self.back_key = tmux.tty, f"{prefix} d"
+        env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
+        try:
+            proc = subprocess.Popen(tmux.attach(pane), env=env)
+        except OSError:
+            self.screen(on=True, fd=fd, saved=saved)
+            self.away = None
+            self.say("couldn't start tmux")
+            return
+        told, next_refresh = False, time.time() + self.interval
+        try:
+            while True:
+                try:
+                    proc.wait(timeout=FRAME_SECONDS)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+                if not told and self.away:
+                    told = tmux.tell(self.away, f"caseback: {self.back_key} comes back here")
+                now = time.time()
+                if now >= next_refresh:  # keep watching the others while you're away
+                    self.refresh(now)
+                    next_refresh = now + self.interval
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+            self.screen(on=True, fd=fd, saved=saved)
+            self.look_at(key)
+            self.back()
+            self.refresh(time.time())
+
+    def screen(self, *, on: bool, fd: int, saved: list[Any] | None) -> None:
+        """Take over the terminal for the live view, or give it back."""
+        if on:
+            if saved is not None:
+                tty.setcbreak(fd)
+            sys.stdout.write(SCREEN_ON)
+        else:
+            sys.stdout.write(SCREEN_OFF)
+            if saved is not None:
+                termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+        sys.stdout.flush()
 
     # ── loop ────────────────────────────────────────────────────────────────
     def run(self) -> None:
@@ -201,10 +331,8 @@ class LiveView:
             raise SystemExit(128 + signum)
 
         previous = signal.signal(signal.SIGTERM, on_term)
-        sys.stdout.write("\x1b[?1049h\x1b[?25l")  # alternate screen, hide cursor
+        self.screen(on=True, fd=fd, saved=saved)
         try:
-            if interactive:
-                tty.setcbreak(fd)
             tick, next_refresh = 0, 0.0
             while True:
                 now = time.time()
@@ -218,11 +346,11 @@ class LiveView:
                 )
                 if ready and not all(self.handle(k, frame, view) for k in read_keys(fd)):
                     return
+                if self.jump_to:
+                    self.jump(fd, saved)
+                    next_refresh = time.time() + self.interval
         except KeyboardInterrupt:
             pass
         finally:
-            if saved is not None:
-                termios.tcsetattr(fd, termios.TCSADRAIN, saved)
-            sys.stdout.write("\x1b[?25h\x1b[?1049l")
-            sys.stdout.flush()
+            self.screen(on=False, fd=fd, saved=saved)
             signal.signal(signal.SIGTERM, previous)

@@ -142,6 +142,17 @@ class FakeClaude:
         return pid in self.alive
 
 
+@pytest.fixture(autouse=True)
+def no_real_tmux(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point any tmux call at an empty socket directory, never at a real server.
+
+    Tests run from inside tmux would otherwise reach the developer's own sessions.
+    """
+    monkeypatch.delenv("TMUX", raising=False)
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path_factory.mktemp("tmux")))
+
+
 @pytest.fixture
 def fake_claude(tmp_path: Path) -> FakeClaude:
     return FakeClaude(tmp_path / "claude")

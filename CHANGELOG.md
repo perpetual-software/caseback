@@ -6,6 +6,15 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Jump in and out of sessions with tmux. `Enter` takes you into the selected session's
+  pane, zoomed; detaching (or `Ctrl-b l` when caseback runs inside tmux) brings you back,
+  with the session that needs you most selected. `Space` now shows details.
+- While you're in a session, tmux's status line says when another one needs you or
+  finishes.
+- A session that finishes while you're in it through caseback isn't marked *done*.
+
 ## [0.2.0] - 2026-12-09
 
 Who needs you, and since when.
