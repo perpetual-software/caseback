@@ -42,12 +42,21 @@ def test_the_sessions_own_process_is_asked_to_stop() -> None:
     assert killed == [(42, signal.SIGTERM)]
 
 
+def test_a_session_slow_to_start_is_still_its_process() -> None:
+    # Claude Code recorded the session 10s after its process started (seen for real)
+    why, killed = ended("01:00:10 /Users/me/.local/bin/claude")
+    assert why is None
+    assert killed == [(42, signal.SIGTERM)]
+
+
 @pytest.mark.parametrize(
     ("out", "reason"),
     [
         ("", "already ended"),
         ("01:00:00 /usr/bin/vim", "isn't the session's"),  # the pid was reused
         ("00:05 /Users/me/.local/bin/claude", "isn't the session's"),  # a newer claude
+        ("59:55 /Users/me/.local/bin/claude", "isn't the session's"),  # started 5s after
+        ("01:03:00 /Users/me/.local/bin/claude", "isn't the session's"),  # far too early
         ("garbage /x/claude", "couldn't check"),
     ],
 )

@@ -11,7 +11,11 @@ from pathlib import Path
 
 Run = Callable[[Sequence[str]], str]
 Kill = Callable[[int, int], None]
-SAME_START_SECONDS = 5  # a start time this close to the session's is the same process
+# The session's own process started a little before it recorded the session (Claude Code
+# can take several seconds to start up). A process on a reused pid started after the
+# original ended, so after the record: only a second or two of rounding is allowed that way.
+SLOW_START_SECONDS = 120
+LATER_START_SECONDS = 3
 
 
 def pid_alive(pid: int) -> bool:
@@ -90,6 +94,6 @@ def _not_the_session(
     except ValueError:
         return "couldn't check its process"
     same = Path(command.strip()).name == program
-    if not same or abs(started - started_at) > SAME_START_SECONDS:
+    if not same or not -SLOW_START_SECONDS <= started - started_at <= LATER_START_SECONDS:
         return "its process isn't the session's any more"
     return None
