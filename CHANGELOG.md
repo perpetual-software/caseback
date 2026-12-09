@@ -6,7 +6,7 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
-## [0.3.0] - unreleased
+## [0.3.0] - 2026-12-09
 
 One screen to work from: jump into sessions, come back, and start new ones (with tmux).
 
