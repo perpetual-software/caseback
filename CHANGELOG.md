@@ -6,13 +6,15 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-09
+
 ### Added
 
 - `X` closes the selected session, after you confirm with `y` (the question says if it is
   working or waiting for you). Only a `y` pressed once the question is on screen counts, so a
   paste can't close anything. caseback asks its process to stop (SIGTERM) after checking it
-  is still the process you were asked about; the conversation stays
-  saved, so `r` brings it back. Its card goes when the process does. Claude Code sessions
+  is still the process you were asked about; the conversation stays saved, so `r` brings it
+  back. Its card goes when the process does. Claude Code sessions
   run by the desktop app or an IDE are left to that app. Adapters opt in with `close()`.
 - Claude Code sessions show their real context window (200k or 1M) from the first reply,
   rather than 200k until they pass it. Claude Code tells only its status line, so this needs
@@ -36,13 +38,13 @@ All notable changes to caseback are listed here. The format follows
   clears them.
 - caseback draws at once on starting, saying it's loading, rather than a blank screen
   until the first load ends (seconds, with long Claude Code conversations).
-- Cards and the header no longer count errors.
-- A tmux pane caseback opened closes with its session when the session was asked to stop
-  (`X`, or SIGHUP), rather than saying it ended with an error. After a crash or any other
-  failure it still stays open so you can read why. Most are normal work (a failing test while
+- Cards and the header no longer count errors. Most are normal work (a failing test while
   fixing it, a search that finds nothing, a permission you refused), so the number said
   little. Failed commands are still listed in the details (`Space`), and `--json` still has
   `errors`.
+- A tmux pane caseback opened closes with its session when the session was asked to stop
+  (`X`, or SIGHUP), rather than saying it ended with an error. After a crash or any other
+  failure it still stays open so you can read why.
 
 ### Fixed
 
@@ -201,7 +203,8 @@ First release.
 - `--once` and `--json` snapshots, and a `--demo` mode with made-up sessions.
 - Keyboard navigation, a details view, and opening a session's folder.
 
-[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/perpetual-software/caseback/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/perpetual-software/caseback/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/perpetual-software/caseback/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/perpetual-software/caseback/compare/v0.1.1...v0.2.0
