@@ -6,6 +6,8 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-09
+
 Antigravity CLI support, and a screen that copes with more sessions and smaller panes.
 
 ### Added
@@ -157,7 +159,8 @@ First release.
 - `--once` and `--json` snapshots, and a `--demo` mode with made-up sessions.
 - Keyboard navigation, a details view, and opening a session's folder.
 
-[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/perpetual-software/caseback/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/perpetual-software/caseback/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/perpetual-software/caseback/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/perpetual-software/caseback/compare/v0.1.0...v0.1.1
