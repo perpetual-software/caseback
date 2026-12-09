@@ -22,6 +22,11 @@ All notable changes to caseback are listed here. The format follows
 
 ### Changed
 
+- `n` browses folders like a file manager, starting in the folder caseback started in: `→`
+  opens a folder, `←` goes up, `Enter` starts the session in the selected one, and typing
+  narrows the list. Folders show by name, with when you last used them. `Ctrl-R` lists the
+  folders you've used recently. Before, `n` listed every folder inside every one you'd
+  used, which grew long.
 - Cards and the header no longer count errors. Most are normal work (a failing test while
   fixing it, a search that finds nothing, a permission you refused), so the number said
   little. Failed commands are still listed in the details (`Space`), and `--json` still has

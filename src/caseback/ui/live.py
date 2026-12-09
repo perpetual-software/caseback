@@ -36,7 +36,7 @@ from typing import Any
 from caseback.launch import Choice, Launcher
 from caseback.model import Session, Snapshot, Status, WaitReason
 from caseback.ui import theme as t
-from caseback.ui.text import Painter, clean, short_home
+from caseback.ui.text import Painter, Seg, clean, short_home, width
 from caseback.ui.tmux import BACK_KEY_NAME, Pane, Start, Tmux, shell_line
 from caseback.ui.view import WAIT_LABELS, Context, Frame, build
 
@@ -50,7 +50,8 @@ HELP_TMUX_WIDE = (
 )
 HELP_TMUX_NARROW = "⏎ jump in  n new  r resume  c compact  / filter  ? help  q quit"
 HELP_PICK = "type to filter   ↑↓/^N^P select   ⏎ start   esc back/cancel"
-HELP_FOLDERS = "type to filter or path (~/…)   tab open folder   ↑↓ select   ⏎ start   esc cancel"
+HELP_FOLDERS = "⏎ start in it   → open   ← up   type to filter   ^R recent folders   esc cancel"
+HELP_RECENT = "⏎ start in it   → open   type to filter   ^R browse folders   esc cancel"
 HELP_FILTER = "type to filter sessions   ⏎ keep   esc clear"
 FRAME_SECONDS = 0.25  # spinner rate; also poll granularity
 HOLD_SECONDS = 20  # after a key press, the cards keep their order this long
@@ -78,6 +79,7 @@ HELP_ROWS: tuple[tuple[str, str], ...] = (
     ("Space", "toggle session details (edited files, recent activity)"),
     ("Ctrl-\\", "return from a session; on caseback, widen or split again"),
     ("n / r", "start a new session or resume a past conversation (tmux)"),
+    ("→ ← in n", "open a folder, or go up; Ctrl-R for recent folders"),
     ("c", "toggle compact 3-line cards"),
     ("/", "filter sessions by title, folder, branch, agent or status"),
     ("o", "open the selected session's folder"),
@@ -555,11 +557,12 @@ class LiveView:
         if self.launcher is None or self.tmux is None:
             self.say(f"starting a session {self.no_tmux}")
             return
-        if key == "n":
+        if key == "n":  # opens on the folders in the one caseback started in
             launcher = self.launcher
             self.picker = Picker(
                 "Start a new session in",
                 launcher.new(),
+                typed=launcher.folder_path(launcher.here) if Path(launcher.here).is_dir() else "",
                 browse=launcher.browse,
                 then=launcher.agents_in,
             )
@@ -595,10 +598,12 @@ class LiveView:
                 "down": 1, "\x0e": 1, "up": -1, "\x10": -1, "pgdn": page, "pgup": -page
             }[key]  # fmt: skip
             picker.index = max(0, min(picker.index + step, len(shown) - 1))
-        elif key == "\t" and picker.browse is not None and shown:
-            # into the selected folder: type on to narrow, or Enter to start there
-            label = shown[min(picker.index, len(shown) - 1)].label
-            picker.typed, picker.index, picker.top = label.rstrip("/") + "/", 0, 0
+        elif (
+            picker.browse is not None
+            and self.launcher is not None
+            and self._browse_key(picker, key, shown)
+        ):
+            return
         elif key in ("\x7f", "\x08"):
             picker.typed, picker.index, picker.top = picker.typed[:-1], 0, 0
         elif key == "\x15":  # Ctrl-U
@@ -607,6 +612,26 @@ class LiveView:
             picker.typed, picker.index, picker.top = _trim_word(picker.typed), 0, 0
         elif len(key) == 1 and key.isprintable():
             picker.typed, picker.index, picker.top = picker.typed + key, 0, 0
+
+    def _browse_key(self, picker: Picker, key: str, shown: list[Choice]) -> bool:
+        """Moving between folders in `n`: True if the key did."""
+        launcher = self.launcher
+        assert launcher is not None
+        chosen = shown[min(picker.index, len(shown) - 1)] if shown else None
+        if key in ("right", "\t") and chosen is not None:
+            typed = launcher.folder_path(chosen.cwd)
+            if typed == picker.typed:  # ./ : already in it
+                return True
+        elif key == "left" or (key in ("\x7f", "\x08") and picker.typed.endswith("/")):
+            if not picker.browsing:
+                return key == "left"
+            typed = launcher.up(picker.typed)
+        elif key == "\x12":  # Ctrl-R: your recent folders, or back to browsing
+            typed = "" if picker.browsing else launcher.folder_path(launcher.here)
+        else:
+            return False
+        picker.typed, picker.index, picker.top = typed, 0, 0
+        return True
 
     # ── drawing ─────────────────────────────────────────────────────────────
     def _display_snapshot(self) -> Snapshot:
@@ -702,13 +727,13 @@ class LiveView:
 
     def picker_lines(self, picker: Picker, cols: int, view: int) -> list[str]:
         p = self.painter
-        typed = picker.typed + "▏"
-        lines = [
-            "",
-            " " + p.fit([(picker.title, t.bold(t.TEXT)), ("  " + typed, t.ACCENT)], cols - 2),
-            "",
-        ]
+        title: list[Seg] = [(picker.title, t.bold(t.TEXT)), ("  " + picker.typed + "▏", t.ACCENT)]
+        if picker.browse is not None and not picker.typed:
+            title.append(("recent folders", t.MUTED))
+        lines = ["", " " + p.fit(title, cols - 2), ""]
         shown = picker.shown
+        # notes in a column, unless a long label would push them off the screen
+        label_w = min(max((width(c.label) for c in shown), default=0), max(cols // 2, 20))
         room = max(view - len(lines), 1)
         if picker.index < picker.top:
             picker.top = picker.index
@@ -717,10 +742,11 @@ class LiveView:
         picker.top = max(0, min(picker.top, max(len(shown) - room, 0)))
         for i, choice in enumerate(shown[picker.top : picker.top + room], picker.top):
             here = i == picker.index
+            pad = " " * max(label_w - width(choice.label), 0)
             lines.append(" " + p.fit([
                 (" › " if here else "   ", t.ACCENT),
                 (choice.label, t.bold(t.TEXT) if here else t.TEXT),
-                ("   " + choice.detail, t.MUTED),
+                (pad + "   " + choice.detail, t.MUTED),
             ], cols - 2))  # fmt: skip
         if not shown:
             lines.append(" " + p.fit([("   nothing matches", t.MUTED)], cols - 2))
@@ -756,7 +782,8 @@ class LiveView:
         narrow_help = HELP_TMUX_NARROW if has_tmux else HELP_NARROW
         help_line = wide_help if len(wide_help) <= room else narrow_help
         if self.picker is not None:
-            help_line, where = (HELP_FOLDERS if self.picker.browse else HELP_PICK), ""
+            folders = HELP_FOLDERS if self.picker.browsing else HELP_RECENT
+            help_line, where = (folders if self.picker.browse else HELP_PICK), ""
         message = (self.flash, t.fg(222)) if flashing else (help_line, t.MUTED)
         text = " " + p.fit([message], room)  # cut to fit, never wrapped
         if where:

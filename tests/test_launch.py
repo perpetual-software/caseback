@@ -133,24 +133,36 @@ def test_a_started_command_is_quoted_and_keeps_its_pane_open_on_failure(
     assert tmux_module.shell_line(["claude"]) is None
 
 
-def test_new_sessions_can_start_in_folders_inside_the_ones_you_use(
-    fake_claude: FakeClaude, work: Path
-) -> None:
-    for name in ("api", "web", ".git"):
+def test_recent_folders_are_just_the_ones_you_used(fake_claude: FakeClaude, work: Path) -> None:
+    for name in ("api", "web"):
         (work / "alpha" / name).mkdir()
     conversation(fake_claude, 1, work / "alpha", [started(work / "alpha")])
     launcher = Launcher([ClaudeCode(root=fake_claude.root)], home=str(work), here="/nowhere")
-    labels = [c.label for c in launcher.new()]
-    assert labels == ["~/alpha", "~/alpha/api", "~/alpha/web"]  # no hidden ones
+    assert [c.label for c in launcher.new()] == ["~/alpha"]  # not every folder inside it
 
 
-def test_a_typed_path_lists_the_folders_in_it(work: Path) -> None:
+def test_browsing_lists_one_folder_by_name(fake_claude: FakeClaude, work: Path) -> None:
     (work / "alpha" / "api").mkdir()
-    launcher = Launcher([ClaudeCode(root=work / "none")], home=str(work), here="/nowhere")
-    assert [c.label for c in launcher.browse("~/")] == ["~", "~/alpha", "~/beta"]
-    assert [c.label for c in launcher.browse("~/AL")] == ["~/alpha"]
-    assert [c.label for c in launcher.browse(f"{work}/alpha/")] == ["~/alpha", "~/alpha/api"]
+    (work / "alpha" / ".git").mkdir()
+    conversation(fake_claude, 1, work / "alpha", [started(work / "alpha")])
+    launcher = Launcher([ClaudeCode(root=fake_claude.root)], home=str(work), here=str(work))
+    launcher.new()  # notes which folders you've used
+    shown = launcher.browse("~/")
+    assert [c.label for c in shown] == ["./", "alpha/", "beta/"]
+    assert [c.cwd for c in shown] == [str(work), str(work / "alpha"), str(work / "beta")]
+    assert shown[0].detail == "start here"
+    assert shown[1].detail.startswith("used ")
+    assert [c.label for c in launcher.browse("~/AL")] == ["alpha/"]
+    assert [c.label for c in launcher.browse(f"{work}/alpha/")] == ["./", "api/"]  # no hidden
     assert launcher.browse("~/nothing/here/") == []
+
+
+def test_going_up_a_folder(work: Path) -> None:
+    launcher = Launcher([ClaudeCode(root=work / "none")], home=str(work), here=str(work))
+    assert launcher.folder_path(str(work / "alpha")) == "~/alpha/"
+    assert launcher.up("~/alpha/") == "~/"
+    assert launcher.up("~/alpha/ap") == "~/"  # what was typed after it goes too
+    assert launcher.up("/") == "/"
 
 
 class Starter(ClaudeCode):

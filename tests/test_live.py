@@ -669,24 +669,39 @@ def test_without_tmux_enter_says_once_why_it_shows_details() -> None:
     assert view.flash == ""  # once is enough
 
 
-def test_tab_opens_the_selected_folder_in_the_new_session_picker(tmp_path: Path) -> None:
+def test_n_browses_folders_from_where_caseback_started(tmp_path: Path) -> None:
     (tmp_path / "repo" / "src").mkdir(parents=True)
+    (tmp_path / "other").mkdir()
     view = launch_view()
-    launcher = Launcher([], home=str(tmp_path), here=str(tmp_path))
+    launcher = Launcher([], home=str(tmp_path), here=str(tmp_path / "repo"))
 
-    def choices(folders: Sequence[tuple[str, str]]) -> list[Choice]:
-        return [Choice(f"~{cwd[len(str(tmp_path)) :]}", n, cwd, ("sh",)) for cwd, n in folders]
+    def choices(folders: Sequence[tuple[str, str]], label: str = "") -> list[Choice]:
+        return [Choice(label or cwd, n, cwd, ("sh",)) for cwd, n in folders]
 
     launcher.choices = choices  # type: ignore[method-assign]
     view.launcher = launcher
     press(view, "n")
-    for key in "~/re":
+    picker = view.picker
+    assert picker is not None
+    assert picker.typed == "~/repo/"  # where caseback started
+    assert [c.label for c in picker.shown] == ["./", "src/"]
+    press(view, "left")  # up
+    assert picker.typed == "~/"
+    assert [c.label for c in picker.shown] == ["./", "other/", "repo/"]
+    for key in "re":  # narrows this folder
         press(view, key)
-    assert view.picker is not None
-    assert [c.label for c in view.picker.shown] == ["~/repo"]
-    press(view, "\t")
-    assert view.picker.typed == "~/repo/"
-    assert [c.label for c in view.picker.shown] == ["~/repo", "~/repo/src"]
+    assert [c.label for c in picker.shown] == ["repo/"]
+    press(view, "right")  # into it
+    assert picker.typed == "~/repo/"
+    press(view, "\x7f")  # Backspace on a folder: up too
+    assert picker.typed == "~/"
+    press(view, "\t")  # Tab opens like →; on ./ it stays
+    assert picker.typed == "~/"
+    press(view, "\x12")  # Ctrl-R: recent folders
+    assert picker.typed == ""
+    assert not picker.browsing
+    press(view, "\x12")  # and back to browsing where caseback started
+    assert picker.typed == "~/repo/"
     press(view, "down")
     press(view, "\r")
     assert view.start_with is not None

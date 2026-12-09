@@ -144,8 +144,13 @@ window of its own and takes your terminal there ([why](#work-from-one-screen-tmu
 
 In the `n` and `r` lists, type to narrow the list, use `↑` `↓` (or `Ctrl-N` `Ctrl-P`) to
 choose, `Enter` to start, `Backspace` to delete what you typed (`Ctrl-W` a word, `Ctrl-U`
-all of it) and `Esc` to cancel. In the `n` list you can also type a
-path, and `Tab` opens the selected folder.
+all of it) and `Esc` to cancel.
+
+`n` opens on the folders inside the one caseback started in. `→` (or `Tab`) opens the
+selected folder, `←` (or `Backspace`) goes up, and `Enter` starts the session in the selected
+folder; `./` is the folder you're in. Typing narrows the folders shown, and a path such as
+`~/Code/` jumps there. Folders you've used say when. `Ctrl-R` switches to just the folders
+you've used recently, and back.
 
 Cards stay in place while you move between them. caseback re-sorts them 20 seconds after
 your last key press, or when you come back from a session, so whoever needs you most is on

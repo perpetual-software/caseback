@@ -36,12 +36,13 @@ class Launcher:
         self.home = home
         self.here = here  # the folder caseback was started in
         self._starters: list[Agent] | None = None  # worked out once per `new`
+        self._used: dict[str, float] = {}  # folder -> when last used, as of `new`
 
     def new(self) -> list[Choice]:
-        """Folders to start a session in.
+        """The folders you've used with any agent, most recent first (`n`, then Ctrl-R).
 
-        Where you started caseback, then the folders you've used with any agent,
-        most recent first, then the folders inside those (your repos, usually).
+        Where you started caseback comes first. Also notes when each was used, for
+        `browse` to show.
         """
         self._starters = None  # which agents you've used lately may have changed
         now = time.time()
@@ -49,24 +50,42 @@ class Launcher:
         for agent in self.agents:
             for c in agent.recent(RECENT_FOLDERS):
                 used[c.cwd] = max(used.get(c.cwd, 0.0), c.last_active)
+        self._used = used
         folders: list[tuple[str, str]] = [(self.here, "where caseback started")]
         by_use = sorted(used, key=lambda cwd: used[cwd], reverse=True)
-        folders += [(cwd, f"used {duration(max(now - used[cwd], 0))} ago") for cwd in by_use]
-        for cwd in by_use:
-            if cwd != self.home:  # everything under your home folder is too much; type ~/
-                folders += [(child, "") for child in subfolders(cwd)]
+        folders += [(cwd, self._when_used(cwd, now)) for cwd in by_use]
         return self.choices(folders)
 
     def browse(self, typed: str) -> list[Choice]:
-        """Folders matching a path being typed: `~/Code/` lists what's in ~/Code."""
+        """The folders in a typed path: `~/Code/` lists what's in ~/Code, `~/Code/pe` the
+        ones there starting with "pe". Each is labelled by its name; `./` is the folder
+        itself, to start a session right there."""
         path = typed.replace("~", self.home, 1) if typed.startswith("~") else typed
         base, _, prefix = path.rpartition("/")
         base = base or "/"
-        folders = []
-        if not prefix and Path(path).is_dir():
-            folders.append((path.rstrip("/") or "/", "this folder"))
-        folders += [(child, "") for child in subfolders(base, prefix)]
-        return self.choices(folders)
+        now = time.time()
+        out = []
+        if not prefix and Path(base).is_dir():
+            out += self.choices([(base, "start here")], label="./")
+        for child in subfolders(base, prefix):
+            out += self.choices(
+                [(child, self._when_used(child, now))], label=f"{Path(child).name}/"
+            )
+        return out
+
+    def folder_path(self, cwd: str) -> str:
+        """A folder as typed into the picker to browse it: `~/Code/`."""
+        return short_home(cwd, self.home).rstrip("/") + "/"
+
+    def up(self, typed: str) -> str:
+        """The typed path of the folder above the one being browsed."""
+        path = typed.replace("~", self.home, 1) if typed.startswith("~") else typed
+        base = path.rpartition("/")[0] or "/"
+        return self.folder_path(str(Path(base).parent))
+
+    def _when_used(self, cwd: str, now: float) -> str:
+        last = self._used.get(cwd)
+        return f"used {duration(max(now - last, 0))} ago" if last else ""
 
     def starters(self) -> list[Agent]:
         """Agents that can start a session, the one used most recently first."""
@@ -81,7 +100,7 @@ class Launcher:
         latest = {a.id: max((c.last_active for c in a.recent(1)), default=0.0) for a in able}
         return sorted(able, key=lambda a: -latest[a.id])
 
-    def choices(self, folders: Sequence[tuple[str, str]]) -> list[Choice]:
+    def choices(self, folders: Sequence[tuple[str, str]], label: str = "") -> list[Choice]:
         """One choice per folder, without repeats, to start the first starter in.
 
         With several agents, `agents_in` offers them all once a folder is chosen.
@@ -97,8 +116,8 @@ class Launcher:
             if command is None or cwd in seen or not Path(cwd).is_dir():
                 continue
             seen.add(cwd)
-            label = short_home(cwd, self.home)
-            out.append(Choice(label, note, cwd, tuple(command), agent.env, agent.id))
+            shown = label or short_home(cwd, self.home)
+            out.append(Choice(shown, note, cwd, tuple(command), agent.env, agent.id))
         return out
 
     def agents_in(self, folder: Choice) -> list[Choice]:
