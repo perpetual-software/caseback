@@ -171,7 +171,8 @@ agent whose adapter reports it.
 **Getting there.** Start `caseback` while tmux is running and it opens in a tmux window of
 its own, in the tmux session you used last, and takes your terminal there. You can leave
 tmux at any time with `Ctrl-b d` (*detach*): everything keeps running, and `caseback` takes
-you back. If caseback is already running in tmux, `caseback` goes back to it rather than
+you back. Quitting with `q` does the same: you're back in the terminal you started from, and
+the sessions keep running in tmux. If caseback is already running in tmux, `caseback` goes back to it rather than
 opening another. `--here` keeps caseback in the terminal you started it from.
 
 **In and out.** Select a session and press `Enter`. Its pane moves onto the right half of
@@ -191,7 +192,8 @@ why.
 Starting a session from outside tmux moves caseback into tmux first, starting tmux if it
 isn't running. With no sessions running, caseback says how to start one.
 
-**Nothing is closed** unless you close it with `X`. Sessions keep running when you leave them, when caseback moves them
+**Nothing is closed** unless you close it with `X`. Sessions keep running when you leave
+them, when caseback moves them
 out of the way (each goes to a tmux window of its own, named after it), and when you quit
 caseback (its window is then named after the session left in it).
 

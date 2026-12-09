@@ -26,6 +26,9 @@ All notable changes to caseback are listed here. The format follows
   narrows the list. Folders show by name, with when you last used them. `Ctrl-R` lists the
   folders you've used recently. Before, `n` listed every folder inside every one you'd
   used, which grew long.
+- If caseback took your terminal into tmux, `q` takes it back out (detaches), so quitting
+  leaves you in the terminal you started from, not in tmux. Sessions keep running there.
+  Started inside tmux yourself, `q` just quits as before.
 - Cards and the header no longer count errors.
 - A tmux pane caseback opened closes with its session when the session was asked to stop
   (`X`, or SIGHUP), rather than saying it ended with an error. After a crash or any other
