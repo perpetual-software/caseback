@@ -24,6 +24,7 @@ def session_json(s: Session) -> dict[str, Any]:
         "cwd": s.cwd,
         "status": s.status.value,
         "reported_status": s.raw_status,
+        "waiting_for": s.waiting_for.value if s.waiting_for else None,
         "alive": s.alive,
         "started_at": s.started_at,
         "status_since": s.status_since,
@@ -50,6 +51,7 @@ def session_json(s: Session) -> dict[str, Any]:
             "last_action": a.last_action,
             "waiting_on": a.waiting_on,
             "agents_running": a.agents_running,
+            "background_agents": a.background_agents,
             "recap": a.recap,
         }
     return d

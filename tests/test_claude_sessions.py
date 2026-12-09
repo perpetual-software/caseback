@@ -9,9 +9,9 @@ from caseback.agents.base import AgentOptions
 from caseback.agents.claude import ClaudeCode
 from caseback.agents.claude.sessions import config_dir, encode_cwd
 from caseback.agents.process import pid_alive
-from caseback.model import Status, sort_sessions
+from caseback.model import Status, WaitReason, sort_sessions
 
-from conftest import NOW, FakeClaude, prompt, tool_use
+from conftest import NOW, FakeClaude, prompt, tool_result, tool_use
 
 
 def source(fake: FakeClaude, **kwargs: bool) -> ClaudeCode:
@@ -42,9 +42,72 @@ def test_reads_a_session_and_its_transcript(fake_claude: FakeClaude) -> None:
 
 
 def test_idle_with_an_unanswered_tool_call_means_waiting(fake_claude: FakeClaude) -> None:
+    """Older versions report "idle" at a permission prompt."""
     fake_claude.session(1, "a", "/w", status="idle")
     fake_claude.transcript("/w", "a", [tool_use("t1", "Bash", {"command": "deploy"})])
-    assert by_pid(fake_claude) == {1: Status.WAITING}
+    [s] = source(fake_claude).sessions(NOW)
+    assert (s.status, s.waiting_for) == (Status.WAITING, WaitReason.PERMISSION)
+
+
+ASK = {"questions": [{"question": "Tea or coffee?"}]}
+
+
+@pytest.mark.parametrize(
+    ("waiting_for", "pending", "reason", "shown"),
+    [
+        # what Claude Code writes, as seen in a live session
+        ("permission prompt", ("Bash", {"command": "deploy"}), WaitReason.PERMISSION,
+         "Bash: deploy"),
+        ("input needed", ("AskUserQuestion", ASK), WaitReason.QUESTION, "Tea or coffee?"),
+        # the question may not be in the transcript yet; the file still says why
+        ("input needed", None, WaitReason.QUESTION, ""),
+        # an unanswered call that isn't what the session waits on is not shown
+        ("input needed", ("Bash", {"command": "sleep 600"}), WaitReason.QUESTION, ""),
+        # plan approval is recognised from the call, whatever the file says
+        ("dialog open", ("ExitPlanMode", {"plan": "Ship it"}), WaitReason.PLAN, "Ship it"),
+        ("dialog open", None, WaitReason.INPUT, ""),
+        ("", None, WaitReason.INPUT, ""),
+    ],
+)  # fmt: skip
+def test_why_a_session_is_waiting(
+    fake_claude: FakeClaude,
+    waiting_for: str,
+    pending: tuple[str, dict[str, object]] | None,
+    reason: WaitReason,
+    shown: str,
+) -> None:
+    fake_claude.session(1, "a", "/w", status="waiting", waitingFor=waiting_for)
+    records = [prompt("go", at=NOW - 100)]
+    if pending:
+        records.append(tool_use("t1", *pending))
+    fake_claude.transcript("/w", "a", records)
+    [s] = source(fake_claude).sessions(NOW)
+    assert (s.status, s.waiting_for) == (Status.WAITING, reason)
+    assert s.activity is not None
+    assert s.activity.waiting_on == shown
+
+
+def test_waiting_without_a_transcript_still_says_why(fake_claude: FakeClaude) -> None:
+    fake_claude.session(1, "a", "/w", status="waiting", waitingFor="permission prompt")
+    [s] = source(fake_claude).sessions(NOW)
+    assert (s.status, s.waiting_for, s.activity) == (Status.WAITING, WaitReason.PERMISSION, None)
+
+
+def test_idle_with_background_agents_still_working_is_busy(fake_claude: FakeClaude) -> None:
+    fake_claude.session(1, "a", "/w", status="idle")
+    launched = "Async agent launched successfully.\nagentId: a1b2c3"
+    fake_claude.transcript(
+        "/w",
+        "a",
+        [
+            tool_use("bg", "Agent", {"description": "survey"}, at=NOW - 50),
+            tool_result("bg", content=launched, at=NOW - 49),
+        ],
+    )
+    [s] = source(fake_claude).sessions(NOW)
+    assert (s.status, s.raw_status, s.waiting_for) == (Status.BUSY, "idle", None)
+    assert s.activity is not None
+    assert s.activity.background_agents == 1
 
 
 def test_status_mapping(fake_claude: FakeClaude) -> None:

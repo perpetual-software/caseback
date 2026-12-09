@@ -24,9 +24,12 @@ def test_demo_json_has_a_stable_shape(capsys: pytest.CaptureFixture[str]) -> Non
     data = json.loads(capsys.readouterr().out)
     assert data["schema_version"] == 1
     assert data["watching"] == ["Claude Code (demo)"]
-    assert [s["status"] for s in data["sessions"]] == ["waiting", "busy", "busy", "idle", "new"]
-    assert data["sessions"][0]["activity"]["waiting_on"] == "Bash: ./deploy.sh staging"
-    assert data["sessions"][4]["activity"] is None
+    sessions = data["sessions"]
+    assert [s["status"] for s in sessions] == ["waiting", "waiting", "busy", "busy", "idle", "new"]
+    assert [s["waiting_for"] for s in sessions[:3]] == ["question", "permission", None]
+    assert sessions[1]["activity"]["waiting_on"] == "Bash: ./deploy.sh staging"
+    assert [s["activity"]["background_agents"] for s in sessions[2:4]] == [2, 0]
+    assert sessions[5]["activity"] is None
     [limits] = data["usage_limits"]
     assert [w["label"] for w in limits["windows"]] == ["5h", "week"]
     assert data["problems"] == {}

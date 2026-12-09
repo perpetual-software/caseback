@@ -12,6 +12,7 @@ leave them out.
 from __future__ import annotations
 
 from collections import Counter, deque
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Literal
@@ -32,6 +33,15 @@ class Status(StrEnum):
 
 # How sessions are ordered on screen: the ones that need you first.
 STATUS_ORDER = {s: i for i, s in enumerate(Status)}
+
+
+class WaitReason(StrEnum):
+    """What a waiting session needs from the user."""
+
+    PERMISSION = "permission"  # approve or refuse a tool call
+    QUESTION = "question"  # answer a question the agent asked
+    PLAN = "plan"  # approve a plan before the agent starts
+    INPUT = "input"  # something else, or the agent didn't say
 
 
 @dataclass(frozen=True)
@@ -69,8 +79,9 @@ class Activity:
     last_prompt: str = ""
     last_prompt_at: float = 0.0
     last_action: str = ""
-    waiting_on: str = ""  # what the session needs the user for
-    agents_running: int = 0  # sub-agents working for this session
+    waiting_on: str = ""  # the call or question the session is waiting on, if known
+    agents_running: int = 0  # sub-agents working for this session, including background ones
+    background_agents: int = 0  # of those, how many run on after the session's turn ends
     recap: str = ""  # the agent's own summary of the session, if it writes one
     recap_at: float = 0.0
     tool_calls_per_minute: Counter[int] = field(default_factory=Counter)  # epoch minute -> calls
@@ -106,6 +117,7 @@ class Session:
     entrypoint: str = ""  # how it was started, if not from a terminal (e.g. an IDE)
     version: str = ""  # the agent's version
     title: str = ""
+    waiting_for: WaitReason | None = None  # set when `status` is WAITING and the reason is known
     activity: Activity | None = None
 
     @property
@@ -148,6 +160,19 @@ class Snapshot:
     problems: dict[str, str] = field(default_factory=dict)  # agent name -> what went wrong
 
 
-def sort_sessions(sessions: list[Session]) -> list[Session]:
-    """Sessions that need attention first, then newest first."""
-    return sorted(sessions, key=lambda s: (STATUS_ORDER[s.status], -s.started_at))
+def sort_sessions(sessions: list[Session], done: Collection[str] = ()) -> list[Session]:
+    """Sessions that need attention first.
+
+    Waiting sessions come first, the longest wait first. Next come the keys in
+    `done`: sessions a viewer saw finish but hasn't looked at yet, the longest
+    unseen first. Everything else follows by state, newest first.
+    """
+
+    def rank(s: Session) -> tuple[int, float]:
+        if s.status is Status.WAITING:
+            return (0, s.status_since)
+        if s.key in done and s.status is Status.IDLE:
+            return (1, s.status_since)
+        return (2 + STATUS_ORDER[s.status], -s.started_at)
+
+    return sorted(sessions, key=rank)

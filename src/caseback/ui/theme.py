@@ -36,6 +36,8 @@ STATUS_STYLE: dict[Status, tuple[str, str]] = {  # colour, glyph
     Status.EXITED: (fg(203), "✕"),
     Status.OTHER: (fg(110), "?"),
 }
+# an idle session that finished while you were watching caseback and that you haven't looked at
+DONE_STYLE = (fg(85), "✓")
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 SPARK_GLYPHS = " ▁▂▃▄▅▆▇█"
 SPARK_RAMP = (24, 30, 31, 37, 38, 44, 45, 51)  # one cyan ramp, dim to bright

@@ -88,7 +88,10 @@ class ExampleAgent(Agent):
 
 Fill in as much of `Activity` as the agent records: last prompt, current action, tool
 calls, edited files, tokens, context size. Anything you leave at its default is left off
-the card. If the agent has account-wide limits, return them from `usage_limits()`. If it
+the card. When a session waits on the user, set `Session.waiting_for` to say why
+(`WaitReason.PERMISSION`, `QUESTION`, `PLAN` or `INPUT`) and put the call or question in
+`Activity.waiting_on`. If the agent's turn has ended but its sub-agents carry on in the
+background, report `Status.BUSY` and count them in `Activity.background_agents`. If the agent has account-wide limits, return them from `usage_limits()`. If it
 needs its own command, for example a hook the agent calls, return it from `commands()`.
 Users run it as `caseback <id> <command>`.
 

@@ -10,11 +10,20 @@ agent and the snapshot tests stable.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime, tzinfo
 
 from caseback import __version__
-from caseback.model import Activity, Session, Snapshot, Status, UsageLimits
+from caseback.model import (
+    Activity,
+    Session,
+    Snapshot,
+    Status,
+    UsageLimits,
+    WaitReason,
+    sort_sessions,
+)
 from caseback.ui import theme as t
 from caseback.ui.text import (
     Painter,
@@ -31,6 +40,12 @@ from caseback.ui.text import (
 SPARK_MINUTES = 30
 TWO_COLUMNS_FROM = 190  # terminal width at which cards sit side by side
 STALE_LIMITS = 15 * 60
+WAIT_LABELS = {  # what a waiting session needs from you: glyph, words
+    WaitReason.PERMISSION: ("⏸", "needs permission"),
+    WaitReason.QUESTION: ("?", "asks you"),
+    WaitReason.PLAN: ("⏸", "plan to approve"),
+    WaitReason.INPUT: ("⏸", "needs you"),
+}
 
 
 @dataclass
@@ -45,6 +60,7 @@ class Context:
     show_agent: bool = False  # name each session's agent (set when several are on screen)
     selected: str | None = None
     expanded: set[str] = field(default_factory=set)
+    done: Collection[str] = ()  # sessions seen to finish that the viewer hasn't looked at yet
 
     def clock(self, ts: float, fmt: str) -> str:
         return datetime.fromtimestamp(ts, self.tz).strftime(fmt)
@@ -123,8 +139,11 @@ def card(s: Session, cells: int, ctx: Context) -> list[str]:
     if s.status is Status.BUSY:
         glyph = t.SPINNER[ctx.tick % len(t.SPINNER)]
     state = (s.raw_status or "unknown") if s.status is Status.OTHER else s.status.value
+    done = is_done(s, ctx)
+    if done:
+        (colour, glyph), state = t.DONE_STYLE, "done"
     selected = ctx.selected == s.key
-    quiet = s.status in (Status.IDLE, Status.EXITED, Status.NEW, Status.OTHER)
+    quiet = not done and s.status in (Status.IDLE, Status.EXITED, Status.NEW, Status.OTHER)
     border = t.SELECTED if selected else t.BORDER if quiet else colour
     tl, tr, bl, br, h, v = "┏┓┗┛━┃" if selected else "╭╮╰╯─│"
     inner = cells - 4
@@ -141,7 +160,8 @@ def card(s: Session, cells: int, ctx: Context) -> list[str]:
         (title, t.bold(t.TEXT)),
         (" ", ""),
     ]
-    right = [(since, t.MUTED), (f"{h}{tr}", border)]
+    urgent = s.status is Status.WAITING or done  # how long it has been waiting for you
+    right = [(since, t.bold(colour) if urgent else t.MUTED), (f"{h}{tr}", border)]
     fill = cells - sum(width(x) for x, _ in left + right)
     top = p.join([*left, (h * max(fill, 0), border), *right])
 
@@ -171,7 +191,9 @@ def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
     rows: list[Row] = [meta]
 
     if a is None:
-        if s.status is Status.NEW:
+        if s.status is Status.WAITING:
+            rows.append(_waiting_row(s, "", colour))
+        elif s.status is Status.NEW:
             rows.append([("no conversation yet", t.MUTED)])
         else:
             rows.append([("no activity found", t.MUTED)])
@@ -204,7 +226,7 @@ def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
         )
 
     if s.status is Status.WAITING:
-        rows.append([("⏸ needs you  ", t.bold(colour)), (clean(a.waiting_on), t.TEXT)])
+        rows.append(_waiting_row(s, a.waiting_on, colour))
     elif a.last_action:
         if s.status is Status.BUSY and a.last_prompt_at:
             turn = f"turn {duration(ctx.now - a.last_prompt_at)}  "
@@ -220,10 +242,11 @@ def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
 
     flags: list[Seg] = []
     if a.agents_running:
-        plural = "s" if a.agents_running > 1 else ""
-        flags.append(
-            (f"⑂ {a.agents_running} agent{plural}  ", t.bold(t.STATUS_STYLE[Status.WAITING][0]))
-        )
+        n, behind = a.agents_running, a.background_agents
+        text = f"⑂ {n} agent{'s' if n > 1 else ''}"
+        if behind:
+            text += " in the background" if behind == n else f", {behind} in the background"
+        flags.append((f"{text}  ", t.bold(t.STATUS_STYLE[Status.WAITING][0])))
     flags.append((f"✗ {a.errors} err", t.ERROR if a.errors else t.MUTED))
     flags.append(("  ⚙ ", t.TOOL))
     for name, n in a.tools.most_common(6):
@@ -265,6 +288,15 @@ def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
     if s.key in ctx.expanded:
         rows += _expanded_rows(s, a, ctx)
     return rows
+
+
+def _waiting_row(s: Session, waiting_on: str, colour: str) -> Row:
+    glyph, words = WAIT_LABELS[s.waiting_for or WaitReason.INPUT]
+    return [(f"{glyph} {words}  ", t.bold(colour)), (clean(waiting_on), t.TEXT)]
+
+
+def is_done(s: Session, ctx: Context) -> bool:
+    return s.status is Status.IDLE and s.key in ctx.done
 
 
 def _expanded_rows(s: Session, a: Activity, ctx: Context) -> list[Row]:
@@ -322,12 +354,26 @@ def _when(ts: float, ctx: Context) -> str:
 def header(snap: Snapshot, ctx: Context) -> list[str]:
     p = ctx.painter
     sessions = snap.sessions
+    done = sum(1 for s in sessions if is_done(s, ctx))
     counts = Counter(s.status for s in sessions)
+    counts[Status.IDLE] -= done
     status: list[Seg] = []
+    waiting = [s.status_since for s in sessions if s.status is Status.WAITING]
+    if waiting:
+        colour, glyph = t.STATUS_STYLE[Status.WAITING]
+        status += [
+            (f"{glyph} {len(waiting)}", t.bold(colour)),
+            (" need you · ", t.MUTED),
+            (f"longest {duration(ctx.now - min(waiting))}", t.bold(colour)),
+            ("  ", ""),
+        ]
+    if done:
+        colour, glyph = t.DONE_STYLE
+        status += [(f"{glyph} {done}", t.bold(colour)), (" done  ", t.MUTED)]
     for st in Status:
-        if counts[st]:
+        if counts[st] and st is not Status.WAITING:
             colour, glyph = t.STATUS_STYLE[st]
-            status += [(f"{glyph} {counts[st]}", t.bold(colour)), (f" {st.value}   ", t.MUTED)]
+            status += [(f"{glyph} {counts[st]}", t.bold(colour)), (f" {st.value}  ", t.MUTED)]
     if not sessions:
         status = [("no running sessions", t.MUTED)]
     clock = ctx.clock(ctx.now, "%H:%M:%S")
@@ -358,7 +404,7 @@ def header(snap: Snapshot, ctx: Context) -> list[str]:
 
 # ── frame ───────────────────────────────────────────────────────────────────
 def build(snap: Snapshot, ctx: Context) -> Frame:
-    sessions = snap.sessions
+    sessions = sort_sessions(snap.sessions, ctx.done)
     names = {s.agent_name for s in sessions} | {lim.agent_name for lim in snap.limits}
     ctx.show_agent = ctx.show_agent or len(names) > 1
     body: list[str] = []

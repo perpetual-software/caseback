@@ -9,17 +9,27 @@ from __future__ import annotations
 from collections import Counter
 
 from caseback.agents.base import Agent, AgentOptions
-from caseback.model import Activity, Event, LimitWindow, Session, Status, Tokens, UsageLimits
+from caseback.model import (
+    Activity,
+    Event,
+    LimitWindow,
+    Session,
+    Status,
+    Tokens,
+    UsageLimits,
+    WaitReason,
+)
 
 AGENT_ID = "demo"
 AGENT_NAME = "Claude Code (demo)"
+DOCS_FINISH_AFTER = 6.0  # seconds into the demo when the docs session finishes its turn
 
-_BUSY_STEPS = (
-    "Read: src/checkout/cart.ts",
-    "Edit: src/checkout/cart.ts",
-    "Bash: npm test -- checkout",
-    "Grep: applyDiscount",
-    "Edit: src/pricing/client.ts",
+_BUSY_STEPS = (  # what the docs session does while it works
+    "Read: CHANGELOG.md",
+    "Edit: guides/upgrade-v2.md",
+    "Grep: BREAKING",
+    "Read: src/config/schema.py",
+    "Edit: guides/upgrade-v2.md",
 )
 
 
@@ -73,18 +83,42 @@ def _activity(
 
 
 def sessions(now: float, home: str, started: float | None = None, tick: int = 0) -> list[Session]:
-    """Five sessions that show off every state. `started` anchors the timers in live mode."""
+    """Six sessions that show off every state. `started` anchors the timers in live mode.
+
+    The docs session finishes its turn `DOCS_FINISH_AFTER` seconds in, so the
+    live demo shows a session turning done.
+    """
     t0 = started or now
     src = f"{home}/src"
 
-    waiting = Session(
+    question = Session(
         agent=AGENT_ID, agent_name=AGENT_NAME,
-        session_id="5f0c2a7e-demo-0001", pid=41207, cwd=f"{src}/payments-api",
-        status=Status.WAITING, raw_status="idle", alive=True,
-        started_at=t0 - 2 * 3600 - 840, status_since=t0 - 75,
-        title="Add rate limiting to the public API",
+        session_id="c27e88b1-demo-0001", pid=41502, cwd=f"{src}/ledger",
+        status=Status.WAITING, raw_status="waiting", alive=True,
+        started_at=t0 - 19 * 60, status_since=t0 - 4 * 60 - 10,
+        title="Find the flaky integration test", waiting_for=WaitReason.QUESTION,
     )  # fmt: skip
-    waiting.activity = _activity(
+    question.activity = _activity(
+        t0, model="claude-sonnet-5-5", branch="main", context=61_000, peak=61_000,
+        tools={"Bash": 22, "Read": 17, "Grep": 6}, errors=5, files=[],
+        turns=[52_000], prompt="tests/integration/test_settlement.py fails about one run in ten. "
+        "Find out why", prompt_ago=8 * 60 + 40,
+        action="Bash: pytest tests/integration/test_settlement.py -x --count 20",
+        out=38_000, cache_read=2_100_000, cache_write=150_000,
+        busy_minutes=(0, 0, 0, 0, 4, 6, 3, 5, 2, 1),
+    )  # fmt: skip
+    question.activity.waiting_on = (
+        "The test races the settlement clock. Fix the race now, or quarantine the test first?"
+    )
+
+    permission = Session(
+        agent=AGENT_ID, agent_name=AGENT_NAME,
+        session_id="5f0c2a7e-demo-0002", pid=41207, cwd=f"{src}/payments-api",
+        status=Status.WAITING, raw_status="waiting", alive=True,
+        started_at=t0 - 2 * 3600 - 840, status_since=t0 - 75,
+        title="Add rate limiting to the public API", waiting_for=WaitReason.PERMISSION,
+    )  # fmt: skip
+    permission.activity = _activity(
         t0, model="claude-opus-5-5", branch="feat/rate-limits", context=148_000, peak=152_000,
         tools={"Read": 61, "Edit": 24, "Bash": 19, "Grep": 12, "Write": 3}, errors=2,
         files=["src/middleware/ratelimit.py", "tests/test_ratelimit.py", "src/settings.py"],
@@ -93,66 +127,73 @@ def sessions(now: float, home: str, started: float | None = None, tick: int = 0)
         action="Bash: ./deploy.sh staging", out=212_000, cache_read=18_400_000,
         cache_write=640_000, busy_minutes=(0, 0, 3, 6, 4, 8, 5, 2, 7, 9, 4, 3, 1),
     )  # fmt: skip
-    waiting.activity.waiting_on = "Bash: ./deploy.sh staging"
+    permission.activity.waiting_on = "Bash: ./deploy.sh staging"
 
-    busy = Session(
+    finished = now >= t0 + DOCS_FINISH_AFTER
+    docs = Session(
         agent=AGENT_ID, agent_name=AGENT_NAME,
-        session_id="9b31d4c0-demo-0002", pid=41388, cwd=f"{src}/storefront",
-        status=Status.BUSY, raw_status="busy", alive=True,
-        started_at=t0 - 47 * 60, status_since=t0 - 6 * 60 - 12,
+        session_id="e4a6f019-demo-0003", pid=40991, cwd=f"{src}/docs",
+        status=Status.IDLE if finished else Status.BUSY,
+        raw_status="idle" if finished else "busy", alive=True,
+        started_at=t0 - 5 * 3600,
+        status_since=t0 + DOCS_FINISH_AFTER if finished else t0 - 4 * 60 - 30,
+        title="Write the v2 upgrade guide",
+    )  # fmt: skip
+    docs.activity = _activity(
+        t0, model="claude-opus-5-5", branch="docs/v2-upgrade", context=96_000, peak=120_000,
+        tools={"Read": 40, "Write": 6, "Edit": 15, "WebFetch": 4}, errors=0,
+        files=["guides/upgrade-v2.md", "guides/index.md"], turns=[80_000, 66_000, 142_000],
+        prompt="Turn the v2 changelog into an upgrade guide with a before/after example for "
+        "each breaking change", prompt_ago=4 * 60 + 30,
+        action=_BUSY_STEPS[(tick // 25) % len(_BUSY_STEPS)], out=74_000,
+        cache_read=5_300_000, cache_write=410_000, busy_minutes=(3, 5, 4, 2, 6),
+    )  # fmt: skip
+    if finished:
+        a = docs.activity
+        a.last_action = "said: The guide is ready for review in guides/upgrade-v2.md."
+        a.turn_durations_ms.append(int((4 * 60 + 30 + DOCS_FINISH_AFTER) * 1000))
+        a.last_turn_end = a.recap_at = t0 + DOCS_FINISH_AFTER
+        a.recap = (
+            "Drafted the v2 upgrade guide with an example for each of the 7 breaking changes. "
+            "Next: check the config migration table with the API team."
+        )
+
+    background = Session(
+        agent=AGENT_ID, agent_name=AGENT_NAME,
+        session_id="9b31d4c0-demo-0004", pid=41388, cwd=f"{src}/storefront",
+        status=Status.BUSY, raw_status="idle", alive=True,
+        started_at=t0 - 47 * 60, status_since=t0 - 2 * 60 - 12,
         title="Move checkout to the new pricing service",
     )  # fmt: skip
-    busy.activity = _activity(
+    background.activity = _activity(
         t0, model="claude-opus-5-5", branch="pricing-v2", context=412_000, peak=430_000,
         tools={"Read": 88, "Edit": 41, "Bash": 33, "Agent": 4, "Grep": 27, "Glob": 9}, errors=0,
         files=["src/pricing/client.ts", "src/checkout/cart.ts", "src/checkout/summary.tsx",
                "src/checkout/cart.test.ts"],
         turns=[210_000, 184_000], prompt="Switch checkout over to the pricing service and keep "
         "the old discount rules behind a flag", prompt_ago=6 * 60 + 12,
-        action=_BUSY_STEPS[(tick // 25) % len(_BUSY_STEPS)], out=156_000, cache_read=9_700_000,
+        action="Agent: Check every page that still uses the old discount rules",
+        out=156_000, cache_read=9_700_000,
         cache_write=880_000, busy_minutes=(7, 9, 12, 8, 11, 6, 10, 13, 9, 7, 4, 8, 6, 5, 3, 2),
     )  # fmt: skip
-    busy.activity.agents_running = 2
+    background.activity.agents_running = background.activity.background_agents = 2
 
-    tests = Session(
+    parked = Session(
         agent=AGENT_ID, agent_name=AGENT_NAME,
-        session_id="c27e88b1-demo-0003", pid=41502, cwd=f"{src}/ledger",
-        status=Status.BUSY, raw_status="busy", alive=True,
-        started_at=t0 - 19 * 60, status_since=t0 - 2 * 60 - 40,
-        title="Find the flaky integration test",
-    )  # fmt: skip
-    tests.activity = _activity(
-        t0, model="claude-sonnet-5-5", branch="main", context=61_000, peak=61_000,
-        tools={"Bash": 22, "Read": 17, "Grep": 6}, errors=5, files=[],
-        turns=[52_000], prompt="tests/integration/test_settlement.py fails about one run in ten. "
-        "Find out why", prompt_ago=2 * 60 + 40,
-        action="Bash: pytest tests/integration/test_settlement.py -x --count 20",
-        out=38_000, cache_read=2_100_000, cache_write=150_000,
-        busy_minutes=(4, 6, 3, 5, 2, 1),
-    )  # fmt: skip
-
-    idle = Session(
-        agent=AGENT_ID, agent_name=AGENT_NAME,
-        session_id="e4a6f019-demo-0004", pid=40991, cwd=f"{src}/docs",
+        session_id="7d1b5e90-demo-0005", pid=39874, cwd=f"{src}/search",
         status=Status.IDLE, raw_status="idle", alive=True,
-        started_at=t0 - 5 * 3600, status_since=t0 - 23 * 60,
-        title="Write the v2 upgrade guide",
+        started_at=t0 - 26 * 3600, status_since=t0 - 2 * 3600 - 300,
+        title="Tune the search ranking weights",
     )  # fmt: skip
-    idle.activity = _activity(
-        t0, model="claude-opus-5-5", branch="docs/v2-upgrade", context=96_000, peak=120_000,
-        tools={"Read": 40, "Write": 6, "Edit": 15, "WebFetch": 4}, errors=0,
-        files=["guides/upgrade-v2.md", "guides/index.md"], turns=[80_000, 66_000, 142_000, 58_000],
-        prompt="Turn the v2 changelog into an upgrade guide with a before/after example for "
-        "each breaking change", prompt_ago=31 * 60,
-        action="said: The guide is ready for review in guides/upgrade-v2.md.", out=74_000,
-        cache_read=5_300_000, cache_write=410_000, busy_minutes=(),
+    parked.activity = _activity(
+        t0, model="claude-sonnet-5-5", branch="ranking", context=44_000, peak=58_000,
+        tools={"Read": 23, "Edit": 9, "Bash": 14}, errors=1,
+        files=["config/ranking.toml"], turns=[64_000, 91_000],
+        prompt="Try boosting exact title matches and rerun the relevance benchmark",
+        prompt_ago=2 * 3600 + 420,
+        action="said: Exact-title boost of 1.4 wins: NDCG up from 0.71 to 0.78.", out=41_000,
+        cache_read=3_100_000, cache_write=220_000, busy_minutes=(),
     )  # fmt: skip
-    idle.activity.recap = (
-        "Drafted the v2 upgrade guide with an example for each of the 7 breaking changes. "
-        "Next: check the config migration table with the API team."
-    )
-    idle.activity.recap_at = t0 - 23 * 60
-    idle.activity.last_turn_end = t0 - 23 * 60
 
     new = Session(
         agent=AGENT_ID, agent_name=AGENT_NAME,
@@ -161,7 +202,7 @@ def sessions(now: float, home: str, started: float | None = None, tick: int = 0)
         name="infra",
     )  # fmt: skip
 
-    everyone = [waiting, busy, tests, idle, new]
+    everyone = [question, permission, docs, background, parked, new]
     for s in everyone:  # transcripts record absolute paths
         if s.activity:
             s.activity.files = {f"{s.cwd}/{f}": at for f, at in s.activity.files.items()}

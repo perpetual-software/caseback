@@ -6,7 +6,7 @@ from datetime import UTC
 import pytest
 
 from caseback import __version__, demo
-from caseback.model import Event, LimitWindow, Session, Snapshot, Status, UsageLimits
+from caseback.model import Event, LimitWindow, Session, Snapshot, Status, UsageLimits, WaitReason
 from caseback.ui.text import Painter, width
 from caseback.ui.view import Context, build, render
 
@@ -57,9 +57,59 @@ def test_every_line_fills_the_terminal_exactly(cells: int, color: bool) -> None:
 def test_two_columns_on_wide_terminals() -> None:
     sessions = demo_sessions()
     frame = build(snap(sessions, None), context(200))
-    assert frame.spans[sessions[0].key][0] == frame.spans[sessions[1].key][0]
+    first, second = frame.order[:2]
+    assert frame.spans[first][0] == frame.spans[second][0]
     narrow = build(snap(sessions, None), context(120))
-    assert narrow.spans[sessions[1].key][0] > narrow.spans[sessions[0].key][1]
+    assert narrow.spans[second][0] > narrow.spans[first][1]
+
+
+def test_header_counts_who_needs_you_and_the_longest_wait() -> None:
+    first = render(snap(demo_sessions()), context(120)).splitlines()[0]
+    assert "◆ 2 need you · longest 4m10s" in first
+    assert "● 2 busy" in first
+    assert "done" not in first
+
+
+def test_a_session_seen_to_finish_is_done_until_looked_at() -> None:
+    sessions = demo.sessions(NOW + 30, HOME, started=NOW)  # the docs session has finished
+    docs = next(s for s in sessions if s.title == "Write the v2 upgrade guide")
+    assert docs.status is Status.IDLE
+    plain = build(snap(sessions), context(120))
+    marked = build(snap(sessions), context(120, done={docs.key}))
+
+    assert "✓ DONE" not in "\n".join(plain.body)
+    assert "✓ DONE Write the v2 upgrade guide" in "\n".join(marked.body)
+    assert "✓ 1 done" in marked.header[0]
+    assert "○ 1 idle" in marked.header[0]  # the parked session; docs isn't counted twice
+    assert marked.order.index(docs.key) == 2  # straight after the two waiting sessions
+    assert plain.order.index(docs.key) > 2
+
+
+@pytest.mark.parametrize(
+    ("reason", "words"),
+    [
+        (WaitReason.PERMISSION, "⏸ needs permission  "),
+        (WaitReason.QUESTION, "? asks you  "),
+        (WaitReason.PLAN, "⏸ plan to approve  "),
+        (WaitReason.INPUT, "⏸ needs you  "),
+        (None, "⏸ needs you  "),
+    ],
+)
+def test_waiting_sessions_say_what_they_need(reason: WaitReason | None, words: str) -> None:
+    s = demo_sessions()[1]
+    s.waiting_for = reason
+    assert words + "Bash: ./deploy.sh staging" in render(snap([s]), context(120))
+    s.activity = None  # no transcript: still says why
+    assert words.rstrip() in render(snap([s]), context(120))
+
+
+def test_background_agents_are_named_as_such() -> None:
+    text = render(snap(demo_sessions()), context(120))
+    assert "⑂ 2 agents in the background" in text
+    s = demo_sessions()[3]
+    assert s.activity is not None
+    s.activity.agents_running, s.activity.background_agents = 3, 1
+    assert "⑂ 3 agents, 1 in the background" in render(snap([s]), context(120))
 
 
 def test_selection_and_details() -> None:
@@ -68,7 +118,7 @@ def test_selection_and_details() -> None:
     text = render(snap(sessions, None), context(100, selected=key, expanded={key}))
     assert "┏━" in text
     assert "recent" in text
-    assert "session 5f0c2a7e-demo-0001" in text
+    assert "session c27e88b1-demo-0001" in text
 
 
 def test_unknown_state_shows_what_the_agent_reported() -> None:
@@ -89,8 +139,8 @@ def test_agents_are_named_only_when_several_are_on_screen() -> None:
     assert "Claude Code (demo)  ~/src" not in render(snap(sessions), context(100))
     sessions[1].agent, sessions[1].agent_name = "other", "Other Agent"
     text = render(snap(sessions, demo.plan_limits(NOW)), context(100))
-    assert "Other Agent  ~/src/storefront" in text
-    assert "Claude Code (demo)  ~/src/payments-api" in text
+    assert "Other Agent  ~/src/payments-api" in text
+    assert "Claude Code (demo)  ~/src/ledger" in text
     assert "◷ Claude Code (demo)" in text  # limits say whose they are
 
 
@@ -103,10 +153,11 @@ def test_no_field_can_inject_escape_sequences() -> None:
     """Every string a source supplies is drawn without its control characters."""
     evil = "x\x1b[2J\x1b]0;owned\x07\x9b31m"
     sessions = demo_sessions()
-    for s in sessions:
+    for i, s in enumerate(sessions):
         for name in ("session_id", "cwd", "raw_status", "name", "entrypoint", "version", "title"):
             setattr(s, name, evil)
-        s.status = Status.OTHER
+        s.status = (Status.OTHER, Status.WAITING, Status.IDLE)[i % 3]  # IDLE ones are done
+        s.waiting_for = WaitReason.QUESTION
         a = s.activity
         if a is None:
             continue
@@ -124,6 +175,7 @@ def test_no_field_can_inject_escape_sequences() -> None:
     )
     for color in (True, False):
         ctx = context(120, color=color, expanded={s.key for s in sessions})
+        ctx.done = {s.key for s in sessions}
         frame = build(hostile, ctx)
         for line in frame.header + frame.body:
             plain = re.sub(r"\x1b\[[0-9;]*m", "", line)  # our own colour codes

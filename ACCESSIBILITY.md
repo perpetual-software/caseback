@@ -10,8 +10,9 @@ barrier.
 - **Keyboard only.** Everything is done with keys; there is no mouse input. The footer
   shows the main keys, and the README lists them all.
 - **Colour is never the only signal.** Each session's state is shown as a word (WAITING,
-  BUSY, IDLE, NEW) and a symbol as well as a colour. Every gauge has its number beside it,
-  for example `148k/200k` or `34%`.
+  DONE, BUSY, IDLE, NEW) and a symbol as well as a colour, and a waiting session says what
+  it needs in words, such as "needs permission" or "asks you". Every gauge has its number
+  beside it, for example `148k/200k` or `34%`.
 - **Colour can be turned off** with `--no-color` or the `NO_COLOR` environment variable.
   Output sent to a pipe or file has no colour.
 - **A sound cue.** `caseback --bell` rings the terminal bell when a session finishes its
