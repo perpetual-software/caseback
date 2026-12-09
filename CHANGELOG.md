@@ -29,6 +29,13 @@ All notable changes to caseback are listed here. The format follows
 - If caseback took your terminal into tmux, `q` takes it back out (detaches), so quitting
   leaves you in the terminal you started from, not in tmux. Sessions keep running there.
   Started inside tmux yourself, `q` just quits as before.
+- Opening a session beside caseback no longer freezes both panes for 6 seconds. tmux
+  doesn't draw a terminal's panes while it shows a status message, and caseback showed one
+  on every jump. caseback's footer now says how to come back instead. Its other tmux
+  messages (when a session needs you while you're in another) last 2 seconds, and typing
+  clears them.
+- caseback draws at once on starting, saying it's loading, rather than a blank screen
+  until the first load ends (seconds, with long Claude Code conversations).
 - Cards and the header no longer count errors.
 - A tmux pane caseback opened closes with its session when the session was asked to stop
   (`X`, or SIGHUP), rather than saying it ended with an error. After a crash or any other

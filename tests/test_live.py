@@ -414,7 +414,9 @@ def test_a_jump_from_inside_tmux_puts_the_session_beside_caseback() -> None:
     assert ["join-pane", "-h", "-l", "50%", "-s", "%1", "-t", "%7"] in tmux.calls
     assert any(c[0] == "bind-key" and "/dev/ttys090" in c[6] for c in tmux.calls)
     assert (view.away, view.back_key) == ("/dev/ttys090", "Ctrl-\\ or a click on caseback")
-    assert tmux.told() == ["caseback: Ctrl-\\ or a click on caseback comes back"]
+    # no tmux message: while one shows, tmux stops drawing your panes. caseback says it
+    assert tmux.told() == []
+    assert "Ctrl-\\ or a click on caseback comes back" in view.footer(120, 0, 10)
 
 
 def test_no_messages_while_caseback_is_on_screen_beside_the_session() -> None:
@@ -569,6 +571,17 @@ def test_with_no_sessions_the_view_says_how_to_start_one(
     view.refresh(NOW)
     view.draw(0)
     assert "Press n to start a session" in capsys.readouterr().out
+
+
+def test_before_the_first_load_the_view_says_it_is_loading(
+    terminal: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    view = launch_view()
+    view.snapshot = Snapshot(taken_at=0.0)  # as caseback starts: drawn before any load
+    view.draw(0)
+    out = capsys.readouterr().out
+    assert "Loading your sessions" in out
+    assert "Press n to start" not in out  # not "no sessions" while they're loading
 
 
 def test_inside_tmux_the_back_key_works_from_the_start_and_says_so_once() -> None:

@@ -705,6 +705,8 @@ class LiveView:
             visible = self.help_lines(cols, view)
         elif self.picker is not None:
             visible = self.picker_lines(self.picker, cols, view)
+        elif not frame.body and not self.snapshot.taken_at:  # the first load is under way
+            visible = ["", " " + self.painter.fit([("Loading your sessions…", t.MUTED)], cols - 2)]
         elif not frame.body and self.filter_text:
             visible = [
                 "",
@@ -807,6 +809,8 @@ class LiveView:
         wide_help = HELP_TMUX_WIDE if has_tmux else HELP_WIDE
         narrow_help = HELP_TMUX_NARROW if has_tmux else HELP_NARROW
         help_line = wide_help if len(wide_help) <= room else narrow_help
+        if self.away and self.back_key and self.tmux and self.tmux.inside:
+            help_line = f"you're in a session beside caseback: {self.back_key} comes back"
         if self.picker is not None:
             folders = HELP_FOLDERS if self.picker.browsing else HELP_RECENT
             help_line, where = (folders if self.picker.browse else HELP_PICK), ""
@@ -876,7 +880,7 @@ class LiveView:
         self.away = client
         key_name = BACK_KEY_NAME if tmux.bind_back(client) else f"{tmux.prefix()} ;"
         self.back_key = f"{key_name} or a click on caseback"
-        tmux.tell(client, f"caseback: {self.back_key} comes back")
+        # caseback's own footer says so: a tmux message would stop the panes drawing
 
     def attach(
         self, tmux: Tmux, pane: Pane, key: str | None, fd: int, saved: list[Any] | None
@@ -955,7 +959,7 @@ class LiveView:
         previous_quit = signal.signal(signal.SIGQUIT, signal.SIG_IGN)
         self.screen(on=True, fd=fd, saved=saved)
         try:
-            self.refresh(time.time())
+            self._start_async_refresh(time.time())  # draw at once; the cards follow
             tick = 0
             next_refresh = time.time() + self.interval
             last_second = -1

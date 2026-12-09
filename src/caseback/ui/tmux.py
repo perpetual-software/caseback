@@ -54,7 +54,9 @@ FAILED = shlex.quote("caseback: that ended with an error. Press Enter to close."
 BASE_ENV = ("NO_COLOR", "FORCE_COLOR", "COLORTERM", "XDG_CACHE_HOME", "REDUCED_MOTION")
 SESSION_ID = re.compile(r"\$\d+")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
-MESSAGE_MS = 6000  # how long a message stays on tmux's status line
+# How long a message stays on tmux's status line. tmux doesn't draw that terminal's
+# panes while one shows (typing clears it), so keep it short and rare.
+MESSAGE_MS = 2000
 
 
 def run_tmux(args: list[str]) -> str | None:
