@@ -24,15 +24,25 @@ from caseback.model import Snapshot
 from caseback.ui.text import Painter
 from caseback.ui.view import Context, render
 
-DESCRIPTION = "A live terminal view of the coding-agent sessions running on this machine."
+DESCRIPTION = (
+    "A live terminal view of the coding-agent sessions running on this machine. With tmux,\n"
+    "it's also where you work from: jump into a session, come back, and start new ones."
+)
 EPILOG = """\
 other commands:
   caseback agents                 list the agents caseback can read, and which it found
   caseback claude statusline      Claude Code status-line command; also feeds plan
                                   usage limits to the dashboard (see the README)
 
-caseback only reads the agents' local files; with tmux, Enter jumps you into a
-session's pane. Nothing leaves your machine.
+keys, with tmux:
+  Enter       jump into the selected session; it opens beside caseback
+  Ctrl-\\      come back to caseback; press again to widen the list
+  n / r       start a new session, or pick up a past conversation
+
+Started outside tmux while tmux is running, caseback opens in a tmux window of
+its own (--here keeps it where it is). caseback reads the agents' local files and
+never writes to them; it runs an agent's own command only when you press n or r.
+Nothing leaves your machine.
 """
 
 

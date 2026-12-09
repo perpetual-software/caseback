@@ -33,9 +33,15 @@ body:
     id: claude
     attributes:
       label: Claude Code version
-      description: Output of `claude --version`. caseback reads Claude Code's local files, so this matters.
+      description: Output of `claude --version`. caseback reads Claude Code's local files, and their format changes between versions, so this matters.
     validations:
       required: true
+  - type: input
+    id: tmux
+    attributes:
+      label: tmux (if the problem involves jumping, n/r, or Ctrl-\)
+      description: Output of `tmux -V`, and whether caseback ran inside tmux or with `--here`.
+      placeholder: tmux 3.5a, caseback in its own tmux window
   - type: input
     id: platform
     attributes:

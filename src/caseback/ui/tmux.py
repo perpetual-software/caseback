@@ -1,4 +1,10 @@
-"""Jumping from the live view into the tmux pane a session runs in, and back.
+"""Everything caseback asks tmux to do.
+
+Jumping from the live view into the tmux pane a session runs in, and back;
+starting sessions in new panes; moving caseback itself into a tmux window of its
+own; marking its pane (`@caseback`, its version) so it can find itself again;
+naming the windows it moves sessions into; binding the back key; and short
+messages on tmux's status line.
 
 A session's pane is found by its terminal: the agent's process and the pane
 share a tty, so this works for any agent, however the session was started.

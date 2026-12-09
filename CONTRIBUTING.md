@@ -52,9 +52,12 @@ src/caseback/
     claude/          the Claude Code adapter (sessions, transcripts, limits, status line)
   collect.py         gathers one Snapshot from every agent, isolating failures
   export.py          the --json format
+  launch.py          what n and r offer: folders and past conversations, from the adapters
   ui/text.py         terminal width, safe text, styled segments
+  ui/theme.py        colours and symbols
   ui/view.py         cards and header; pure functions of a Snapshot
-  ui/live.py         the interactive loop
+  ui/live.py         the interactive loop: keys, the picker, jumping and starting
+  ui/tmux.py         everything caseback asks tmux to do
   demo.py            a made-up agent for --demo, the screenshot and tests
   cli.py             command line
 ```
@@ -66,6 +69,9 @@ A few rules keep it maintainable:
   agent's files or knows its formats. Views, the CLI and the JSON output see only the types
   in `model.py`. To support another agent, add an adapter
   ([adding an agent](docs/adding-an-agent.md)). Don't add special cases elsewhere.
+- **Never touch a real tmux server in tests.** The tests use fake ones, and the test setup
+  points `TMUX_TMPDIR` at an empty folder. To try tmux behaviour by hand, start a throwaway
+  server: `env -u TMUX TMUX_TMPDIR=$(mktemp -d) tmux`, and run caseback inside it.
 - **Never fail on odd input.** Agents' files are undocumented and change. Skip what you
   don't recognise.
 - **Hand-written fixtures only.** Don't copy real transcripts into tests or issues. They hold

@@ -49,7 +49,7 @@ SCRIPT = [
     ("", "a session just finished: it stays done until you look at it", 12),
     ("j", "j · next session", 4),
     ("j", "j · selecting it counts as looking, so it's just idle again", 12),
-    ("\r", "⏎ · details: edited files and recent activity", 10),
+    (" ", "space · details: edited files and recent activity", 10),
     ("\x1b", "esc · close details", 4),
     ("g", "g · back to the session that has waited longest", 8),
 ]

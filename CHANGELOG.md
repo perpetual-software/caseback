@@ -21,23 +21,25 @@ One screen to work from: jump into sessions, come back, and start new ones (with
   title (`claude --resume`). Each opens beside caseback. If the agent fails to start, its
   pane stays open so you can read why. With no sessions running, caseback says how to start
   one.
-- Started outside tmux while tmux is running, caseback opens in a tmux window of its own, or
-  goes back to the one it is already running in. `--here` keeps it where it is.
 - When caseback is out of sight, tmux's status line says when another session needs you or
   finishes.
 - Sessions with no tmux pane say *not in tmux* on their card. Without tmux installed,
   caseback says how to get it the first time you press `Enter`, `n` or `r`.
 - A new state, *watching*: the session has finished its turn but left a command running in
   the background, such as a watch on CI, and wakes when it reports. Claude Code reports this
-  as `shell`, which caseback used to show as "? shell".
+  as `shell`, which caseback used to show as "? shell". In `--json`, its `status` is `watching`.
 - Running `caseback` after an upgrade restarts an older caseback running in tmux as the new
   one, in the same place.
 - Windows that caseback moves sessions into are named after them.
 - Adapters can say how to start and resume their agent's sessions (`start_command`,
-  `resume_command`) and list past conversations (`recent`). All three are optional.
+  `resume_command`), list past conversations (`recent`), and name the environment variables
+  a started session keeps (`env`). All are optional.
 
 ### Changed
 
+- Plain `caseback`, started outside tmux while tmux is running, now opens in a tmux window
+  of its own and takes your terminal there, or goes back to the one it's already running in.
+  `--here` keeps the old behaviour.
 - `Space` shows a session's details; `Enter` shows them only when there's no pane to jump to.
 - Cards keep their order while you move between them. caseback re-sorts 20 seconds after
   your last key press, or when you come back from a session.
