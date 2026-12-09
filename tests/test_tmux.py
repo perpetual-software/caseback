@@ -7,7 +7,7 @@ import pytest
 
 from caseback.model import Session, Status
 from caseback.ui import tmux as tmux_module
-from caseback.ui.tmux import Tmux, ttys_of
+from caseback.ui.tmux import BACK_KEY, Tmux, ttys_of
 
 from conftest import NOW
 
@@ -24,9 +24,11 @@ class FakeServer:
         count: str = "2",
         fail: Sequence[str] = (),
         prefix: str | None = "C-b",
+        bound: Sequence[str] = (),
     ) -> None:
-        self.panes, self.clients = panes, clients
+        self.panes, self.clients = list(panes), list(clients)
         self.zoomed, self.count, self.fail, self.prefix = zoomed, count, fail, prefix
+        self.bound = set(bound)  # root-table keys someone has bound
         self.calls: list[list[str]] = []
 
     def __call__(self, args: list[str]) -> str | None:
@@ -34,22 +36,22 @@ class FakeServer:
         command = args[0]
         if command in self.fail:
             return None
-        if command == "list-panes":
-            return "".join(line + "\n" for line in self.panes)
-        if command == "list-clients":
-            return "".join(line + "\n" for line in self.clients)
         if command == "display-message" and "-p" in args:
             return f"{self.zoomed} {self.count}\n"
-        if command == "show-options":
-            return None if self.prefix is None else self.prefix + "\n"
-        return ""
+        answers = {
+            "list-panes": "".join(line + "\n" for line in self.panes),
+            "list-clients": "".join(line + "\n" for line in self.clients),
+            "list-keys": f"bind-key -T root {args[-1]} x\n" if args[-1] in self.bound else None,
+            "show-options": None if self.prefix is None else self.prefix + "\n",
+        }
+        return answers.get(command, "")
 
     def commands(self) -> list[str]:
         return [c[0] for c in self.calls]
 
 
-def pane(pane_id: str, tty: str, window: str = "@1", session: str = "$0") -> str:
-    return f"{pane_id}\t{session}\t{window}\t{tty}"
+def pane(pane_id: str, tty: str, window: str = "@1", *, zoomed: bool = False) -> str:
+    return f"{pane_id}\t$0\t{window}\t{tty}\t{int(zoomed)}"
 
 
 def session(pid: int, status: Status = Status.IDLE, alive: bool = True) -> Session:
@@ -60,60 +62,56 @@ def session(pid: int, status: Status = Status.IDLE, alive: bool = True) -> Sessi
 
 
 TTYS = {100: "/dev/ttys001", 200: "/dev/ttys002", 300: "/dev/ttys009"}
+YOU = "/dev/ttys050"  # caseback's own terminal
+SESSIONS = [session(100), session(200)]
 
 
-def make(server: FakeServer, tty: str = "/dev/ttys050") -> Tmux:
+def make(server: FakeServer, tty: str = YOU) -> Tmux:
     return Tmux(run=server, ttys=lambda pids: {p: TTYS[p] for p in pids if p in TTYS}, tty=tty)
 
 
+# ── finding panes ───────────────────────────────────────────────────────────
 def test_each_sessions_pane_is_found_by_its_terminal() -> None:
     server = FakeServer(
-        [pane("%1", "/dev/ttys001"), pane("%2", "/dev/ttys002"), "bogus\t$0\t@1\t/dev/ttys009"],
-        ["/dev/ttys050\t%2", "/dev/ttys000\t%1"],
+        [pane("%1", "/dev/ttys001"), pane("%2", "/dev/ttys002", "@2"), "bogus\t$0\t@1\t/dev/x\t0"],
+        [f"{YOU}\t%2", "/dev/ttys000\t%1"],
     )
     tmux = make(server)
-    sessions = [session(100), session(200), session(300), session(400), session(100, alive=False)]
-    tmux.refresh(sessions)
+    tmux.refresh([*SESSIONS, session(300), session(400), session(100, alive=False)])
     assert tmux.running
     assert {k: p.id for k, p in tmux.panes.items()} == {"x:s100": "%1", "x:s200": "%2"}
-    # caseback's own terminal, attached to tmux, is showing %2; another terminal
+    # outside tmux, your terminal shows %2 while you're in it; another terminal
     # showing %1 isn't you looking
     assert tmux.viewed == {"x:s200"}
     assert not tmux.inside
 
 
-def test_inside_tmux_you_look_through_the_client_that_showed_caseback() -> None:
+@pytest.mark.parametrize(("zoomed", "seen"), [(False, {"%1", "%4"}), (True, {"%1"})])
+def test_a_zoomed_window_shows_one_pane(zoomed: bool, seen: set[str]) -> None:
     server = FakeServer(
-        [pane("%7", "/dev/ttys050", window="@2"), pane("%1", "/dev/ttys001")],
-        ["/dev/ttys090\t%7", "/dev/ttys000\t%1"],
+        [pane("%1", "/dev/ttys001", zoomed=zoomed), pane("%4", "/dev/ttys004", zoomed=zoomed)],
+        [f"{YOU}\t%1"],
     )
     tmux = make(server)
-    tmux.refresh([session(100)])
-    assert (tmux.inside, tmux.home, tmux.viewed) == (True, "/dev/ttys090", set())
-    server.clients = ["/dev/ttys090\t%1"]  # you went to the session's pane
-    tmux.refresh([session(100)])
-    assert (tmux.home, tmux.viewed) == ("/dev/ttys090", {"x:s100"})
-
-
-def test_caseback_in_a_pane_of_its_own_is_inside() -> None:
-    tmux = make(FakeServer([pane("%7", "/dev/ttys050")]))
     tmux.refresh([])
-    assert tmux.inside
+    assert tmux.on_screen(YOU) == seen
+    assert tmux.on_screen(None) == set()
 
 
 def test_no_server_means_nothing_to_jump_to() -> None:
     tmux = make(FakeServer(fail=["list-panes"]))
-    tmux.refresh([session(100)])
+    tmux.refresh(SESSIONS)
     assert (tmux.running, tmux.panes, tmux.viewed) == (False, {}, set())
 
 
+# ── outside tmux: zoom and attach ───────────────────────────────────────────
 @pytest.mark.parametrize(
     ("zoomed", "count", "zooms"), [("0", "2", True), ("1", "2", False), ("0", "1", False)]
 )
 def test_showing_a_pane_fills_its_window(zoomed: str, count: str, zooms: bool) -> None:
     server = FakeServer([pane("%1", "/dev/ttys001")], zoomed=zoomed, count=count)
     tmux = make(server)
-    tmux.refresh([session(100)])
+    tmux.refresh(SESSIONS)
     shown = tmux.show("x:s100")
     assert shown is not None
     assert ["select-window", "-t", "%1"] in server.calls
@@ -124,25 +122,121 @@ def test_showing_a_pane_fills_its_window(zoomed: str, count: str, zooms: bool) -
 def test_a_pane_that_has_gone_is_not_shown() -> None:
     server = FakeServer([pane("%1", "/dev/ttys001")], fail=["select-window"])
     tmux = make(server)
-    tmux.refresh([session(100)])
+    tmux.refresh(SESSIONS)
     assert tmux.show("x:s100") is None
     assert tmux.show("x:unknown") is None
 
 
-def test_inside_tmux_the_client_showing_caseback_is_switched() -> None:
+# ── inside tmux: beside caseback ────────────────────────────────────────────
+def inside() -> tuple[FakeServer, Tmux]:
     server = FakeServer(
-        [pane("%7", "/dev/ttys050", window="@2"), pane("%1", "/dev/ttys001")],
-        ["/dev/ttys080\t%1", "/dev/ttys090\t%7"],
+        [pane("%7", YOU, "@9"), pane("%1", "/dev/ttys001", "@1"), pane("%2", "/dev/ttys002", "@2")],
+        ["/dev/ttys090\t%7", "/dev/ttys000\t%1"],
     )
     tmux = make(server)
-    tmux.refresh([session(100)])
-    assert tmux.switch("x:s100") == "/dev/ttys090"
-    assert ["switch-client", "-c", "/dev/ttys090", "-t", "%1"] in server.calls
+    tmux.refresh(SESSIONS)
+    return server, tmux
 
 
+def test_inside_tmux_you_use_the_client_showing_caseback() -> None:
+    _, tmux = inside()
+    assert (tmux.inside, tmux.home, tmux.viewed) == (True, "/dev/ttys090", set())
+    assert tmux.caseback_on_screen
+
+
+def test_the_first_jump_moves_the_pane_beside_caseback() -> None:
+    server, tmux = inside()
+    assert tmux.beside("x:s100") == "/dev/ttys090"
+    assert ["join-pane", "-h", "-l", "50%", "-s", "%1", "-t", "%7"] in server.calls
+    assert server.calls[-1] == ["select-pane", "-t", "%1"]
+    assert tmux.staged == "%1"
+
+    # tmux now has %1 beside caseback, and you are in it: you're looking at it, and
+    # caseback is still on screen next to it
+    server.panes = [pane("%7", YOU, "@9"), pane("%1", "/dev/ttys001", "@9"),
+                    pane("%2", "/dev/ttys002", "@2")]  # fmt: skip
+    server.clients = ["/dev/ttys090\t%1"]
+    tmux.refresh(SESSIONS)
+    assert (tmux.home, tmux.staged, tmux.viewed) == ("/dev/ttys090", "%1", {"x:s100"})
+    assert tmux.caseback_on_screen
+
+    # the next jump swaps the other session in, sending %1 back where %2 was
+    assert tmux.beside("x:s200") == "/dev/ttys090"
+    assert ["swap-pane", "-s", "%2", "-t", "%1"] in server.calls
+    assert tmux.staged == "%2"
+
+
+def test_a_session_already_beside_caseback_is_only_selected() -> None:
+    server, tmux = inside()
+    server.panes.append(pane("%3", "/dev/ttys009", "@9"))
+    tmux.refresh([session(300)])
+    assert tmux.beside("x:s300") == "/dev/ttys090"
+    assert "join-pane" not in server.commands()
+    assert server.calls[-1] == ["select-pane", "-t", "%3"]
+
+
+def test_a_zoomed_caseback_is_unzoomed_to_make_room() -> None:
+    server = FakeServer(
+        [pane("%7", YOU, "@9", zoomed=True), pane("%1", "/dev/ttys001")], ["/dev/ttys090\t%7"]
+    )
+    tmux = make(server)
+    tmux.refresh(SESSIONS)
+    tmux.beside("x:s100")
+    assert ["resize-pane", "-Z", "-t", "%7"] in server.calls
+
+
+def test_no_jump_without_your_client_or_if_tmux_refuses() -> None:
+    server, tmux = inside()
+    tmux.home = None
+    assert tmux.beside("x:s100") is None
+    server, tmux = inside()
+    server.fail = ["join-pane"]
+    assert tmux.beside("x:s100") is None
+    assert tmux.staged is None
+
+
+# ── the way back ────────────────────────────────────────────────────────────
+def bind_calls(server: FakeServer) -> list[list[str]]:
+    return [c for c in server.calls if c[0] == "bind-key"]
+
+
+def test_ctrl_backslash_takes_only_you_back() -> None:
+    server, tmux = inside()
+    assert tmux.bind_back("/dev/ttys090")
+    [bind] = bind_calls(server)
+    assert bind == [
+        "bind-key", "-T", "root", BACK_KEY, "if-shell", "-F", "#{==:#{client_tty},/dev/ttys090}",
+        "switch-client -t %7 ; select-pane -t %7",  # you: back to caseback
+        "send-keys -H 1c",  # anyone else: the key as usual
+    ]  # fmt: skip
+    tmux.unbind_back()
+    assert server.calls[-1] == ["unbind-key", "-T", "root", BACK_KEY]
+    tmux.unbind_back()  # only once
+    assert server.commands().count("unbind-key") == 1
+
+
+def test_from_outside_tmux_ctrl_backslash_detaches() -> None:
+    server = FakeServer([pane("%1", "/dev/ttys001")])
+    tmux = make(server)
+    tmux.refresh(SESSIONS)
+    assert tmux.bind_back(YOU)
+    assert bind_calls(server)[0][-2] == "detach-client"
+
+
+def test_your_own_ctrl_backslash_binding_is_left_alone() -> None:
+    server, tmux = inside()
+    server.bound.add(BACK_KEY)
+    assert not tmux.bind_back("/dev/ttys090")
+    assert bind_calls(server) == []
+    tmux.unbind_back()
+    assert "unbind-key" not in server.commands()
+    assert not tmux.bind_back("not a tty")
+
+
+# ── messages ────────────────────────────────────────────────────────────────
 def test_messages_are_literal_and_clean() -> None:
     server = FakeServer()
-    assert make(server).tell("/dev/ttys050", "#(touch x) #[fg=red]\x1b[2J done\x07")
+    assert make(server).tell(YOU, "#(touch x) #[fg=red]\x1b[2J done\x07")
     [call] = server.calls
     assert call[:3] == ["display-message", "-l", "-c"]  # -l: never expanded as a format
     assert call[-1] == "#(touch x) ##[fg=red][2J done"  # styles drawn as text

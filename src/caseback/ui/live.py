@@ -31,7 +31,7 @@ from typing import Any
 from caseback.model import Session, Snapshot, Status, WaitReason
 from caseback.ui import theme as t
 from caseback.ui.text import Painter, short_home
-from caseback.ui.tmux import Tmux
+from caseback.ui.tmux import BACK_KEY_NAME, Tmux
 from caseback.ui.view import WAIT_LABELS, Context, Frame, build
 
 HELP = "↑↓ jk select   ⏎ details   o open folder   x clear done   g/G top/bottom   q quit"
@@ -135,8 +135,8 @@ class LiveView:
 
     def tell_away(self, keys: set[str]) -> None:
         """While you are in another session, say which ones now need you."""
-        if not (keys and self.away and self.tmux):
-            return
+        if not (keys and self.away and self.tmux) or self.tmux.caseback_on_screen:
+            return  # caseback is in view, beside the session, so it says so itself
         parts = []
         for s in self.sessions:
             if s.key not in keys:
@@ -262,14 +262,14 @@ class LiveView:
             return
         prefix = tmux.prefix()
         if tmux.inside:
-            client = tmux.switch(key)
+            client = tmux.beside(key)
             if client is None:
-                self.say("couldn't switch to that pane")
+                self.say("couldn't bring that pane over")
                 return
-            own, target = tmux.own, tmux.panes[key]
             self.away = client
-            self.back_key = f"{prefix} {'l' if own and own.window != target.window else ';'}"
-            tmux.tell(client, f"caseback: {self.back_key} comes back here")
+            key_name = BACK_KEY_NAME if tmux.bind_back(client) else f"{prefix} ;"
+            self.back_key = f"{key_name} or a click on caseback"
+            tmux.tell(client, f"caseback: {self.back_key} comes back")
             return
 
         pane = tmux.show(key)
@@ -278,8 +278,11 @@ class LiveView:
             return
         # hand this terminal to tmux until you detach
         self.screen(on=False, fd=fd, saved=saved)
-        self.away, self.back_key = tmux.tty, f"{prefix} d"
+        self.away = tmux.tty
+        bound = tmux.tty is not None and tmux.bind_back(tmux.tty)
+        self.back_key = f"{BACK_KEY_NAME} or {prefix} d" if bound else f"{prefix} d"
         env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
+        quit_signal = signal.signal(signal.SIGQUIT, signal.SIG_DFL)  # tmux gets its own
         try:
             proc = subprocess.Popen(tmux.attach(pane), env=env)
         except OSError:
@@ -287,6 +290,8 @@ class LiveView:
             self.away = None
             self.say("couldn't start tmux")
             return
+        finally:
+            signal.signal(signal.SIGQUIT, quit_signal)
         told, next_refresh = False, time.time() + self.interval
         try:
             while True:
@@ -331,6 +336,8 @@ class LiveView:
             raise SystemExit(128 + signum)
 
         previous = signal.signal(signal.SIGTERM, on_term)
+        # Ctrl-\\ is the way back from a session; pressed here, it mustn't quit caseback
+        previous_quit = signal.signal(signal.SIGQUIT, signal.SIG_IGN)
         self.screen(on=True, fd=fd, saved=saved)
         try:
             tick, next_refresh = 0, 0.0
@@ -353,4 +360,7 @@ class LiveView:
             pass
         finally:
             self.screen(on=False, fd=fd, saved=saved)
+            if self.tmux:
+                self.tmux.unbind_back()
             signal.signal(signal.SIGTERM, previous)
+            signal.signal(signal.SIGQUIT, previous_quit)

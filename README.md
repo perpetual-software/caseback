@@ -110,15 +110,21 @@ Run `caseback --help` for the rest.
 If your agents run in [tmux] panes, caseback can be the one screen you work from. Select a
 session and press `Enter`:
 
-- **caseback outside tmux:** your terminal switches into tmux, showing that session's pane
-  zoomed to fill the window. Detach (`Ctrl-b d`) to come back to caseback.
-- **caseback in a tmux window of its own:** tmux switches to the session's pane. `Ctrl-b l`
-  (last window) comes back.
+- **caseback in a tmux window of its own** (recommended): the session's pane moves onto the
+  right half of caseback's window and you're in it, with caseback still on the left. The
+  next `Enter` swaps another session in, and the one it replaces goes back to where the new
+  one was. To come back, click caseback or press `Ctrl-\`.
+- **caseback outside tmux:** your terminal switches into tmux, showing the session's pane
+  zoomed to fill the window. `Ctrl-\` (or `Ctrl-b d`) comes back to caseback.
 
 When you come back, the session that needs you most is selected, so `Enter` takes you
-straight to the next one. While you're in a session, caseback keeps watching the others
-and says on tmux's status line when one needs you or finishes. A session finishing while
-you're in it isn't marked *done*: you saw it.
+straight to the next one. If caseback can't be seen, it says on tmux's status line when
+another session needs you or finishes. A session that finishes while you're in it, or
+beside caseback, isn't marked *done*: you saw it.
+
+`Ctrl-\` is a key Claude Code leaves alone. caseback binds it in tmux only while it runs,
+only for the terminal you use caseback from, and never if you've bound it yourself; in any
+other terminal the key does what it always did.
 
 caseback finds each session's pane by its terminal, so this works for any agent, however
 you started it. Sessions outside tmux, such as the Claude desktop app's, show their details
@@ -168,8 +174,9 @@ long sessions.
   writes one file of its own: `~/.cache/caseback/claude/limits.json`.
 - **No credentials.** Claude Code keeps credentials in `*.key` files next to the session
   files. caseback never opens them.
-- **tmux, when you jump.** `Enter` asks tmux to select and zoom the session's pane and
-  attach to it, and caseback shows short messages on tmux's status line. Messages are sent
+- **tmux, when you jump.** `Enter` asks tmux to move or zoom the session's pane and take
+  you to it, caseback binds `Ctrl-\` while it runs, and it shows short messages on tmux's
+  status line. Messages are sent
   as plain text, so a session's title can't run tmux commands or restyle the status line.
 - **Safe display.** All text is stripped of control characters before it is drawn, so a
   tool's output can't send escape sequences to your terminal.

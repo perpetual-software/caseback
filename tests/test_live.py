@@ -226,17 +226,20 @@ class FakeTmux(Tmux):
 
     def __init__(self, panes: dict[str, str], on_screen: Collection[str] = ()) -> None:
         super().__init__(run=self.answer, ttys=lambda pids: {}, tty="/dev/ttys050")
-        self.layout, self.on_screen = panes, set(on_screen)
+        self.places, self.visible = panes, set(on_screen)
         self.calls: list[list[str]] = []
 
     def answer(self, args: list[str]) -> str | None:
         self.calls.append(args)
+        if args[0] == "list-keys":
+            return None  # Ctrl-\\ isn't bound
         return "1 2\n" if args[0] == "display-message" and "-p" in args else ""
 
     def refresh(self, sessions: object) -> None:
         self.running = True
-        self.panes = {k: Pane(p, "$0", "@1", "/dev/x") for k, p in self.layout.items()}
-        self.viewed = {k for k, p in self.layout.items() if p in self.on_screen}
+        self.panes = {k: Pane(p, "$0", "@1", "/dev/x") for k, p in self.places.items()}
+        self.layout = {p.id: p for p in self.panes.values()}
+        self.viewed = {k for k, p in self.places.items() if p in self.visible}
 
     def told(self) -> list[str]:
         return [c[-1] for c in self.calls if c[:2] == ["display-message", "-l"]]
@@ -357,21 +360,36 @@ def test_a_jump_from_outside_tmux_attaches_and_comes_back(
     assert proc.args == ["tmux", "attach-session", "-t", "$0"]
     assert "TMUX" not in proc.env  # attach from outside, never nested
     assert ["select-window", "-t", "%1"] in tmux.calls
-    assert tmux.told() == ["caseback: Ctrl-b d comes back here"]
+    assert tmux.told() == ["caseback: Ctrl-\\ or Ctrl-b d comes back here"]
+    assert any(c[0] == "bind-key" and c[-2] == "detach-client" for c in tmux.calls)
     out = capsys.readouterr().out
     assert out.index(live.SCREEN_OFF) < out.index(live.SCREEN_ON)  # handed over, then back
     assert where(view) == (None, None)
     assert view.jump_to is None
 
 
-def test_a_jump_from_inside_tmux_switches_the_client() -> None:
+def test_a_jump_from_inside_tmux_puts_the_session_beside_caseback() -> None:
     tmux = FakeTmux({LEDGER: "%1"})
     view = tmux_view(tmux)
     view.refresh(NOW)
     tmux.own = Pane("%7", "$0", "@2", "/dev/ttys050")
+    tmux.layout["%7"] = tmux.own
     tmux.clients, tmux.home = {"/dev/ttys090": "%7"}, "/dev/ttys090"
     view.jump_to = LEDGER
     view.jump(fd=0, saved=None)
-    assert ["switch-client", "-c", "/dev/ttys090", "-t", "%1"] in tmux.calls
-    assert (view.away, view.back_key) == ("/dev/ttys090", "Ctrl-b l")  # another window
-    assert tmux.told() == ["caseback: Ctrl-b l comes back here"]
+    assert ["join-pane", "-h", "-l", "50%", "-s", "%1", "-t", "%7"] in tmux.calls
+    assert any(c[0] == "bind-key" and "/dev/ttys090" in c[6] for c in tmux.calls)
+    assert (view.away, view.back_key) == ("/dev/ttys090", "Ctrl-\\ or a click on caseback")
+    assert tmux.told() == ["caseback: Ctrl-\\ or a click on caseback comes back"]
+
+
+def test_no_messages_while_caseback_is_on_screen_beside_the_session() -> None:
+    tmux = FakeTmux({LEDGER: "%1"})
+    view = tmux_view(tmux)
+    view.refresh(NOW)
+    tmux.own = Pane("%7", "$0", "@1", "/dev/ttys050")  # same window as the session
+    tmux.layout["%7"] = tmux.own
+    tmux.clients, tmux.home = {"/dev/ttys090": "%1"}, "/dev/ttys090"
+    view.away = "/dev/ttys090"
+    view.tell_away({DOCS})
+    assert tmux.told() == []
