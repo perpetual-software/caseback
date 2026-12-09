@@ -879,7 +879,7 @@ class LiveView:
         except KeyboardInterrupt:
             pass
         finally:
-            with contextlib.suppress(OSError):  # the terminal may have gone (SIGHUP)
+            with contextlib.suppress(OSError, termios.error):  # the terminal may have gone
                 self.screen(on=False, fd=fd, saved=saved)
             if self.tmux:
                 self.tmux.leave()
