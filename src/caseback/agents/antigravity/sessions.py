@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
@@ -44,14 +45,19 @@ class SessionReader:
             self._transcripts, self._since, self._waiting = {}, {}, {}
             return []
         known = store.summaries(self.root) if any(p.conversation_id for p in running) else {}
-        out = [self._session(p, known.get(p.conversation_id), now) for p in running]
+        helpers = Counter(  # sub-agents still working, by the conversation that started them
+            s.parent for s in known.values() if s.parent and s.status == store.RUNNING
+        )
+        out = [self._session(p, known.get(p.conversation_id), helpers, now) for p in running]
         live = {s.session_id for s in out}
         self._transcripts = {k: v for k, v in self._transcripts.items() if k in live}
         self._waiting = {k: v for k, v in self._waiting.items() if k in live}
         self._since = {k: v for k, v in self._since.items() if k in {s.key for s in out}}
         return out
 
-    def _session(self, p: Process, summary: store.Summary | None, now: float) -> Session:
+    def _session(
+        self, p: Process, summary: store.Summary | None, helpers: Counter[str], now: float
+    ) -> Session:
         cid = p.conversation_id if CONVERSATION_ID.fullmatch(p.conversation_id) else ""
         session = Session(
             agent=AGENT_ID,
@@ -79,7 +85,13 @@ class SessionReader:
             if transcript is None:
                 transcript = self._transcripts[cid] = Transcript(transcript_path(self.root, cid))
             transcript.update(now)
-            session.activity = transcript.activity
+            session.activity = a = transcript.activity
+            a.agents_running = helpers[cid]
+            a.background_agents = helpers[cid] if session.status is not Status.BUSY else 0
+            if a.background_agents:
+                # the turn is over but its sub-agents are still working, and agy carries on
+                # when they report back
+                session.status = Status.BUSY
             tool = transcript.waiting_tool
             if session.status is Status.BUSY and tool and self._waits(cid):
                 session.status = Status.WAITING

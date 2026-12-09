@@ -278,3 +278,16 @@ def test_elapsed_times() -> None:
     assert processes.elapsed("01:05") == 65
     assert processes.elapsed("02:01:05") == 7265
     assert processes.elapsed("3-02:01:05") == 3 * 86400 + 7265
+
+
+def test_sub_agents_still_working_keep_their_session_busy(agy: FakeAgy) -> None:
+    agy.conversation(A, "Review the UI", "/w", IDLE, not_fully_idle=True)
+    for n in range(3):
+        agy.conversation(f"{n}{B[1:]}", "", "/w", RUNNING, parent=A)
+    agy.conversation(f"9{B[1:]}", "", "/w", IDLE, parent=A)  # this one has finished
+    agy.transcript(A, [prompt("review the ui"), reply("Starting three researchers.")])
+    agy.run(1, "/w", A)
+    (s,) = agy.agent().sessions(NOW)
+    assert s.status is Status.BUSY
+    assert s.activity is not None
+    assert (s.activity.agents_running, s.activity.background_agents) == (3, 3)

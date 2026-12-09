@@ -38,6 +38,7 @@ class Summary:
     cwd: str
     modified: float  # epoch seconds
     nested: bool  # a sub-agent's conversation, not one you started
+    parent: str = ""  # for a sub-agent, the conversation that started it
 
 
 def query(db: Path, sql: str, args: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
@@ -83,6 +84,7 @@ def summaries(root: Path) -> dict[str, Summary]:
             cwd=_first_folder(uris),
             modified=_time(modified),
             nested=bool(parent) or bool(depth),
+            parent=str(parent or ""),
         )
     return out
 
