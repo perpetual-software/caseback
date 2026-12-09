@@ -161,6 +161,18 @@ def no_real_cache(
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path_factory.mktemp("cache")))
 
 
+@pytest.fixture(autouse=True)
+def no_real_antigravity(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Never read the developer's own Antigravity CLI sessions (`~/.gemini`)."""
+    empty = tmp_path_factory.mktemp("antigravity")
+    monkeypatch.setattr("caseback.agents.antigravity.agent.default_root", lambda: empty)
+    # nor its processes, nor run the real `agy`
+    monkeypatch.setattr("caseback.agents.antigravity.processes.run_command", lambda args: "")
+    monkeypatch.setattr("caseback.agents.antigravity.usage.run_usage", lambda: "")
+
+
 @pytest.fixture
 def fake_claude(tmp_path: Path) -> FakeClaude:
     return FakeClaude(tmp_path / "claude")

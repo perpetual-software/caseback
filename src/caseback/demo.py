@@ -22,6 +22,8 @@ from caseback.model import (
 
 AGENT_ID = "demo"
 AGENT_NAME = "Claude Code (demo)"
+PEER_ID = "demo-agy"
+PEER_NAME = "Antigravity CLI (demo)"
 DOCS_FINISH_AFTER = 6.0  # seconds into the demo when the docs session finishes its turn
 
 _BUSY_STEPS = (  # what the docs session does while it works
@@ -40,6 +42,7 @@ def _activity(
     branch: str,
     context: int,
     peak: int,
+    window: int = 0,  # 0: unknown, as Claude Code and agy leave it
     tools: dict[str, int],
     errors: int,
     files: list[str],
@@ -59,6 +62,7 @@ def _activity(
         git_branch=branch,
         context_tokens=context,
         peak_context_tokens=peak,
+        context_window=window,
         tokens=Tokens(input=1_200, output=out, cache_read=cache_read, cache_write=cache_write),
         tools=Counter(tools),
         errors=errors,
@@ -208,6 +212,47 @@ def sessions(now: float, home: str, started: float | None = None, tick: int = 0)
     return everyone
 
 
+def peer_sessions(now: float, home: str, started: float | None = None) -> list[Session]:
+    """Two sessions from a second demo agent, showing multi-agent badges and limits."""
+    t0 = started or now
+    src = f"{home}/src"
+
+    background = Session(
+        agent=PEER_ID, agent_name=PEER_NAME,
+        session_id="9b31d4c0-demo-0004", pid=41388, cwd=f"{src}/storefront",
+        status=Status.BUSY, raw_status="CASCADE_RUN_STATUS_RUNNING", alive=True,
+        started_at=t0 - 47 * 60, status_since=t0 - 2 * 60 - 12,
+        title="Move checkout to the new pricing service",
+    )  # fmt: skip
+    background.activity = _activity(
+        t0, model="gemini-4-neon", branch="pricing-v2", context=412_000, peak=430_000,
+        tools={"read_file": 88, "edit_file": 41, "run_command": 33, "invoke_subagent": 4},
+        errors=0,
+        files=["src/pricing/client.ts", "src/checkout/cart.ts", "src/checkout/summary.tsx",
+               "src/checkout/cart.test.ts"],
+        turns=[210_000, 184_000], prompt="Switch checkout over to the pricing service and keep "
+        "the old discount rules behind a flag", prompt_ago=6 * 60 + 12,
+        action="invoke_subagent: Check every page that still uses the old discount rules",
+        out=156_000, cache_read=9_700_000,
+        cache_write=0, busy_minutes=(7, 9, 12, 8, 11, 6, 10, 13, 9, 7, 4, 8, 6, 5, 3, 2),
+    )  # fmt: skip
+    background.activity.agents_running = background.activity.background_agents = 2
+    background.activity.permission_mode = ""
+
+    new = Session(
+        agent=PEER_ID, agent_name=PEER_NAME,
+        session_id="", pid=41611, cwd=f"{src}/infra",
+        status=Status.NEW, raw_status="", alive=True, started_at=t0 - 40, status_since=t0 - 40,
+        name="infra",
+    )  # fmt: skip
+
+    everyone = [background, new]
+    for s in everyone:
+        if s.activity:
+            s.activity.files = {f"{s.cwd}/{f}": at for f, at in s.activity.files.items()}
+    return everyone
+
+
 def plan_limits(started: float) -> UsageLimits:
     return UsageLimits(
         agent=AGENT_ID,
@@ -220,16 +265,36 @@ def plan_limits(started: float) -> UsageLimits:
     )
 
 
+def peer_limits(started: float) -> UsageLimits:
+    return UsageLimits(
+        agent=PEER_ID,
+        agent_name=PEER_NAME,
+        captured_at=started - 45,
+        windows=(
+            LimitWindow("5h", 18.0, started + 4 * 3600 + 12 * 60),
+            LimitWindow("week", 42.0, started + 5 * 86400 + 2 * 3600),
+        ),
+    )
+
+
 class DemoAgent(Agent):
     """Serves the made-up sessions. Timers run from when it was created."""
 
     id = AGENT_ID
     name = AGENT_NAME
 
-    def __init__(self, options: AgentOptions | None = None, *, home: str, started: float) -> None:
+    def __init__(
+        self,
+        options: AgentOptions | None = None,
+        *,
+        home: str,
+        started: float,
+        only_primary: bool = False,
+    ) -> None:
         super().__init__(options)
         self.home = home
         self.started = started
+        self.only_primary = only_primary
         self.tick = 0  # advances each refresh so the busy session's action changes
 
     def available(self) -> bool:
@@ -237,7 +302,39 @@ class DemoAgent(Agent):
 
     def sessions(self, now: float) -> list[Session]:
         self.tick += 1
-        return sessions(now, self.home, started=self.started, tick=self.tick * 8)
+        all_sessions = sessions(now, self.home, started=self.started, tick=self.tick * 8)
+        if self.only_primary:
+            return [s for s in all_sessions if s.pid not in (41388, 41611)]
+        return all_sessions
 
     def usage_limits(self, now: float) -> UsageLimits:
         return plan_limits(self.started)
+
+
+class DemoPeerAgent(Agent):
+    """A second demo adapter so `--demo` shows multi-agent badges and limits."""
+
+    id = PEER_ID
+    name = PEER_NAME
+
+    def __init__(self, options: AgentOptions | None = None, *, home: str, started: float) -> None:
+        super().__init__(options)
+        self.home = home
+        self.started = started
+
+    def available(self) -> bool:
+        return True
+
+    def sessions(self, now: float) -> list[Session]:
+        return peer_sessions(now, self.home, started=self.started)
+
+    def usage_limits(self, now: float) -> UsageLimits:
+        return peer_limits(self.started)
+
+
+def demo_agents(*, home: str, started: float) -> list[Agent]:
+    """Both demo adapters together, for `caseback --demo`."""
+    return [
+        DemoAgent(home=home, started=started, only_primary=True),
+        DemoPeerAgent(home=home, started=started),
+    ]

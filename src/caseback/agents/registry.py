@@ -4,7 +4,7 @@ A plugin is any installed package that declares an entry point in the
 `caseback.agents` group pointing at an `Agent` subclass:
 
     [project.entry-points."caseback.agents"]
-    gemini = "caseback_gemini:GeminiCLI"
+    codex = "caseback_codex:CodexCLI"
 
 Adapters are imported only when used, so a broken plugin can't stop caseback
 from starting. It is reported instead.
@@ -21,6 +21,7 @@ from caseback.agents.base import AGENT_ID, Agent, AgentOptions
 ENTRY_POINT_GROUP = "caseback.agents"
 
 BUILT_IN = {
+    "antigravity": "caseback.agents.antigravity:AntigravityCLI",
     "claude": "caseback.agents.claude:ClaudeCode",
 }
 

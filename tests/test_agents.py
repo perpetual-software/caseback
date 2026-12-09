@@ -13,7 +13,7 @@ from caseback.agents.claude import ClaudeCode
 from caseback.agents.contract import check_agent
 from caseback.collect import gather
 from caseback.demo import DemoAgent
-from caseback.model import Status, UsageLimits
+from caseback.model import Activity, Status, UsageLimits
 from caseback.ui.text import Painter
 from caseback.ui.view import Context, render
 
@@ -31,7 +31,7 @@ def plugins(monkeypatch: pytest.MonkeyPatch, **targets: str) -> None:
 def test_plugins_are_found_through_entry_points(monkeypatch: pytest.MonkeyPatch) -> None:
     plugins(monkeypatch, other="plugin_agents:OtherAgent")
     known = registry.specs()
-    assert set(known) == {"claude", "other"}
+    assert set(known) == {"antigravity", "claude", "other"}
     assert known["other"].load() is OtherAgent
 
 
@@ -110,8 +110,9 @@ def test_mixed_agents_render_with_their_names() -> None:
     snap = gather([DemoAgent(home="/home/dev", started=NOW), OtherAgent()], NOW)
     ctx = Context(now=NOW, width=100, home="/home/dev", painter=Painter(color=False))
     text = render(snap, ctx)
-    assert "Other Agent  /work/other" in text
-    assert "Claude Code (demo)  ~/src/payments-api" in text
+    tops = [line for line in text.splitlines() if line.startswith("╭")]
+    assert any(line.endswith(" Other Agent ─ 5s ─╮") for line in tops)
+    assert sum(" Claude Code (demo) ─" in line for line in tops) == 6  # every card says whose
     assert "◷ Other Agent" in text
 
 
@@ -167,3 +168,82 @@ def test_both_kinds_of_failure_from_one_agent_are_kept() -> None:
     problem = gather([AllBroken()], NOW).problems["Crashing Agent"]
     assert "format changed" in problem
     assert "no limits file" in problem
+
+
+def test_contract_checks_optional_launch_and_env_methods() -> None:
+    from caseback.model import Conversation
+
+    class BadOptional(OtherAgent):
+        env = ("",)
+
+        def recent(self, limit: int) -> list[Conversation]:
+            return [Conversation("wrong-agent", "1", "title", "/w", NOW)]
+
+        def start_command(self, cwd: str) -> list[str] | None:
+            return []
+
+        def resume_command(self, conversation: Conversation) -> list[str] | None:
+            return [""]
+
+    problems = check_agent(BadOptional(), NOW)
+    assert any("env" in p for p in problems)
+    assert any("wrong-agent" in p or "agent must be" in p for p in problems)
+    assert any("start_command()" in p for p in problems)
+    assert any("resume_command()" in p for p in problems)
+
+
+def test_gather_fills_git_branch_from_cwd_for_any_adapter(tmp_path: Path) -> None:
+    from caseback.agents.io import git_branch
+
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".git" / "HEAD").write_text("ref: refs/heads/feat/uniform\n")
+    sub = repo / "nested" / "dir"
+    sub.mkdir(parents=True)
+    assert git_branch(str(sub)) == "feat/uniform"
+
+    # Linked worktree (.git file pointing at gitdir)
+    wt_gitdir = tmp_path / "gitdir"
+    wt_gitdir.mkdir()
+    (wt_gitdir / "HEAD").write_text("ref: refs/heads/wt-branch\n")
+    wt = tmp_path / "worktree"
+    wt.mkdir()
+    (wt / ".git").write_text(f"gitdir: {wt_gitdir}\n")
+    assert git_branch(str(wt)) == "wt-branch"
+
+    class RepoAgent(OtherAgent):
+        def sessions(self, now: float) -> list:  # type: ignore[type-arg]
+            [s] = super().sessions(now)
+            s.cwd = str(sub)
+            assert s.activity is not None
+            s.activity.git_branch = ""
+            return [s]
+
+    snap = gather([RepoAgent()], NOW)
+    assert snap.sessions[0].activity is not None
+    assert snap.sessions[0].activity.git_branch == "feat/uniform"
+
+
+def test_a_branch_switch_shows_and_the_adapters_own_activity_is_untouched(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / ".git").mkdir()
+    head = tmp_path / ".git" / "HEAD"
+    head.write_text("ref: refs/heads/main\n")
+    kept = Activity()  # adapters hand out the same activity on every refresh
+
+    class Persistent(OtherAgent):
+        def sessions(self, now: float) -> list:  # type: ignore[type-arg]
+            [s] = super().sessions(now)
+            s.cwd, s.activity = str(tmp_path), kept
+            return [s]
+
+    agent = Persistent()
+    first = gather([agent], NOW).sessions[0].activity
+    assert first is not None
+    assert first.git_branch == "main"
+    head.write_text("ref: refs/heads/fix\n")
+    second = gather([agent], NOW).sessions[0].activity
+    assert second is not None
+    assert second.git_branch == "fix"
+    assert kept.git_branch == ""

@@ -21,11 +21,16 @@ own commands. We treat these as security bugs:
 
 - caseback opening, copying or sending anything it shouldn't, for example the `*.key`
   credential files beside Claude Code's session files;
-- caseback making any network request;
+- caseback changing anything in an agent's folder, including by opening its SQLite
+  databases in place (it reads Antigravity CLI's from a private copy), or leaving such a
+  copy behind;
+- caseback making any network request (agents' own usage commands, such as `agy usage`,
+  which caseback runs unless you pass `--no-usage-commands`, are the agent's own requests);
 - text from a transcript reaching the terminal as an escape sequence;
 - an agent command, such as `caseback claude statusline`, writing anywhere other than its
   own cache file;
-- caseback running any command other than an adapter's own start or resume command, or
+- caseback running any command other than an adapter's own start, resume or usage command
+  (`agy usage --json`), or
   building one from unchecked text such as a conversation id, title or folder name;
 - caseback typing into a session;
 - text from a session reaching tmux as a command, format or style;

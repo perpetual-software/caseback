@@ -6,6 +6,64 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-09
+
+Antigravity CLI support, and a screen that copes with more sessions and smaller panes.
+
+### Added
+
+- Google's Antigravity CLI (`agy`): running sessions with their state (busy, idle,
+  watching, and waiting for you at a permission prompt or a question), what they've done,
+  the model, tokens, turns and errors. `n` starts `agy` and `r` resumes its conversations
+  (`agy --conversation`). With `--all`, agy conversations that ended in the last 24 hours
+  are listed too.
+- Antigravity CLI's 5-hour and weekly limits, per group of models. agy keeps them on
+  Google's servers, so while an agy session runs caseback asks `agy usage --json` at most
+  every 5 minutes, in the background. `--no-usage-commands` turns this off.
+- With sessions from more than one agent on screen, each card names its agent on its top
+  line, in a colour of its own; the header, usage limits and tmux notices name it too.
+  `caseback --demo` shows two agents.
+- `c` (or `--compact`) switches to 3-line cards, so more sessions fit.
+- `/` filters sessions by title, folder, branch, agent or status.
+- `?` lists every key.
+- `--no-animation` (or the `REDUCED_MOTION` environment variable): no spinners, and the
+  screen is redrawn only for news, a key press, or once a minute.
+- Layouts for narrow panes (60 to 80 columns), such as a tmux split.
+- `h` `l` and the arrow keys move between cards too. In the `n` and `r` lists, `Ctrl-N` and
+  `Ctrl-P` move, `Ctrl-U` clears what you typed and `Ctrl-W` deletes a word.
+- Cards show the git branch for agents that don't record it (agy), read from the folder's
+  `.git/HEAD` on each refresh.
+- For adapter authors: shared helpers in `caseback.agents.io` (reading a growing JSONL
+  file, timestamps, the activity graph, cache files, the git branch).
+
+### Changed
+
+- `n` lists each folder once. With more than one agent, it asks which to start once you've
+  picked the folder, the one you used last first; `Esc` there goes back to the folders.
+  `r` says whose each conversation is.
+- `PgUp` and `PgDn` move the selection a screen at a time, rather than only scrolling. The
+  footer shows which session is selected (`3/7`).
+- Cards sit in two columns from 160 columns wide (was 190).
+- New colours: text uses your terminal's own colour, so cards read well on light themes too.
+- The token line reads `Σ out 38k  cache: read 2.1M, write 150k  turns 1  avg 52s  last 52s`.
+- Usage limits from several agents line up in columns.
+- Sessions are read in the background, so keys never wait for a slow read.
+- The context gauge guesses a 1M window for Gemini models (agy doesn't report it).
+- The screen is redrawn at most once a second, or 4 times a second while a session is busy
+  (was always 4).
+- `--window` must be zero or more.
+- When caseback reopens itself in tmux, it keeps `NO_COLOR`, `FORCE_COLOR`, `COLORTERM`,
+  `XDG_CACHE_HOME`, `REDUCED_MOTION` and the variables its adapters name (such as
+  `CLAUDE_CONFIG_DIR`).
+- `check_agent()` checks more of an adapter: `env`, `recent`, `start_command` and
+  `resume_command`. An adapter that passed before may now fail it.
+
+### Fixed
+
+- `caseback claude statusline` strips control characters from the model name, and honours
+  `NO_COLOR`.
+- `caseback agents` lists the other adapters when one fails to load.
+
 ## [0.3.0] - 2026-12-09
 
 One screen to work from: jump into sessions, come back, and start new ones (with tmux).
@@ -101,7 +159,8 @@ First release.
 - `--once` and `--json` snapshots, and a `--demo` mode with made-up sessions.
 - Keyboard navigation, a details view, and opening a session's folder.
 
-[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/perpetual-software/caseback/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/perpetual-software/caseback/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/perpetual-software/caseback/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/perpetual-software/caseback/compare/v0.1.0...v0.1.1

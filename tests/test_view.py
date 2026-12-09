@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import UTC
 
 import pytest
@@ -9,6 +10,7 @@ from caseback import __version__, demo
 from caseback.collect import gather
 from caseback.demo import DemoAgent
 from caseback.model import Event, LimitWindow, Session, Snapshot, Status, UsageLimits, WaitReason
+from caseback.ui import theme as t
 from caseback.ui.text import Painter, width
 from caseback.ui.view import Context, build, render
 
@@ -142,12 +144,26 @@ def test_empty() -> None:
 
 def test_agents_are_named_only_when_several_are_on_screen() -> None:
     sessions = demo_sessions()
-    assert "Claude Code (demo)  ~/src" not in render(snap(sessions), context(100))
+    assert " Claude Code (demo) ─" not in render(snap(sessions), context(100))
     sessions[1].agent, sessions[1].agent_name = "other", "Other Agent"
     text = render(snap(sessions, demo.plan_limits(NOW)), context(100))
-    assert "Other Agent  ~/src/payments-api" in text
-    assert "Claude Code (demo)  ~/src/ledger" in text
+    tops = [line for line in text.splitlines() if line.startswith("╭")]
+    # on the card's top line, beside how long it has been in its state
+    assert any("payments-api" not in line and " Other Agent ─ " in line for line in tops)
+    assert sum(" Other Agent ─ " in line for line in tops) == 1
+    assert sum(" Claude Code (demo) ─ " in line for line in tops) == len(sessions) - 1
     assert "◷ Claude Code (demo)" in text  # limits say whose they are
+
+
+def test_each_agent_keeps_its_own_colour() -> None:
+    sessions = demo_sessions()
+    sessions[1].agent, sessions[1].agent_name = "antigravity", "Antigravity CLI"
+    ctx = context(100)
+    ctx.painter = Painter(color=True)
+    text = render(snap(sessions), ctx)
+    assert f"\x1b[{t.bold(t.agent_colour('antigravity'))}m Antigravity CLI " in text
+    assert t.agent_colour("claude") != t.agent_colour("antigravity")
+    assert t.agent_colour("someone-else") == t.agent_colour("someone-else")
 
 
 def test_problems_are_shown() -> None:
@@ -198,3 +214,147 @@ def test_a_session_with_no_tmux_pane_says_so() -> None:
     body = build(snap, ctx)
     first, last = body.spans[key]
     assert "not in tmux" in "\n".join(body.body[first : last + 1])
+
+
+@pytest.mark.parametrize("cells", [40, 50, 60, 80, 100])
+def test_agent_names_fit_narrow_cards(cells: int) -> None:
+    sessions = demo_sessions()
+    sessions[1].agent, sessions[1].agent_name = "antigravity", "Antigravity CLI"
+    frame = build(snap(sessions), context(cells))
+    for line in frame.body:
+        assert width(line) <= cells, line
+    tops = [line.rstrip() for line in frame.body if "╮" in line]
+    assert all(line.endswith("╮") for line in tops)  # every top line closes its box
+    if cells >= 80:
+        assert any("Antigravity CLI" in line for line in tops)
+
+
+def test_narrow_60_col_header_keeps_all_usage_limits_and_counts() -> None:
+    text = render(snap(demo_sessions(), demo.plan_limits(NOW)), context(60))
+    lines = text.splitlines()
+    assert "34%" in lines[2]
+    assert "61%" in lines[2]  # both 5h and week limits remain visible
+    assert "● 2" in lines[0]
+    assert "○ 1" in lines[0]  # compact status counts don't clip off
+
+
+def test_compact_cards_and_no_animation() -> None:
+    sessions = demo_sessions()
+    frame = build(snap(sessions), context(80, compact=True, animate=False))
+    # Each compact card is 3 lines tall -> 6 * 3 = 18 body lines
+    assert len(frame.body) == len(sessions) * 3
+    body_text = "\n".join(frame.body)
+    assert "● BUSY" in body_text  # static glyph when animate=False
+    # Expanding a card in compact mode shows full details for that card
+    expanded = build(snap(sessions), context(80, compact=True, expanded={sessions[0].key}))
+    assert len(expanded.body) > len(frame.body)
+
+
+def test_unknown_context_window_is_guessed_and_cacheless_tokens() -> None:
+    s = demo_sessions()[0]
+    assert s.activity is not None
+    s.activity.context_window = 0  # neither Claude Code nor agy reports one
+    s.activity.tokens.cache_write = 0
+    text = render(snap([s]), context(100))
+    assert "61k/200k" in text
+    assert "0 write" not in text
+    s.activity.model_id = "gemini-4-neon-high"
+    assert "61k/1.0M" in render(snap([s]), context(100))
+    s.activity.context_window = 128_000  # an adapter that knows it
+    assert "61k/128k" in render(snap([s]), context(100))
+
+    # Input-only tokens still display
+    s.activity.tokens.output = 0
+    s.activity.tokens.cache_read = 0
+    s.activity.tokens.input = 4_200
+    text2 = render(snap([s]), context(100))
+    assert "Σ in 4k" in text2
+
+
+def test_two_columns_start_at_160_cols() -> None:
+    sessions = demo_sessions()
+    frame = build(snap(sessions), context(160))
+    first, second = frame.order[:2]
+    assert frame.spans[first][0] == frame.spans[second][0]
+
+
+def test_multi_agent_usage_limit_rows_align_in_columns() -> None:
+    limits = [
+        UsageLimits(
+            "antigravity",
+            "Antigravity CLI",
+            NOW,
+            (
+                LimitWindow("5h", 39.0, NOW + 3 * 3600 + 26 * 60),
+                LimitWindow("week", 9.0, NOW + 6 * 86400 + 22 * 3600),
+            ),
+        ),
+        UsageLimits(
+            "claude",
+            "Claude Code",
+            NOW,
+            (
+                LimitWindow("5h", 8.0, NOW + 4 * 3600 + 21 * 60),
+                LimitWindow("week", 25.0, NOW + 5 * 86400 + 9 * 3600),
+            ),
+        ),
+    ]
+    s = Snapshot(
+        taken_at=NOW,
+        sessions=[],
+        limits=limits,
+        watching=["Antigravity CLI", "Claude Code"],
+        agent_ids=["antigravity", "claude"],
+    )
+    lines = [line for line in render(s, context(120)).splitlines() if "◷" in line]
+    assert len(lines) == 2
+    # Both `5h` and `week` columns start at the exact same horizontal offset across agents
+    assert lines[0].index("5h") == lines[1].index("5h")
+    assert lines[0].index("%") == lines[1].index("%")
+    assert lines[0].index("week") == lines[1].index("week")
+
+
+def test_token_line_uses_unambiguous_label_value_ordering() -> None:
+    s = demo_sessions()[0]
+    assert s.activity is not None
+    text = render(snap([s]), context(100))
+    assert "cache: read 2.1M, write 150k" in text
+    assert "turns 1  avg 52s  last 52s" in text
+    s.activity.tokens.cache_write = 0
+    text_no_write = render(snap([s]), context(100))
+    assert "cache: read 2.1M  " in text_no_write
+    assert "write" not in text_no_write
+
+
+def test_old_limits_say_so_at_every_width() -> None:
+    old = UsageLimits(
+        "claude", "Claude Code", NOW - 3 * 3600,
+        (LimitWindow("5h", 40.0, NOW + 3600), LimitWindow("week", 20.0, NOW + 86400)),
+    )  # fmt: skip
+    for cells in (60, 80, 100, 140):
+        header = "\n".join(render(snap(demo_sessions(), old), context(cells)).splitlines()[:4])
+        assert "3h00m" in header, cells
+    fresh = replace(old, captured_at=NOW - 60)
+    assert " ago" not in render(snap(demo_sessions(), fresh), context(140)).splitlines()[2]
+
+
+def test_old_agy_limits_with_four_windows_say_so_in_narrow_panes() -> None:
+    claude = UsageLimits(
+        "claude", "Claude Code", NOW - 60,
+        (LimitWindow("5h", 40.0, NOW + 3600), LimitWindow("week", 20.0, NOW + 86400)),
+    )  # fmt: skip
+    agy = UsageLimits(
+        "antigravity", "Antigravity CLI", NOW - 3 * 3600,
+        tuple(LimitWindow(f"{group} {w}", 30.0, NOW + 3600)
+              for group in ("gemini", "claude/gpt") for w in ("5h", "week")),
+    )  # fmt: skip
+    shot = Snapshot(
+        taken_at=NOW, sessions=demo_sessions(), limits=[claude, agy],
+        watching=["Claude Code", "Antigravity CLI"], agent_ids=["claude", "antigravity"],
+    )  # fmt: skip
+    for cells in (60, 70, 80, 100, 120):
+        lines = render(shot, context(cells)).splitlines()[:5]
+        [row] = [line for line in lines if "Antigravity CLI" in line and "gemini" in line]
+        assert "3h00m" in row, (cells, row)
+        assert width(row) <= cells
+        assert "claude/gpt week" in row or "…" in row  # a window left out says so

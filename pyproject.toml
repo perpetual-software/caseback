@@ -1,7 +1,7 @@
 [project]
 name = "caseback"
 dynamic = ["version"]
-description = "A see-through caseback for your coding agents: every session on your machine in one live terminal view, and with tmux, the screen you jump into them and start new ones from. Starting with Claude Code."
+description = "A see-through caseback for your coding agents: every session on your machine in one live terminal view, and with tmux, the screen you jump into them and start new ones from."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

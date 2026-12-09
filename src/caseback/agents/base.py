@@ -1,7 +1,7 @@
 """The interface every agent adapter implements.
 
-An adapter knows one coding agent (Claude Code, and later others such as
-OpenAI Codex or Gemini CLI): where it keeps its state and how to read it, and,
+An adapter knows one coding agent (Claude Code, Antigravity CLI, and later
+others such as OpenAI's Codex CLI): where it keeps its state and how to read it, and,
 optionally, how to start or resume a session. It turns that state into the
 agent-neutral types in `caseback.model`. Nothing outside the adapter's own
 package reads agent files.
@@ -31,6 +31,7 @@ class AgentOptions:
 
     include_exited: bool = False  # also list sessions whose process has gone
     include_desktop: bool = False  # also list sessions run by a desktop app, not a terminal
+    usage_commands: bool = True  # may run an agent's own command to read its usage limits
 
 
 class Agent(ABC):

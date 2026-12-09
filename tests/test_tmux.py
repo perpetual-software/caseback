@@ -302,11 +302,18 @@ def test_caseback_opens_in_a_window_of_its_own_in_your_latest_session(
     tmux_installed: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("CUSTOM_AGENT_HOME", "/tmp/custom")
     server, exec_ = FakeServer(sessions=LAST_USED), Exec()
-    assert tmux_module.move_into_tmux(["-i", "1"], run=server, exec_=exec_)
+    assert tmux_module.move_into_tmux(
+        ["-i", "1"], run=server, exec_=exec_, extra_env=("CUSTOM_AGENT_HOME",)
+    )
     [new] = [c for c in server.calls if c[0] == "new-window"]
     assert new[:5] == ["new-window", "-t", "$4:", "-n", "caseback"]  # the session used last
-    assert new[-7:] == ["-e", "NO_COLOR=1", sys.executable, "-m", "caseback", "-i", "1"]
+    *options, python, m, caseback, i, one = new[new.index("#{pane_id}") + 1 :]
+    assert [python, m, caseback, i, one] == [sys.executable, "-m", "caseback", "-i", "1"]
+    pairs = list(zip(options[0::2], options[1::2], strict=True))
+    assert ("-e", "NO_COLOR=1") in pairs
+    assert ("-e", "CUSTOM_AGENT_HOME=/tmp/custom") in pairs
     assert "split-window" not in server.commands()  # nothing to start beside it
     assert exec_.calls == [["tmux", "attach-session", "-t", "$4"]]
 

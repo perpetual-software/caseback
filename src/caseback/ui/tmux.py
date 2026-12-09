@@ -45,12 +45,12 @@ TtyReader = Callable[[list[int]], dict[int, str]]
 
 PANE_ID = re.compile(r"%\d+")
 TTY = re.compile(r"/dev/[\w/.-]+")
-BACK_KEY = "C-\\"  # Ctrl-backslash: Claude Code leaves it to the terminal
+BACK_KEY = "C-\\"  # Ctrl-backslash: leaves common agent keys alone
 BACK_KEY_NAME = "Ctrl-\\"
 WINDOW_NAME = "caseback"
 MARK = "@caseback"  # a pane option on the pane caseback runs in: its version
 FAILED = shlex.quote("caseback: that ended with an error. Press Enter to close.")
-PASSED_ENV = ("CLAUDE_CONFIG_DIR", "NO_COLOR")  # settings tmux's own environment lacks
+BASE_ENV = ("NO_COLOR", "FORCE_COLOR", "COLORTERM", "XDG_CACHE_HOME", "REDUCED_MOTION")
 SESSION_ID = re.compile(r"\$\d+")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 MESSAGE_MS = 6000  # how long a message stays on tmux's status line
@@ -329,7 +329,7 @@ class Tmux:
         if self.yours:
             return False
         if not self.bound and self.run(["list-keys", "-T", "root", BACK_KEY]) is not None:
-            self.yours = True  # you have bound it yourself: leave it alone
+            self.yours = True  # you (or another caseback) bound it: leave it alone
             return False
         own = self.own
         back = "detach-client"
@@ -399,14 +399,18 @@ def latest_session(run: Runner) -> str | None:
     return max(recent)[1] if recent else None
 
 
-def passed_env(names: Iterable[str] = PASSED_ENV) -> list[str]:
+def passed_env(names: Iterable[str] = BASE_ENV) -> list[str]:
     """`-e NAME=value` for settings a new tmux pane wouldn't otherwise have."""
-    return [
-        arg
-        for name in names
-        if (value := os.environ.get(name))
-        for arg in ("-e", f"{name}={value}")
-    ]
+    seen: set[str] = set()
+    args: list[str] = []
+    for name in names:
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        value = os.environ.get(name)
+        if value:
+            args += ("-e", f"{name}={value}")
+    return args
 
 
 def shell_line(command: Sequence[str]) -> str | None:
@@ -427,6 +431,7 @@ def move_into_tmux(
     run: Runner = run_tmux,
     exec_: Callable[[str, list[str]], object] = os.execvp,
     beside: Start | None = None,
+    extra_env: Iterable[str] = (),
 ) -> bool:
     """Reopen caseback in a tmux window of its own, and take this terminal there.
 
@@ -445,12 +450,13 @@ def move_into_tmux(
         return False
     here = str(Path.cwd())
     caseback = [sys.executable, "-m", "caseback", *argv]  # several arguments: no shell
+    env_args = passed_env((*BASE_ENV, *extra_env))
     own = None
     if session is None:
         cols, rows = shutil.get_terminal_size()
         made = run(
             ["new-session", "-d", "-x", str(cols), "-y", str(rows), "-n", WINDOW_NAME, "-c", here,
-             "-P", "-F", "#{pane_id}\t#{session_id}", *passed_env(), *caseback]
+             "-P", "-F", "#{pane_id}\t#{session_id}", *env_args, *caseback]
         )  # fmt: skip
         own, _, session = (made or "").strip().partition("\t")
     else:
@@ -460,11 +466,11 @@ def move_into_tmux(
         if running and run(["select-window", "-t", running[0][0]]) is not None:
             own, version = running[0]  # caseback is already running there
             if version != __version__:  # an older one: restart it as this one, in place
-                run(["respawn-pane", "-k", "-t", own, "-c", here, *passed_env(), *caseback])
+                run(["respawn-pane", "-k", "-t", own, "-c", here, *env_args, *caseback])
         else:
             made = run(
                 ["new-window", "-t", f"{session}:", "-n", WINDOW_NAME, "-c", here,
-                 "-P", "-F", "#{pane_id}", *passed_env(), *caseback]
+                 "-P", "-F", "#{pane_id}", *env_args, *caseback]
             )  # fmt: skip
             own = (made or "").strip()
     if not (PANE_ID.fullmatch(own or "") and SESSION_ID.fullmatch(session or "")):

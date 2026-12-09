@@ -174,7 +174,18 @@ class Snapshot:
     sessions: list[Session] = field(default_factory=list)
     limits: list[UsageLimits] = field(default_factory=list)
     watching: list[str] = field(default_factory=list)  # names of the agents being read
+    agent_ids: list[str] = field(default_factory=list)  # their ids, in the same order
     problems: dict[str, str] = field(default_factory=dict)  # agent name -> what went wrong
+
+    @property
+    def watching_agents(self) -> list[tuple[str, str]]:
+        """(id, name) of each agent being read; the id is "" if the snapshot didn't say."""
+        ids = (
+            self.agent_ids
+            if len(self.agent_ids) == len(self.watching)
+            else [""] * len(self.watching)
+        )
+        return list(zip(ids, self.watching, strict=True))
 
 
 def sort_sessions(sessions: list[Session], done: Collection[str] = ()) -> list[Session]:

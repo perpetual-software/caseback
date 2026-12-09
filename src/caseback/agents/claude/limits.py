@@ -7,12 +7,11 @@ cache file, and the adapter reads it from there.
 
 from __future__ import annotations
 
-import json
-import os
 import time
 from pathlib import Path
 from typing import Any
 
+from caseback.agents.io import cache_path, read_json, write_json_atomic
 from caseback.model import LimitWindow, UsageLimits
 
 # Claude Code's names for the windows, in display order, with their labels.
@@ -20,8 +19,7 @@ WINDOW_LABELS = {"five_hour": "5h", "seven_day": "week"}
 
 
 def cache_file() -> Path:
-    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
-    return Path(base) / "caseback" / "claude" / "limits.json"
+    return cache_path("claude", "limits.json")
 
 
 def _label(key: str) -> str:
@@ -64,17 +62,11 @@ def save(
         return  # API-key sessions have no plan limits: keep the last good snapshot
     path = path or cache_file()
     snapshot = {"captured_at": time.time() if now is None else now, "windows": raw}
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(f".{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(snapshot))
-    tmp.replace(path)
+    write_json_atomic(path, snapshot)
 
 
 def load(agent: str, agent_name: str, path: Path | None = None) -> UsageLimits | None:
-    try:
-        data = json.loads((path or cache_file()).read_text())
-    except (OSError, ValueError):
-        return None
+    data = read_json(path or cache_file())
     if not isinstance(data, dict):
         return None
     found = windows(raw_windows({"rate_limits": data.get("windows")}))

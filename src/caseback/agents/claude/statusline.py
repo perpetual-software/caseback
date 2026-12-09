@@ -13,13 +13,14 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import sys
 import time
 from collections.abc import Sequence
 from typing import Any, TextIO
 
 from caseback.agents.claude import limits
-from caseback.ui.text import duration
+from caseback.ui.text import clean, duration
 
 GREEN, YELLOW, RED, DIM, RESET = "\033[32m", "\033[33m", "\033[31m", "\033[2m", "\033[0m"
 
@@ -28,18 +29,27 @@ def _level(percent: float) -> str:
     return GREEN if percent < 50 else YELLOW if percent < 80 else RED
 
 
-def line(data: dict[str, Any], now: float) -> str:
+def line(data: dict[str, Any], now: float, *, color: bool | None = None) -> str:
+    use_color = (not os.environ.get("NO_COLOR")) if color is None else color
     parts: list[str] = []
     model = data.get("model")
     if isinstance(model, dict) and model.get("display_name"):
-        parts.append(str(model["display_name"]))
+        name = clean(model["display_name"])
+        if name:
+            parts.append(name)
     context = data.get("context_window")
     if isinstance(context, dict) and isinstance(context.get("used_percentage"), int | float):
         parts.append(f"ctx {context['used_percentage']:.0f}%")
     for w in limits.windows(limits.raw_windows(data)):
-        resets = f" {DIM}↻{duration(w.resets_at - now)}{RESET}" if w.resets_at > now else ""
-        parts.append(f"{w.label} {_level(w.used_percent)}{w.used_percent:.0f}%{RESET}{resets}")
-    return f" {DIM}·{RESET} ".join(parts) or "caseback"
+        pct = f"{w.used_percent:.0f}%"
+        if use_color:
+            resets = f" {DIM}↻{duration(w.resets_at - now)}{RESET}" if w.resets_at > now else ""
+            parts.append(f"{w.label} {_level(w.used_percent)}{pct}{RESET}{resets}")
+        else:
+            resets = f" ↻{duration(w.resets_at - now)}" if w.resets_at > now else ""
+            parts.append(f"{w.label} {pct}{resets}")
+    sep = f" {DIM}·{RESET} " if use_color else " · "
+    return sep.join(parts) or "caseback"
 
 
 def main(

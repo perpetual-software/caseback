@@ -18,7 +18,7 @@ from rich.terminal_theme import TerminalTheme
 from rich.text import Text
 
 from caseback.collect import gather
-from caseback.demo import DemoAgent
+from caseback.demo import demo_agents
 from caseback.ui.text import Painter
 from caseback.ui.view import Context, build
 
@@ -43,7 +43,7 @@ THEME = TerminalTheme(
 def main() -> int:
     now = time.mktime((2026, 12, 8, 14, 32, 9, 0, 0, -1))
     home = "/home/dev"
-    snap = gather([DemoAgent(home=home, started=now)], now)
+    snap = gather(demo_agents(home=home, started=now), now)
     ctx = Context(
         now=now,
         width=WIDTH,

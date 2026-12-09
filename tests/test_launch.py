@@ -13,6 +13,7 @@ from caseback.agents.base import AgentOptions
 from caseback.agents.claude import history
 from caseback.agents.claude.agent import ClaudeCode
 from caseback.launch import Launcher
+from caseback.model import Conversation
 from caseback.ui import tmux as tmux_module
 from caseback.ui.live import Picker
 
@@ -149,3 +150,51 @@ def test_a_typed_path_lists_the_folders_in_it(work: Path) -> None:
     assert [c.label for c in launcher.browse("~/AL")] == ["~/alpha"]
     assert [c.label for c in launcher.browse(f"{work}/alpha/")] == ["~/alpha", "~/alpha/api"]
     assert launcher.browse("~/nothing/here/") == []
+
+
+class Starter(ClaudeCode):
+    """A second agent for the launcher: starts `other`, with one past conversation."""
+
+    id, name = "other", "Other Agent"
+
+    def __init__(self, last_active: float, cwd: str) -> None:
+        super().__init__()
+        self.last_active, self.cwd = last_active, cwd
+
+    def recent(self, limit: int) -> list[Conversation]:
+        return [Conversation(self.id, IDS[4], "Port the parser", self.cwd, self.last_active)]
+
+    def start_command(self, cwd: str) -> list[str] | None:
+        return ["other"]
+
+    def resume_command(self, conversation: Conversation) -> list[str] | None:
+        return ["other", "--resume", conversation.session_id]
+
+
+def test_with_two_agents_each_folder_is_listed_once_then_you_pick_the_agent(
+    fake_claude: FakeClaude, work: Path
+) -> None:
+    conversation(fake_claude, 1, work / "alpha", [started(work / "alpha")])
+    claude = ClaudeCode(root=fake_claude.root)
+    other = Starter(time.time(), str(work / "beta"))  # used more recently than Claude
+    launcher = Launcher([claude, other], home=str(work), here=str(work / "alpha"))
+    new = launcher.new()
+    assert [c.label for c in new] == ["~/alpha", "~/beta"]  # no repeats per agent
+    agents = launcher.agents_in(new[0])
+    assert [(c.label, c.command, c.cwd) for c in agents] == [
+        ("Other Agent", ("other",), str(work / "alpha")),  # the one you used last first
+        ("Claude Code", ("claude",), str(work / "alpha")),
+    ]
+
+
+def test_past_conversations_from_two_agents_say_whose(fake_claude: FakeClaude, work: Path) -> None:
+    conversation(fake_claude, 1, work / "alpha", [
+        started(work / "alpha"), {"type": "ai-title", "aiTitle": "Fix the build"},
+    ])  # fmt: skip
+    other = Starter(time.time(), str(work / "beta"))
+    launcher = Launcher([ClaudeCode(root=fake_claude.root), other], str(work), str(work))
+    found = launcher.resume(running=set())
+    assert [c.label for c in found] == ["Port the parser", "Fix the build"]
+    assert found[0].detail.endswith("·  Other Agent")
+    assert found[1].detail.endswith("·  Claude Code")
+    assert found[0].command == ("other", "--resume", IDS[4])

@@ -20,10 +20,15 @@ from __future__ import annotations
 import json
 import re
 from collections import OrderedDict
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from caseback.agents.io import (
+    SPARK_HISTORY_MINUTES,
+    JsonlTail,
+    parse_timestamp,
+    prune_sparkline,
+)
 from caseback.model import Activity, Event, EventKind, Tokens
 
 AGENT_TOOLS = frozenset({"Task", "Agent"})
@@ -31,7 +36,6 @@ EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
 STOP_TOOLS = frozenset({"TaskStop", "KillShell", "KillBash"})
 QUESTION_TOOL = "AskUserQuestion"
 PLAN_TOOL = "ExitPlanMode"
-SPARK_HISTORY_MINUTES = 120
 BACKGROUND_AGENT_TIMEOUT = 6 * 3600  # no word from a background agent for this long: assume lost
 _SEEN_MESSAGES = 256  # message ids remembered for de-duplicating usage
 _RECAP_SUFFIX = re.compile(r"\s*\(disable recaps in /config\)\s*$")
@@ -43,13 +47,6 @@ _AGENT_ID = re.compile(r"agentId:\s*([\w-]+)")
 _NOTICE = re.compile(rb"<task-notification>.*?<tool-use-id>([\w-]{1,100})</tool-use-id>")
 
 Record = dict[str, Any]
-
-
-def parse_timestamp(value: object) -> float:
-    try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return 0.0
 
 
 def short_tool(name: str) -> str:
@@ -114,10 +111,18 @@ class Transcript:
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        self._reset()
+        self._tail = JsonlTail(path, on_reset=self._reset_state)
+        self._reset_state()
 
-    def _reset(self) -> None:
-        self.offset = 0
+    @property
+    def offset(self) -> int:
+        return self._tail.offset
+
+    @offset.setter
+    def offset(self, value: int) -> None:
+        self._tail.offset = value
+
+    def _reset_state(self) -> None:
         self.title = ""
         self.custom_title = ""
         self.activity = Activity()
@@ -148,25 +153,7 @@ class Transcript:
         self._derive(now, process_started)
 
     def _read(self) -> None:
-        try:
-            size = self.path.stat().st_size
-        except OSError:
-            return
-        if size < self.offset:  # rewritten or truncated: start again
-            self._reset()
-        if size == self.offset:
-            return
-        try:
-            with self.path.open("rb") as fh:
-                fh.seek(self.offset)
-                data = fh.read(size - self.offset)
-        except OSError:
-            return
-        end = data.rfind(b"\n")
-        if end < 0:
-            return  # only part of a line so far; wait for the rest
-        self.offset += end + 1
-        for raw in data[: end + 1].splitlines():
+        for raw in self._tail.read_lines():
             if b"<task-notification>" in raw:
                 for tool_id in _NOTICE.findall(raw):
                     self._background.pop(tool_id.decode(), None)
@@ -189,9 +176,7 @@ class Transcript:
         a.waiting_on = next(
             (s for name, s in reversed(self._pending.values()) if name not in AGENT_TOOLS), ""
         )
-        cutoff = int(now // 60) - SPARK_HISTORY_MINUTES
-        for minute in [m for m in a.tool_calls_per_minute if m < cutoff]:
-            del a.tool_calls_per_minute[minute]
+        prune_sparkline(a.tool_calls_per_minute, now, SPARK_HISTORY_MINUTES)
 
     # ── records ─────────────────────────────────────────────────────────────
     def _ingest(self, d: Record) -> None:

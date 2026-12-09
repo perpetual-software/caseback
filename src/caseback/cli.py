@@ -30,20 +30,32 @@ DESCRIPTION = (
 )
 EPILOG = """\
 other commands:
-  caseback agents                 list the agents caseback can read, and which it found
-  caseback claude statusline      Claude Code status-line command; also feeds plan
-                                  usage limits to the dashboard (see the README)
+  caseback agents                 list installed agent adapters and their commands
+  caseback <agent> <command>      run an adapter-specific command (see `caseback agents`)
 
-keys, with tmux:
+keys:
+  c / / / ?   toggle compact cards, filter sessions, or show all keys
+with tmux:
   Enter       jump into the selected session; it opens beside caseback
   Ctrl-\\      come back to caseback; press again to widen the list
   n / r       start a new session, or pick up a past conversation
 
 Started outside tmux while tmux is running, caseback opens in a tmux window of
 its own (--here keeps it where it is). caseback reads the agents' local files and
-never writes to them; it runs an agent's own command only when you press n or r.
-Nothing leaves your machine.
+never writes to them. It runs an agent's own command when you press n or r, and
+an agent's usage command (agy usage) while it runs (--no-usage-commands stops it).
+caseback itself sends nothing over the network.
 """
+
+
+def _non_negative_int(value: str) -> int:
+    try:
+        n = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid int value: {value!r}") from exc
+    if n < 0:
+        raise argparse.ArgumentTypeError("must be 0 or greater")
+    return n
 
 
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
@@ -70,9 +82,14 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     )
     ap.add_argument("--all", action="store_true", help="include sessions that have exited")
     ap.add_argument(
+        "--no-usage-commands",
+        action="store_true",
+        help="don't run agents' own usage-limit commands in the background",
+    )
+    ap.add_argument(
         "--desktop",
         action="store_true",
-        help="include sessions run by desktop apps, such as the Claude desktop app",
+        help="include sessions run by desktop apps rather than terminals",
     )
     ap.add_argument(
         "--bell",
@@ -81,7 +98,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     )
     ap.add_argument(
         "--window",
-        type=int,
+        type=_non_negative_int,
         default=0,
         metavar="TOKENS",
         help="context window for the gauge (default: per session)",
@@ -93,6 +110,16 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         "--demo",
         action="store_true",
         help="show made-up sessions instead of real ones (safe to screenshot)",
+    )
+    ap.add_argument(
+        "--compact",
+        action="store_true",
+        help="start with compact 3-line cards so more sessions fit on screen",
+    )
+    ap.add_argument(
+        "--no-animation",
+        action="store_true",
+        help="no spinners; redraw only for changes, keys, and once a minute",
     )
     ap.add_argument(
         "--here",
@@ -122,10 +149,18 @@ def list_agents() -> int:
     for spec in registry.specs().values():
         try:
             agent = spec.load()(AgentOptions())
-            name, found = agent.name, "yes" if agent.available() else "no"
-            commands = ", ".join(sorted(agent.commands())) or "-"
         except Exception as exc:
-            name, found, commands = "?", f"failed to load: {exc}", "-"
+            rows.append((spec.id, "?", f"failed to load: {exc}", spec.origin, "-"))
+            continue
+        name = agent.name
+        try:
+            found = "yes" if agent.available() else "no"
+        except Exception as exc:
+            found = f"unreadable: {exc}"
+        try:
+            commands = ", ".join(sorted(agent.commands())) or "-"
+        except Exception:
+            commands = "-"
         rows.append((spec.id, name, found, spec.origin, commands))
     widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
     for r in rows:
@@ -165,10 +200,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 def watched_agents(args: argparse.Namespace, home: str) -> tuple[list[Agent], dict[str, str]]:
     """The adapters to read, and any that couldn't be loaded."""
     if args.demo:
-        from caseback.demo import DemoAgent  # noqa: PLC0415  (only --demo needs it)
+        from caseback.demo import demo_agents  # noqa: PLC0415  (only --demo needs it)
 
-        return [DemoAgent(home=home, started=time.time())], {}
-    options = AgentOptions(include_exited=args.all, include_desktop=args.desktop)
+        return demo_agents(home=home, started=time.time()), {}
+    options = AgentOptions(
+        include_exited=args.all,
+        include_desktop=args.desktop,
+        usage_commands=not args.no_usage_commands,
+    )
     loaded = registry.load(args.agent, options)
     return loaded.agents, loaded.problems
 
@@ -194,11 +233,18 @@ def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
         return 0
 
     painter = make_painter(args.no_color)
+    animate = not (args.no_animation or os.environ.get("REDUCED_MOTION"))
     if args.once:
         now = time.time()
         cols = shutil.get_terminal_size((120, 40)).columns
         ctx = Context(
-            now=now, width=cols - 1, home=home, painter=painter, context_window=args.window
+            now=now,
+            width=cols - 1,
+            home=home,
+            painter=painter,
+            context_window=args.window,
+            compact=args.compact,
+            animate=animate,
         )
         print(render(load(now), ctx))
         return 0
@@ -211,13 +257,14 @@ def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
     from caseback.ui.live import LiveView  # noqa: PLC0415  (termios: POSIX only)
     from caseback.ui.tmux import Start, Tmux, move_into_tmux  # noqa: PLC0415
 
+    extra_env = tuple(dict.fromkeys(var for agent in agents for var in agent.env))
     if not (args.demo or args.here) and "TMUX" not in os.environ:
-        move_into_tmux(argv)  # returns only if there is no tmux to move into
+        move_into_tmux(argv, extra_env=extra_env)  # returns only if there is no tmux to move into
 
     tmux = None if args.demo else Tmux.find()  # demo sessions' pids aren't theirs
 
     def move(start: Start) -> bool:
-        return move_into_tmux(argv, beside=start)
+        return move_into_tmux(argv, beside=start, extra_env=extra_env)
 
     LiveView(
         load,
@@ -229,5 +276,7 @@ def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
         launcher=Launcher(agents, home, str(Path.cwd())) if tmux else None,
         move=None if args.here else move,
         no_tmux=no_tmux_reason(args.demo),
+        compact=args.compact,
+        animate=animate,
     ).run()
     return 0

@@ -33,7 +33,10 @@ class ClaudeCode(Agent):
         self._reader = SessionReader(self.root, self.options, is_alive)
 
     def available(self) -> bool:
-        return (self.root / "sessions").is_dir() or (self.root / "projects").is_dir()
+        try:
+            return (self.root / "sessions").is_dir() or (self.root / "projects").is_dir()
+        except OSError:
+            return False
 
     def sessions(self, now: float) -> list[Session]:
         return self._reader.sessions(now)
