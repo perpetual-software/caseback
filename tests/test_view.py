@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import UTC
 
 import pytest
@@ -323,3 +324,15 @@ def test_token_line_uses_unambiguous_label_value_ordering() -> None:
     text_no_write = render(snap([s]), context(100))
     assert "cache: read 2.1M  " in text_no_write
     assert "write" not in text_no_write
+
+
+def test_old_limits_say_so_at_every_width() -> None:
+    old = UsageLimits(
+        "claude", "Claude Code", NOW - 3 * 3600,
+        (LimitWindow("5h", 40.0, NOW + 3600), LimitWindow("week", 20.0, NOW + 86400)),
+    )  # fmt: skip
+    for cells in (60, 80, 100, 140):
+        header = "\n".join(render(snap(demo_sessions(), old), context(cells)).splitlines()[:4])
+        assert "3h00m" in header, cells
+    fresh = replace(old, captured_at=NOW - 60)
+    assert " ago" not in render(snap(demo_sessions(), fresh), context(140)).splitlines()[2]

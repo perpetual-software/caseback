@@ -535,10 +535,12 @@ def _limits_rows(
                     pad_col = col_ws[i] - _segs_width(cell)
                     if pad_col > 0:
                         segs.append((" " * pad_col, ""))
-            if mode == "full":
-                stale = ctx.now - lim.captured_at
-                if stale > STALE_LIMITS:
-                    segs.append((f"   as of {duration(stale)} ago", t.MUTED))
+            stale = ctx.now - lim.captured_at
+            if stale > STALE_LIMITS:  # old figures mustn't pass for current ones
+                note = (
+                    f"as of {duration(stale)} ago" if mode != "tight" else f"{duration(stale)} old"
+                )
+                segs.append((f"{gap}{note}", t.MUTED))
             rows.append(segs)
         return rows
 

@@ -59,6 +59,7 @@ KEYS = {
     "I": "focus", "O": "blur",  # the terminal or tmux pane gained or lost focus
 }  # fmt: skip
 SS3_KEYS = {"A": "up", "B": "down", "C": "right", "D": "left", "H": "home", "F": "end"}
+QUIET_REDRAW_SECONDS = 60
 SCREEN_ON = "\x1b[?1049h\x1b[?25l\x1b[?1004h"  # alternate screen, hide cursor, report focus
 SCREEN_OFF = "\x1b[?1004l\x1b[?25h\x1b[?1049l"
 
@@ -222,6 +223,8 @@ class LiveView:
         self._resized = False
         self._fetch_lock = threading.Lock()
         self._load_lock = threading.Lock()  # one load at a time: adapters aren't thread-safe
+        self._shown: object = None  # what the last snapshot showed
+        self._quiet_until = 0.0  # without animation, when to redraw even with no news
         self._fetched: Snapshot | None = None
         self._fetch_thread: threading.Thread | None = None
 
@@ -293,7 +296,13 @@ class LiveView:
         self._last_status = status
         self.settle_in()
         self.tell_away((finished | started_waiting) - viewed)
-        self._dirty = True
+        # without animation, redraw only for news (and now and then, so times move on)
+        shown = (snap.sessions, snap.limits, snap.problems, snap.watching)
+        now = time.time()
+        if self.animate or shown != self._shown or now >= self._quiet_until:
+            self._dirty = True
+            self._quiet_until = now + QUIET_REDRAW_SECONDS
+        self._shown = shown
 
     def settle_in(self) -> None:
         """Inside tmux, the back key works from the start, and you are away whenever
@@ -344,8 +353,11 @@ class LiveView:
     def handle(self, key: str, frame: Frame, page: int) -> bool:
         """Apply one key press. Returns False to quit."""
         self._dirty = True
-        if key not in ("focus", "blur"):
-            self.hold_until = time.time() + HOLD_SECONDS
+        if key in ("focus", "blur"):  # not keys: whatever is open, coming back counts
+            if key == "focus" and self.away:
+                self.back()  # came back by tmux's own keys or the mouse
+            return True
+        self.hold_until = time.time() + HOLD_SECONDS
         if self.show_help:
             if key in ("?", "\x1b", "q", "Q", "\n", "\r", " ", "\x03"):
                 self.show_help = False
@@ -376,8 +388,6 @@ class LiveView:
         elif key == "\x1b" and self.filter_text and self.selected not in self.expanded:
             self.filter_text = ""
             self.say("filter cleared")
-        elif key == "focus" and self.away:
-            self.back()  # came back by tmux's own keys or the mouse
         else:
             return False
         return True

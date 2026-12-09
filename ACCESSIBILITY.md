@@ -21,11 +21,13 @@ barrier.
 - **Text output.** `caseback --once` prints one snapshot as plain text and exits, and
   `caseback --json` prints the same information as JSON. Both suit screen readers and
   other tools better than the live view.
-- **Reduced motion & quiet redraws.** `--no-animation` (or the `REDUCED_MOTION` environment
-  variable) replaces animated spinners with a static symbol and redraws only when something
-  changes.
+- **Reduced motion and quiet redraws.** `--no-animation` (or the `REDUCED_MOTION`
+  environment variable) replaces animated spinners with a static symbol. The screen is then
+  redrawn only when a session or limit changes, when you press a key, and once a minute so
+  times move on.
 - **Dark and light terminal themes.** Primary text uses your terminal's own foreground colour,
   so cards stay readable on both dark and light themes; `--no-color` removes colour altogether.
+- caseback uses your terminal's font and text size.
 - **In-app key reference.** Press `?` at any time for a full list of keyboard shortcuts.
 
 ## Known limitations

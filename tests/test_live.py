@@ -846,3 +846,29 @@ def test_a_background_load_never_lands_on_top_of_a_newer_one() -> None:
     assert view.snapshot.taken_at == 2.0
     assert not view._consume_async_refresh()  # the older one is dropped
     assert view.snapshot.taken_at == 2.0
+
+
+def test_coming_back_counts_with_help_or_the_filter_open() -> None:
+    for opener in ("?", "/"):
+        view = make_view()
+        view.refresh(NOW)
+        press(view, opener)
+        view.away = "/dev/ttys001"
+        press(view, "focus")
+        assert view.away is None
+        assert view.show_help or view.filtering  # still open: focus isn't a key
+
+
+def test_without_animation_a_refresh_with_no_news_draws_nothing() -> None:
+    agent = DemoAgent(home="/home/dev", started=NOW)
+    view = LiveView(
+        lambda now: gather([agent], NOW), Painter(color=False),
+        interval=2, bell=False, context_window=0, animate=False,
+    )  # fmt: skip
+    view.refresh(NOW)
+    view._dirty = False
+    view.refresh(NOW)  # the same sessions again
+    assert not view._dirty
+    view._quiet_until = 0.0  # a minute on: times have moved
+    view.refresh(NOW)
+    assert view._dirty

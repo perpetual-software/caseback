@@ -12,6 +12,7 @@ import pytest
 from caseback.agents.antigravity import AntigravityCLI, processes, store, usage
 from caseback.agents.antigravity.processes import Process
 from caseback.agents.antigravity.sessions import transcript_path
+from caseback.agents.antigravity.transcript import Transcript
 from caseback.agents.base import AgentOptions
 from caseback.agents.contract import check_agent
 from caseback.agents.io import parse_timestamp
@@ -413,7 +414,7 @@ def test_usage_is_asked_for_only_while_agy_runs_and_at_most_every_5_minutes(agy:
     assert len(asked) == 2
 
 
-def test_no_agy_usage_never_runs_it(agy: FakeAgy) -> None:
+def test_no_usage_commands_never_runs_agy_usage(agy: FakeAgy) -> None:
     def run() -> str:
         raise AssertionError("ran agy usage")
 
@@ -491,3 +492,18 @@ def test_available_returns_false_on_permission_error(
 
     monkeypatch.setattr(Path, "is_file", denied)
     assert agy.agent().available() is False
+
+
+def test_a_note_from_you_is_not_a_tool_result() -> None:
+    t = Transcript(Path("unused"))
+    for record in (
+        prompt("go"),
+        reply(calls=[("run_command", {"CommandLine": "make test"})]),
+        {**result("Command exited with code 2"), "source": "USER_EXPLICIT"},  # yours
+    ):
+        t._ingest(record)
+    assert t.waiting_tool == "run_command"  # still running
+    assert t.activity.errors == 0
+    t._ingest(result("Command exited with code 2"))
+    assert t.waiting_tool == ""
+    assert t.activity.errors == 1
