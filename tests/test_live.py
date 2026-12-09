@@ -543,3 +543,37 @@ def test_with_no_sessions_the_view_says_how_to_start_one(
     view.refresh(NOW)
     view.draw(0)
     assert "Press n to start a session" in capsys.readouterr().out
+
+
+def test_inside_tmux_the_back_key_works_from_the_start_and_says_so_once() -> None:
+    tmux = FakeTmux({LEDGER: "%1"})
+    view = tmux_view(tmux)
+    own = tmux.own = Pane("%7", "$0", "@1", "/dev/ttys050")
+
+    def refresh(sessions: object) -> None:
+        FakeTmux.refresh(tmux, sessions)
+        tmux.layout["%7"] = own
+        tmux.clients, tmux.home = {"/dev/ttys090": "%1"}, "/dev/ttys090"  # in the session
+
+    tmux.refresh = refresh  # type: ignore[method-assign]
+    view.refresh(NOW)
+    view.refresh(NOW)
+    assert tmux.bound_for == "/dev/ttys090"
+    assert [c[0] for c in tmux.calls].count("bind-key") == 1
+    assert view.away == "/dev/ttys090"
+    assert tmux.told() == ["caseback: Ctrl-\\ or a click on caseback comes back"]
+    view.back()  # a click on caseback...
+    view.refresh(NOW)  # ...and back into the session
+    assert len(tmux.told()) == 1
+
+
+def test_unknown_keys_are_never_typed_into_the_picker() -> None:
+    r, w = os.pipe()
+    os.write(w, b"\x1b[3~\x1b[1;5C")  # Delete, Ctrl-Right
+    keys = read_keys(r)
+    view = launch_view()
+    press(view, "n")
+    for key in keys:
+        press(view, key)
+    assert view.picker is not None
+    assert view.picker.typed == ""

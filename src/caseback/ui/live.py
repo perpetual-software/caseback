@@ -72,9 +72,12 @@ def read_keys(fd: int) -> list[str]:
     keys, i = [], 0
     while i < len(raw):
         if raw.startswith("\x1b[", i) and i + 2 < len(raw):
-            code = raw[i + 2]
-            keys.append(KEYS.get(code, "?"))
-            i += 4 if code in "56" else 3  # PgUp/PgDn end in "~"
+            j = i + 2
+            while j < len(raw) - 1 and (raw[j].isdigit() or raw[j] == ";"):
+                j += 1  # parameters, as in PgUp "5~" or Ctrl-Right "1;5C"
+            code = raw[i + 2 : j] if raw[j] == "~" else raw[i + 2 : j + 1]
+            keys.append(KEYS.get(code, "unknown"))  # never typed into the picker
+            i = j + 1
         else:
             keys.append(raw[i])
             i += 1
@@ -123,6 +126,7 @@ class LiveView:
         self.move = move  # None: start sessions in tmux without moving caseback there
         self.picker: Picker | None = None
         self.start_with: Choice | None = None  # set by the picker, carried out by the main loop
+        self.hinted = False  # said how to come back, after being reopened beside a session
 
     def say(self, message: str) -> None:
         self.flash, self.flash_until = message, time.time() + 4
@@ -172,8 +176,8 @@ class LiveView:
         showing = tmux.clients.get(tmux.home)
         if showing is not None and showing != tmux.own.id and self.away is None:
             self.away = tmux.home
-            if self.back_key:
-                tmux.tell(tmux.home, f"caseback: {self.back_key} comes back")
+            if self.back_key and not self.hinted:
+                self.hinted = tmux.tell(tmux.home, f"caseback: {self.back_key} comes back")
 
     def tell_away(self, keys: set[str]) -> None:
         """While you are in another session, say which ones now need you."""
@@ -518,6 +522,6 @@ class LiveView:
         finally:
             self.screen(on=False, fd=fd, saved=saved)
             if self.tmux:
-                self.tmux.unbind_back()
+                self.tmux.leave()
             signal.signal(signal.SIGTERM, previous)
             signal.signal(signal.SIGQUIT, previous_quit)
