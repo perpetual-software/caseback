@@ -404,7 +404,7 @@ def test_a_jump_from_outside_tmux_attaches_and_comes_back(
     assert any(c[0] == "bind-key" and c[-2] == "detach-client" for c in tmux.calls)
     out = capsys.readouterr().out
     assert out.index(live.SCREEN_OFF) < out.index(live.SCREEN_ON)  # handed over, then back
-    assert where(view) == (None, None)
+    assert where(view) == (None, LEDGER)  # back, with the session you were in selected
     assert view.jump_to is None
 
 
@@ -640,8 +640,28 @@ def test_cards_keep_their_order_while_you_move_around(
     frame, _ = view.draw(2)
     assert frame.order == fresh
     press(view, "j")
-    view.back()  # back from a session: whoever needs you most goes first
+    view.back()  # back from a session: sorted afresh, whoever needs you most first
     assert view.hold_until == 0.0
+
+
+def test_coming_back_keeps_the_session_you_were_in_selected(terminal: None) -> None:
+    view = make_view()
+    view.refresh(NOW)
+    frame, _ = view.draw(0)
+    last = frame.order[-1]  # not the one that needs you most
+    tmux = FakeTmux({last: "%1"})
+    view.tmux = tmux
+    view.refresh(NOW)
+    tmux.staged = "%1"  # beside caseback, and you were in it
+    view.back()
+    view.draw(1)
+    assert view.selected == last
+    tmux.staged = None
+    view.back(last)  # with --here: the one you jumped to
+    assert view.selected == last
+    view.back()  # none open: the one that needs you most
+    frame, _ = view.draw(2)
+    assert view.selected == frame.order[0] != last
 
 
 def held_build(snap: Snapshot, ctx: Context, fresh: list[str]) -> Frame:

@@ -396,13 +396,21 @@ class LiveView:
             message = "caseback  " + "  ·  ".join(parts) + f"  ({self.back_key} to go back)"
             self.tmux.tell(self.away, message)
 
-    def back(self) -> None:
-        """You are back from a session: start again at whoever needs you most."""
+    def back(self, key: str | None = None) -> None:
+        """You are back from a session: it stays selected (the one you jumped to, or the
+        one beside caseback), among cards sorted afresh, whoever needs you most first."""
         self.cancel_question()  # asked before you went: ask again if you still want to
         self.away = None
-        self.selected, self.scroll = None, 0
-        self.hold_until = 0.0  # a fresh order, with whoever needs you most first
+        self.selected, self.scroll = key or self.beside(), 0  # gone: the top one
+        self.hold_until = 0.0
         self._dirty = True
+
+    def beside(self) -> str | None:
+        """The session whose pane caseback put beside itself, if any."""
+        tmux = self.tmux
+        if tmux is None or tmux.staged is None:
+            return None
+        return next((k for k, pane in tmux.panes.items() if pane.id == tmux.staged), None)
 
     # ── closing ─────────────────────────────────────────────────────────────
     def _session(self, key: str) -> Session | None:
@@ -1083,7 +1091,7 @@ class LiveView:
             self.screen(on=True, fd=fd, saved=saved)
             if key is not None:
                 self.look_at(key)
-            self.back()
+            self.back(key)
             self.refresh(time.time())
 
     def screen(self, *, on: bool, fd: int, saved: list[Any] | None) -> None:

@@ -20,7 +20,7 @@ It supports Claude Code, Codex CLI and Antigravity CLI out of the box. Each agen
 adapter, so others can be added without changing the rest of caseback
 ([supported agents](#supported-agents)).
 
-![caseback in tmux with six coding-agent sessions; two need you, the longest wait first. Enter opens the one with a plan to approve beside caseback, where the plan is approved and it gets back to work. Ctrl-\\ returns to caseback, which selects the next session that needs you. n browses folders, asks which model and what name, and starts the new session beside caseback. X, then y, closes a finished session and its card goes.][demo]
+![caseback in tmux with six coding-agent sessions; two need you, the longest wait first. Enter opens the one with a plan to approve beside caseback, where the plan is approved and it gets back to work. Ctrl-\\ returns to caseback, with that session still selected. n browses folders, asks which model and what name, and starts the new session beside caseback. X, then y, closes a finished session and its card goes.][demo]
 
 <sub>The caseback pane is the real live view on `caseback --demo`'s made-up sessions; the
 session beside it and the tmux window around it are mocked up for the recording. See
@@ -208,8 +208,8 @@ opening another. `--here` keeps caseback in the terminal you started it from.
 caseback's window, and you're in it. The next `Enter` swaps another session in, and the one
 it replaces goes back to where the new one was. To come back, press `Ctrl-\` or click
 caseback. Press `Ctrl-\` again to widen the list to the full window, and once more (or
-`Enter`) to split it again. When you come back, the session that needs you most is selected,
-so `Enter` takes you straight to the next one.
+`Enter`) to split it again. When you come back, the session you were in is still selected,
+and the cards are sorted afresh, whoever needs you most on top (`g` goes there).
 
 **New sessions.** `n` opens on the folders inside the one you started caseback in, and you
 move around them as in a file manager (see the keys above); folders you've worked in say

@@ -6,6 +6,12 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Coming back to caseback from a session (`Ctrl-\`, a click, or `Ctrl-b d` with `--here`)
+  keeps that session selected, rather than selecting the one that needs you most. The cards
+  are still sorted afresh, whoever needs you most on top, and `g` goes there.
+
 ### Fixed
 
 - A model name read from an agent's own files (Codex's model list, `agy models`, the model a

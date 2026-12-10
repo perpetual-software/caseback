@@ -42,6 +42,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from screenshot import THEME  # same colours as the static screenshot
 
 COLS, ROWS = 160, 40  # the whole terminal; tmux's status bar takes the last row
+BILLING_PID = 41750  # the session the demo starts
 LEFT = 80  # caseback's pane once a session is beside it; the divider, then the session
 FRAME_MS = 220
 OUT = Path(__file__).resolve().parent.parent / "docs" / "demo.gif"
@@ -122,8 +123,14 @@ Action = Callable[[Scene, LiveView], None]
 def open_ledger(scene: Scene, view: LiveView) -> None:
     view.jump_to = None  # caseback asks tmux to put it beside; here the scene does
     view.away = "you"
+    _put_beside(view, next(s.pid for s in view.sessions if s.key == view.selected))
     scene.focus_right = True
     scene.beside = lambda tick: ledger(scene.approved, tick)
+
+
+def _put_beside(view: LiveView, pid: int) -> None:
+    assert isinstance(view.tmux, _Tmux)
+    view.tmux.beside_pid = pid
 
 
 def approve(scene: Scene, view: LiveView) -> None:
@@ -138,6 +145,7 @@ def come_back(scene: Scene, view: LiveView) -> None:
 def start_billing(scene: Scene, view: LiveView) -> None:
     view.start_with = None  # tmux would start it beside caseback; here the scene does
     view.away = "you"
+    _put_beside(view, BILLING_PID)
     scene.started, scene.focus_right = True, True
     words = "Add PDF export to invoices"
     drawn = [0]
@@ -152,6 +160,7 @@ def start_billing(scene: Scene, view: LiveView) -> None:
 def back_to(label: str) -> Action:
     def go(scene: Scene, view: LiveView) -> None:
         come_back(scene, view)
+        press(view, "g")  # from the top
         for _ in range(8):
             current = next((s for s in view.sessions if s.key == view.selected), None)
             if current is not None and current.label == label:
@@ -169,7 +178,7 @@ SCRIPT: list[tuple[str | Action, str | None, int]] = [
     ("\r", "", 1),
     (open_ledger, "⏎ · the session opens beside caseback, and you're in it", 12),
     (approve, "answer it there: approve the plan", 14),
-    (come_back, "Ctrl-\\ · back to caseback: the next session that needs you is selected", 16),
+    (come_back, "Ctrl-\\ · back to caseback, with that session still selected", 16),
     ("n", "n · start a session: browse folders from where caseback started", 12),
     ("b", "type to narrow the folders", 2),
     ("i", "type to narrow the folders", 8),
@@ -204,12 +213,14 @@ class _Tmux(Tmux):
 
     def __init__(self) -> None:
         super().__init__(run=lambda args: "", ttys=lambda pids: {}, tty=None)
+        self.beside_pid = 0  # the session the scene has put beside caseback
 
     def refresh(self, sessions: Iterable[Session]) -> None:
         self.running = True
-        self.panes = {
-            s.key: Pane(f"%{i}", "$0", f"@{i}", "") for i, s in enumerate(sessions, 1) if s.alive
-        }
+        live = [s for s in sessions if s.alive]
+        self.panes = {s.key: Pane(f"%{i}", "$0", f"@{i}", "") for i, s in enumerate(live, 1)}
+        beside = (self.panes[s.key].id for s in live if s.pid == self.beside_pid)
+        self.staged = next(beside, None)
 
 
 class _Starter:
@@ -252,7 +263,7 @@ def world(scene: Scene, snap: Snapshot, now: float) -> Snapshot:
     if scene.started:
         new = next(s for s in snap.sessions if s.status is Status.NEW)
         cwd = str(Path(new.cwd).parent / "billing")
-        sessions.append(replace(new, pid=41750, cwd=cwd, name="billing", started_at=now))
+        sessions.append(replace(new, pid=BILLING_PID, cwd=cwd, name="billing", started_at=now))
     return replace(snap, sessions=sessions)
 
 
