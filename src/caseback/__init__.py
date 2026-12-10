@@ -3,4 +3,4 @@
 With tmux, it's also where you work from: jump into a session, come back, and start new ones.
 """
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"

@@ -6,6 +6,8 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-10
+
 ### Added
 
 - `D` closes every idle session you've seen (not ones marked *done*, nor the one beside
@@ -306,7 +308,8 @@ First release.
 - `--once` and `--json` snapshots, and a `--demo` mode with made-up sessions.
 - Keyboard navigation, a details view, and opening a session's folder.
 
-[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/perpetual-software/caseback/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/perpetual-software/caseback/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/perpetual-software/caseback/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/perpetual-software/caseback/compare/v0.3.0...v0.4.0
