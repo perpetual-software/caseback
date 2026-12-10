@@ -82,8 +82,8 @@ class FakeAgy:
             for i, step in enumerate(steps):
                 fh.write(json.dumps({"step_index": i, "status": "DONE", **step}) + "\n")
 
-    def run(self, pid: int, cwd: str, cid: str = "") -> None:
-        self.running.append(Process(pid, NOW - 600, cwd, cid))
+    def run(self, pid: int, cwd: str, cid: str = "", argv: tuple[str, ...] = ()) -> None:
+        self.running.append(Process(pid, NOW - 600, cwd, cid, argv))
 
     def agent(self) -> AntigravityCLI:
         return AntigravityCLI(root=self.root, find=lambda presence: list(self.running))
@@ -601,3 +601,79 @@ def test_a_failed_agy_models_keeps_what_it_had() -> None:
     found.wait()
     assert found.get() == []
     assert models.parse("error: not signed in\n") == []
+
+
+@pytest.mark.parametrize(
+    ("argv", "read_only"),
+    [
+        (("agy", "--mode=plan", "--prompt-interactive=review this"), True),
+        (("/usr/local/bin/agy", "--mode", "plan"), True),
+        (("agy", "--mode=plan", "--mode=edit"), False),  # the last one given wins
+        (("agy", "--prompt-interactive=--mode=plan"), False),  # in the prompt, not a flag
+        # argv comes from `ps`, split at spaces: the prompt's words are no options
+        (("agy", "--mode=plan", "--prompt-interactive=switch", "--mode", "edit"), True),
+        (("agy", "--mode=plan", "-i", "try", "--mode=edit"), True),
+        (("agy",), False),
+    ],
+)
+def test_plan_mode_is_read_from_how_agy_was_started(argv: tuple[str, ...], read_only: bool) -> None:
+    assert processes.read_only(argv) is read_only
+
+
+def test_restart_brings_a_plan_mode_session_back_in_plan_mode(agy: FakeAgy) -> None:
+    agy.conversation(A, "review", "/w", IDLE)
+    agy.run(41, "/w", A, argv=("agy", "--mode=plan", "--prompt-interactive=review this"))
+    agy.run(42, "/w", B)
+    agy.conversation(B, "edit", "/w", IDLE)
+    agent = agy.agent()
+    by_id = {s.session_id: s for s in agent.sessions(NOW)}
+    assert by_id[A].read_only
+    assert not by_id[B].read_only
+    assert agent.restart_command(by_id[A]) == ["agy", "--conversation", A, "--mode=plan"]
+    assert agent.restart_command(by_id[B]) == ["agy", "--conversation", B]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("agy", "--prompt-interactive=explain", "-p", "and", "--help"),
+        ("agy", "--mode=plan", "-i", "usage", "--print", "stats"),
+    ],
+)
+def test_a_prompt_with_flag_like_words_is_still_a_session(argv: tuple[str, ...]) -> None:
+    assert processes.is_session(argv)
+
+
+def test_an_agy_whose_open_files_couldnt_be_read_isnt_taken_for_a_new_one(agy: FakeAgy) -> None:
+    agy.running.append(Process(41, NOW - 600, "", "", read=False))
+    agent = agy.agent()
+    [s] = agent.sessions(NOW)
+    assert s.status is Status.OTHER
+    assert agent.restart_command(s) is None
+
+
+def test_restart_resumes_a_conversation_whose_summary_isnt_written_yet(agy: FakeAgy) -> None:
+    agy.run(41, "/w", A)  # its lock, but no summary row yet: it looks new
+    agent = agy.agent()
+    [s] = agent.sessions(NOW)
+    assert s.status is Status.NEW
+    assert agent.restart_command(s) == ["agy", "--conversation", A]
+
+
+def test_a_failing_usage_command_isnt_run_on_every_refresh() -> None:
+    calls: list[float] = []
+
+    def run() -> str:
+        calls.append(time.time())
+        return ""  # logged out, offline: no answer
+
+    reader = usage.UsageReader(run=run)
+    now = time.time()
+    for i in range(5):  # refreshes every 2s
+        reader.limits("antigravity", "Antigravity CLI", now + 2 * i, agy_running=True)
+        reader.wait()
+    assert len(calls) == 1
+    later = now + usage.REFRESH_SECONDS + 1
+    reader.limits("antigravity", "Antigravity CLI", later, agy_running=True)
+    reader.wait()
+    assert len(calls) == 2

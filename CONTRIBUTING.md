@@ -61,6 +61,12 @@ src/caseback/
     antigravity/     the Antigravity CLI adapter (SQLite copies, processes, transcripts, usage, models)
   collect.py         gathers one Snapshot from every agent, isolating failures
   export.py          the --json format
+  events.py          the changes --watch and wait report (started, needs-you, done, ...)
+  restore.py         the sessions a restart ended, for u
+  gitdiff.py         what a session's folder hasn't committed, for its details
+  config.py          reads ~/.config/caseback/config.toml (routing and roles)
+  route.py           picks a provider and model for a task: route, ask, a and H
+  ask.py             caseback ask --wait: finds the session it started, waits, reads its reply
   launch.py          what n and r offer: folders, agents, models, names and past conversations
   ui/text.py         terminal width, safe text, styled segments
   ui/theme.py        colours and symbols
@@ -77,7 +83,10 @@ A few rules keep it maintainable:
 - **Agent knowledge stays in its adapter.** Nothing outside `agents/<id>/` reads an
   agent's files or knows its formats. Views, the CLI and the JSON output see only the types
   in `model.py`. To support another agent, add an adapter
-  ([adding an agent](docs/adding-an-agent.md)). Don't add special cases elsewhere.
+  ([adding an agent](docs/adding-an-agent.md)). Don't add special cases elsewhere. The
+  exceptions are names, not formats: `route.py` knows which agent the built-in model
+  aliases (`opus`, `gpt-5`, ...) belong to, and the default role preferences name the
+  built-in agents.
 - **Never touch your real tmux server in tests.** Most tests use a fake one. The few that
   need real tmux start a throwaway server of their own (the `real_tmux` fixture, in a short
   temporary folder), and the test setup points `TMUX_TMPDIR` at an empty folder. To try tmux behaviour by hand, start a throwaway

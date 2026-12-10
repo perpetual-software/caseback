@@ -21,10 +21,12 @@ from caseback.model import (
     UsageLimits,
     WaitReason,
     quiet_since,
+    runs_out_at,
+    window_length,
 )
 from caseback.ui import theme as t
 from caseback.ui.text import Painter, width
-from caseback.ui.view import Context, build, render, runs_out_at, window_length
+from caseback.ui.view import Context, build, render
 
 from conftest import NOW, SnapshotCheck
 
@@ -465,3 +467,38 @@ def test_details_say_what_is_uncommitted_and_each_edited_files_lines() -> None:
     assert re.search(r"✎ old\.py +│", text)  # not in the diff: nothing said about it
     clean = replace(ctx, changes={"/w/app": Changes()})
     assert "nothing uncommitted" in render(Snapshot(NOW, sessions=[s]), clean)
+
+
+def test_linked_cross_provider_sessions_show_parent_and_child_indicators() -> None:
+    parent = Session(
+        "claude", "Claude Code", "p1", 10, "/w/app", Status.IDLE, "idle", True, NOW - 600, NOW - 60,
+        title="Refactor auth", activity=Activity(last_action="said: done"),
+    )  # fmt: skip
+    child = Session(
+        "codex", "Codex CLI", "c1", 11, "/w/app", Status.BUSY, "busy", True, NOW - 30, NOW - 30,
+        title="Check auth diff", activity=Activity(last_action="Read: auth.py"),
+    )  # fmt: skip
+    ctx = replace(CTX100, links={child.key: (parent.key, "review")})
+    text = render(Snapshot(NOW, sessions=[parent, child]), ctx)
+    assert "⑂ review  Codex CLI  busy  Check auth diff" in text
+    assert "← review for Refactor auth" in text
+
+
+@pytest.mark.parametrize("bad", [1.7e12, float("inf"), float("nan"), -62135600400.0])
+def test_a_time_no_clock_can_show_doesnt_stop_the_view(bad: float) -> None:
+    # a reset time in milliseconds, or a year-1 timestamp, from an agent's file
+    limits = UsageLimits("x", "X", NOW, (LimitWindow("5h", 90.0, bad),))
+    text = render(snap([], limits), context())
+    assert "5h" in text
+    assert context().clock(bad, "%H:%M") == "--:--"
+
+
+def test_a_read_only_session_says_so_once() -> None:
+    sandboxed = replace(demo_sessions()[1], read_only=True)  # Codex's read-only sandbox, say
+    assert "read-only" in render(snap([sandboxed]), context())
+    planning = replace(demo_sessions()[0], read_only=True)
+    assert planning.activity is not None
+    planning.activity.permission_mode = "plan"
+    text = render(snap([planning]), context())
+    assert " plan " in text
+    assert "read-only" not in text

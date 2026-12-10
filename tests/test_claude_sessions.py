@@ -304,3 +304,126 @@ def test_the_installed_version_is_read_from_how_claude_was_installed(
 )  # fmt: skip
 def test_versions_compare_by_number(installed: str, running: str, is_newer: bool) -> None:
     assert newer(installed, running) is is_newer
+
+
+def test_a_file_whose_pid_another_process_has_now_isnt_a_running_session(
+    fake_claude: FakeClaude, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # left by a crash or a reboot: its pid now belongs to a process started much later
+    month_ago = NOW - 30 * 86400
+    fake_claude.session(
+        41, "11111111-1111-1111-1111-111111111111", "/w", startedAt=int(month_ago * 1000)
+    )
+    monkeypatch.setattr("caseback.agents.claude.sessions.start_time", lambda pid: NOW - 60)
+    assert source(fake_claude).sessions(NOW) == []
+    # the process it started: a little before it said so, or long before, for a
+    # conversation resumed or cleared in a process already running
+    for begun in (month_ago - 1, month_ago - 86400):
+        monkeypatch.setattr("caseback.agents.claude.sessions.start_time", lambda pid, b=begun: b)
+        [s] = source(fake_claude).sessions(NOW)
+        assert s.alive
+
+
+def test_a_session_whose_process_dies_and_whose_pid_goes_on_is_seen_to_end(
+    fake_claude: FakeClaude, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_claude.session(41, "11111111-1111-1111-1111-111111111111", "/w")
+    begun = {"at": NOW - 3600}
+    monkeypatch.setattr("caseback.agents.claude.sessions.start_time", lambda pid: begun["at"])
+    claude = source(fake_claude)
+    assert [s.alive for s in claude.sessions(NOW)] == [True]
+    begun["at"] = NOW + 10  # it crashed, and a new process has its pid
+    assert claude.sessions(NOW + 20) != []  # trusted for a while
+    assert claude.sessions(NOW + 120) == []
+
+
+def test_a_clock_stepped_forward_doesnt_hide_a_session_for_good(
+    fake_claude: FakeClaude, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = NOW - 600
+    fake_claude.session(
+        41, "11111111-1111-1111-1111-111111111111", "/w", startedAt=int(started * 1000)
+    )
+    begun = {"at": started + 10}  # the clock was 10s slow when it started, then set right
+    monkeypatch.setattr("caseback.agents.claude.sessions.start_time", lambda pid: begun["at"])
+    claude = source(fake_claude)
+    assert [s.alive for s in claude.sessions(NOW)] == [True]  # not taken for a reused pid
+    begun["at"] = started + 3600  # a step that large looks like one...
+    claude = source(fake_claude)
+    assert claude.sessions(NOW) == []
+    begun["at"] = started  # ...but the answer is asked again
+    assert claude.sessions(NOW + 30) == []
+    assert [s.alive for s in claude.sessions(NOW + 90)] == [True]
+
+
+def test_a_session_in_plan_mode_is_read_only(fake_claude: FakeClaude) -> None:
+    sid = "22222222-2222-2222-2222-222222222222"
+    fake_claude.session(42, sid, "/w")
+    fake_claude.transcript("/w", sid, [prompt("look around", permissionMode="plan")])
+    [s] = source(fake_claude).sessions(NOW)
+    assert s.read_only
+    fake_claude.transcript("/w", sid, [prompt("now fix it", permissionMode="default")])
+    [s] = source(fake_claude).sessions(NOW)
+    assert not s.read_only
+
+
+def test_a_plan_waiting_for_approval_is_read_from_the_plan_it_wrote(
+    fake_claude: FakeClaude,
+) -> None:
+    # Claude Code 2.1.341 records the ExitPlanMode call only once it's answered: until then
+    # there's its plan file, and a "permission prompt"
+    sid = "33333333-3333-3333-3333-333333333333"
+    plan_file = fake_claude.root / "plans" / "tidy-the-parser.md"
+    plan_file.parent.mkdir(parents=True)
+    plan = "# Tidy the parser\n\n1. Split the tokenizer out\n2. Add tests"
+    plan_file.write_text(plan)
+    fake_claude.session(42, sid, "/w", status="waiting", waitingFor="permission prompt")
+    records = [
+        {"type": "permission-mode", "permissionMode": "plan"},
+        prompt("tidy the parser"),
+        tool_use("t1", "Write", {"file_path": str(plan_file), "content": "# draft"}),
+        tool_result("t1"),
+    ]
+    fake_claude.transcript("/w", sid, records)
+    [s] = source(fake_claude).sessions(NOW)
+    assert (s.status, s.waiting_for) == (Status.WAITING, WaitReason.PLAN)
+    assert s.activity is not None
+    assert s.activity.waiting_on == "Tidy the parser"
+    assert s.activity.last_response == plan  # the file as it is now, edits and all
+
+
+def test_a_permission_prompt_after_a_new_prompt_isnt_the_old_plan(
+    fake_claude: FakeClaude,
+) -> None:
+    sid = "44444444-4444-4444-4444-444444444444"
+    plan_file = fake_claude.root / "plans" / "old.md"
+    plan_file.parent.mkdir(parents=True)
+    plan_file.write_text("# Old plan")
+    fake_claude.session(42, sid, "/w", status="waiting", waitingFor="permission prompt")
+    records = [
+        {"type": "permission-mode", "permissionMode": "plan"},
+        tool_use("t1", "Write", {"file_path": str(plan_file), "content": "# Old plan"}),
+        tool_result("t1"),
+        prompt("now look at the logs", NOW - 20),
+    ]
+    fake_claude.transcript("/w", sid, records)
+    [s] = source(fake_claude).sessions(NOW)
+    assert s.waiting_for is WaitReason.PERMISSION
+
+
+@pytest.mark.parametrize("sidechain", [False, True])
+def test_a_plans_file_written_outside_plan_mode_or_by_a_sub_agent_isnt_its_plan(
+    fake_claude: FakeClaude, sidechain: bool
+) -> None:
+    sid = "55555555-5555-5555-5555-555555555555"
+    fake_claude.session(42, sid, "/w", status="waiting", waitingFor="permission prompt")
+    write = tool_use("t1", "Write", {"file_path": "/w/docs/plans/q3.md", "content": "# Q3"})
+    records = [prompt("update the Q3 plan"), write, tool_result("t1")]
+    if sidechain:  # in plan mode, but a sub-agent's
+        write["isSidechain"] = True
+        records.insert(0, {"type": "permission-mode", "permissionMode": "plan"})
+    else:  # then you switch to plan mode
+        records.append({"type": "permission-mode", "permissionMode": "plan"})
+    fake_claude.transcript("/w", sid, records)
+    [s] = source(fake_claude).sessions(NOW)
+    assert s.waiting_for is WaitReason.PERMISSION

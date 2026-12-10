@@ -9,7 +9,6 @@ agent and the snapshot tests stable.
 
 from __future__ import annotations
 
-import re
 from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -18,14 +17,15 @@ from datetime import datetime, tzinfo
 from caseback import __version__
 from caseback.gitdiff import Changes
 from caseback.model import (
+    STALE_LIMITS,
     Activity,
-    LimitWindow,
     Session,
     Snapshot,
     Status,
     UsageLimits,
     WaitReason,
     quiet_since,
+    runs_out_at,
     sort_sessions,
 )
 from caseback.ui import theme as t
@@ -44,7 +44,6 @@ from caseback.ui.text import (
 SPARK_MINUTES = 30
 TWO_COLUMNS_FROM = 160  # terminal width at which cards sit side by side
 NARROW_CARD = 62  # inner card width below which sparkline moves out of the ctx row
-STALE_LIMITS = 15 * 60
 WAIT_LABELS = {  # what a waiting session needs from you: glyph, words
     WaitReason.PERMISSION: ("⏸", "needs permission"),
     WaitReason.QUESTION: ("?", "asks you"),
@@ -73,9 +72,15 @@ class Context:
     filter_text: str = ""  # active live filter, shown in the header
     order_held: bool = False  # subtle cue that auto-sorting is paused while browsing
     changes: Mapping[str, Changes | None] = field(default_factory=dict)  # folder -> uncommitted
+    links: Mapping[str, tuple[str, str]] = field(default_factory=dict)  # child -> (parent, role)
+    parent_labels: Mapping[str, str] = field(default_factory=dict)  # session key -> clean label
+    delegated: Mapping[str, Sequence[tuple[Session, str]]] = field(default_factory=dict)
 
     def clock(self, ts: float, fmt: str) -> str:
-        return datetime.fromtimestamp(ts, self.tz).strftime(fmt)
+        try:
+            return datetime.fromtimestamp(ts, self.tz).strftime(fmt)
+        except (ValueError, OverflowError, OSError):  # a time no clock can show, from a file
+            return "--:--"
 
 
 class Flex(list[Seg]):
@@ -252,6 +257,8 @@ def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
         meta += [("  ", ""), (a.model, t.TEXT)]
     if a and a.permission_mode and a.permission_mode != "default":
         meta += [("  ", ""), (a.permission_mode, t.MUTED)]
+    if s.read_only and not (a and a.permission_mode == "plan"):  # "plan" says so already
+        meta += [("  ", ""), ("read-only", t.MUTED)]
     if s.entrypoint and s.entrypoint not in ("cli", "terminal"):
         meta += [("  ", ""), (s.entrypoint, t.MUTED)]
     elif s.key in ctx.untracked:
@@ -262,6 +269,14 @@ def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
     if a and s.status is not Status.BUSY and a.cache_expires_at > ctx.now:
         left = a.cache_expires_at - ctx.now
         meta += [("  cache warm ", t.MUTED), (duration(left), t.WARN if left < 300 else t.OK)]
+    if s.key in ctx.links:
+        parent_key, role = ctx.links[s.key]
+        parent_name = ctx.parent_labels.get(parent_key) or parent_key.partition(":")[2][:8]
+        if parent_name:
+            tag = f"{role} for " if role else "for "
+            meta += [("  ← ", t.MUTED), (tag + parent_name, t.MUTED)]
+        elif role:
+            meta += [("  ", ""), (f"[{role}]", t.MUTED)]
     rows: list[Row] = [meta]
 
     if a is None:
@@ -271,6 +286,7 @@ def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
             rows.append([("no conversation yet", t.MUTED)])
         else:
             rows.append([("no activity found", t.MUTED)])
+        rows += _delegated_rows(ctx.delegated.get(s.key, ()))
         return rows
 
     # ctx ━━━━━━━───── 74k/200k     ··▂▅█▃· 30m   (each half only if the agent reports it)
@@ -346,6 +362,7 @@ def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
         ])  # fmt: skip
 
     rows += _subagent_rows(a, ctx)
+    rows += _delegated_rows(ctx.delegated.get(s.key, ()))
 
     resting = s.status in (Status.IDLE, Status.WAITING, Status.WATCHING, Status.EXITED)
     if resting and a.recap and a.recap_at >= a.last_turn_end - 1:
@@ -462,6 +479,24 @@ def _subagent_rows(a: Activity, ctx: Context) -> list[Row]:
     return rows
 
 
+def _delegated_rows(children: Sequence[tuple[Session, str]]) -> list[Row]:
+    """Cross-provider sessions delegated by this parent (`@caseback-parent`), shown like
+    sub-agent rows on the parent card."""
+    rows: list[Row] = []
+    colour = t.STATUS_STYLE[Status.WAITING][0]
+    for child, role in children[:MAX_SUBAGENT_ROWS]:
+        row: list[Seg] = [("⑂ ", colour)]
+        if role:
+            row.append((clean(role), t.bold(colour)))
+        details = [clean(child.agent_name), child.status.value]
+        row.append((("  " if role else "") + "  ".join(details), t.MUTED))
+        row.append(("  " + clean(child.label), t.TEXT))
+        rows.append(row)
+    if len(children) > MAX_SUBAGENT_ROWS:
+        rows.append([("⑂ ", colour), (f"+{len(children) - MAX_SUBAGENT_ROWS} more", t.MUTED)])
+    return rows
+
+
 def _changes_row(changes: Changes) -> Row:
     """What the folder has changed and not committed, all told."""
     if not changes.files and not changes.new:
@@ -524,38 +559,6 @@ def _expanded_rows(s: Session, a: Activity, ctx: Context) -> list[Row]:
 # ── header ──────────────────────────────────────────────────────────────────
 def _segs_width(segs: list[Seg]) -> int:
     return sum(width(text) for text, _ in segs)
-
-
-WINDOW_LENGTH = re.compile(r"(?:^|\s)(\d*)(m|h|d|w|week)$")
-UNIT_SECONDS = {"m": 60, "h": 3600, "d": 86400, "w": 7 * 86400, "week": 7 * 86400}
-PACE_FROM = 0.1  # how much of a window must have gone before its pace says anything
-PACE_USED = 50.0  # how much must be used before a forecast is worth showing
-PACE_MARGIN = 0.1  # how far before the reset, as part of the window, running out must be
-
-
-def window_length(label: str) -> float:
-    """A window's length from its label (`5h`, `week`, `gemini 5h`); 0 if it doesn't say."""
-    found = WINDOW_LENGTH.search(label)
-    if not found:
-        return 0.0
-    count = int(found[1]) if found[1] else (1 if found[2] == "week" else 0)
-    return float(count * UNIT_SECONDS[found[2]])
-
-
-def runs_out_at(w: LimitWindow, captured_at: float, now: float) -> float:
-    """When the window runs out if use goes on at its average pace since the window began,
-    if that is well before it resets and half of it is used; else 0. Only from the agent's
-    own percentage: how much of the window it has used, against how much of the window had
-    gone when it said so."""
-    length = window_length(w.label)
-    if not length or not w.resets_at or w.resets_at <= now or not 0 < w.used_percent < 100:
-        return 0.0
-    started = w.resets_at - length
-    gone = captured_at - started
-    if gone < PACE_FROM * length or w.used_percent < PACE_USED:
-        return 0.0
-    at = started + gone * 100 / w.used_percent
-    return at if now < at < w.resets_at - PACE_MARGIN * length else 0.0
 
 
 def _limit_window_segs(
@@ -704,8 +707,11 @@ def _limits_rows(
 
 def _when(ts: float, ctx: Context) -> str:
     """'14:05' today, 'tomorrow 09:00', or 'Sat 22:30'."""
-    then = datetime.fromtimestamp(ts, ctx.tz)
-    days = (then.date() - datetime.fromtimestamp(ctx.now, ctx.tz).date()).days
+    try:
+        then = datetime.fromtimestamp(ts, ctx.tz)
+        days = (then.date() - datetime.fromtimestamp(ctx.now, ctx.tz).date()).days
+    except (ValueError, OverflowError, OSError):  # a time no clock can show, from a file
+        return "--:--"
     day = "" if days == 0 else "tomorrow " if days == 1 else then.strftime("%a ")
     return f"{day}{then:%H:%M}"
 
@@ -812,6 +818,15 @@ def build(snap: Snapshot, ctx: Context) -> Frame:
         sessions.sort(key=lambda s: place.get(s.key, len(place)))  # stable: new ones keep rank
     names = {s.agent_name for s in sessions} | {lim.agent_name for lim in snap.limits}
     ctx.show_agent = ctx.show_agent or len(names) > 1
+    if ctx.links:
+        ctx.parent_labels = {s.key: clean(s.label) for s in sessions}
+        by_parent: dict[str, list[tuple[Session, str]]] = {}
+        for s in sessions:
+            if s.alive and s.key in ctx.links:
+                parent_key, role = ctx.links[s.key]
+                if parent_key and parent_key != s.key:
+                    by_parent.setdefault(parent_key, []).append((s, role))
+        ctx.delegated = by_parent
     body: list[str] = []
     spans: dict[str, tuple[int, int]] = {}
     order: list[str] = []

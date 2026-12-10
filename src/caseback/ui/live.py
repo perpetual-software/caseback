@@ -28,19 +28,20 @@ import termios
 import threading
 import time
 import tty
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import FrameType
 from typing import Any
 
-from caseback import gitdiff, restore
+from caseback import config, gitdiff, restore, route
+from caseback.agents.base import MAX_PROMPT_BYTES, clean_prompt, prompt_too_large
 from caseback.agents.io import lock_file, read_json, write_json_atomic
 from caseback.agents.process import memory, pid_alive
 from caseback.launch import Choice, Launcher
 from caseback.model import LimitWindow, Session, Snapshot, Status, WaitReason, matches
 from caseback.ui import theme as t
-from caseback.ui.text import Painter, Seg, clean, short_home, size, width
+from caseback.ui.text import Painter, Seg, clean, duration, short_home, size, width
 from caseback.ui.tmux import BACK_KEY_NAME, Pane, Start, Tmux, shell_line
 from caseback.ui.view import WAIT_LABELS, Context, Frame, build
 
@@ -59,17 +60,19 @@ HELP_NAME = "type a name, or leave it empty   ⏎ start   esc back"
 HELP_FOLDERS = "⏎ start in it   → open   ← up   type to filter   ^R recent folders   esc cancel"
 HELP_RECENT = "⏎ start in it   → open   type to filter   ^R browse folders   esc cancel"
 HELP_FILTER = "type to filter sessions   ⏎ keep   esc clear"
+HELP_ASK = "⏎ start   Tab role   ↑↓/^N^P provider   esc cancel"
 FRAME_SECONDS = 0.25  # spinner rate; also poll granularity
 HOLD_SECONDS = 20  # after a key press, the cards keep their order this long
 KEYS = {
     "A": "up", "B": "down", "C": "right", "D": "left",
     "H": "home", "F": "end", "5": "pgup", "6": "pgdn",
     "I": "focus", "O": "blur",  # the terminal or tmux pane gained or lost focus
+    "200": "paste_start", "201": "paste_end",  # bracketed paste delimiters
 }  # fmt: skip
 SS3_KEYS = {"A": "up", "B": "down", "C": "right", "D": "left", "H": "home", "F": "end"}
 QUIET_REDRAW_SECONDS = 60
-SCREEN_ON = "\x1b[?1049h\x1b[?25l\x1b[?1004h"  # alternate screen, hide cursor, report focus
-SCREEN_OFF = "\x1b[?1004l\x1b[?25h\x1b[?1049l"
+SCREEN_ON = "\x1b[?1049h\x1b[?25l\x1b[?1004h\x1b[?2004h"  # alt screen, no cursor, focus, paste
+SCREEN_OFF = "\x1b[?2004l\x1b[?1004l\x1b[?25h\x1b[?1049l"
 
 Loader = Callable[[float], Snapshot]  # now -> everything to show
 WORKING = (Status.BUSY, Status.WATCHING)  # going from these to idle is finishing
@@ -92,16 +95,17 @@ HELP_ROWS: tuple[tuple[str, str], ...] = (
     ("Space", "toggle session details (uncommitted, edited files, recent)"),
     ("Ctrl-\\", "return from a session; on caseback, widen or split again"),
     ("n / r", "new session (folder, agent, model, name), or resume one (tmux)"),
+    ("a / H", "ask with best provider, or second opinion on selected (tmux)"),
     ("→ ← in n", "open a folder, or go up; Ctrl-R for recent folders"),
     ("c", "toggle compact 3-line cards"),
-    ("/", "filter by title, folder, branch, agent, model or status"),
+    ("/", "filter by title, folder, branch, agent, model, status or action"),
     ("o", "open the selected session's folder"),
     ("x", "clear all done marks"),
     ("D", "close every idle session you've seen, after asking"),
     ("u", "reopen the sessions a restart ended (tmux)"),
     ("X", "close the selected session (asks first; r brings it back)"),
     ("R", "restart the session, onto any newer version (tmux; asks first)"),
-    ("Esc", "close details, filter or help; in n and r, go back or cancel"),
+    ("Esc", "close details, filter, help, a/H; in n and r, go back or cancel"),
     ("?", "show or hide this key reference"),
     ("q", "quit caseback"),
 )
@@ -154,8 +158,47 @@ class Picker:
         return [own, *shown] if self.typed_first else [*shown, own]
 
 
+READ_BYTES = 4096
+READ_AHEAD_SECONDS = 0.05  # how long to wait for the rest of a sequence a read cut in two
+
+
+def _cut_short(data: bytes) -> bool:
+    """True if `data` ends partway through an escape sequence or a UTF-8 character, as
+    a read of a long paste can (`\x1b[20` and `1~`, say)."""
+    esc = data.rfind(b"\x1b", max(len(data) - 16, 0))
+    if esc != -1:
+        tail = data[esc + 1 :]
+        if tail in (b"", b"O"):
+            return True  # a lone Esc reads the same, and costs one short wait
+        if tail[:1] == b"[" and all(c in b"0123456789;" for c in tail[1:]):
+            return True
+    return _utf8_cut_short(data)
+
+
+def _utf8_cut_short(data: bytes) -> bool:
+    """True if `data` ends before its last UTF-8 character does."""
+    for back in range(1, min(4, len(data)) + 1):  # back to the last character's first byte
+        b = data[-back]
+        if b & 0xC0 != 0x80:
+            length = (
+                2 if b >> 5 == 0b110 else 3 if b >> 4 == 0b1110 else 4 if b >> 3 == 0b11110 else 1
+            )
+            return back < length
+    return False
+
+
 def read_keys(fd: int) -> list[str]:
-    raw = os.read(fd, 64).decode(errors="ignore")
+    data = os.read(fd, READ_BYTES)
+    for _ in range(8):  # a sequence is short: a few reads finish it, or it never comes
+        if not (data and _cut_short(data)):
+            break
+        if not select.select([fd], [], [], READ_AHEAD_SECONDS)[0]:
+            break
+        more = os.read(fd, READ_BYTES)
+        if not more:
+            break
+        data += more
+    raw = data.decode(errors="ignore")
     keys, i = [], 0
     while i < len(raw):
         if raw.startswith("\x1b[", i) and i + 2 < len(raw):
@@ -181,6 +224,48 @@ def open_folder(path: str) -> bool:
         return False
     subprocess.Popen([opener, path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return True
+
+
+@dataclass
+class AskBox:
+    """The `a` (smart ask) and `H` (second opinion / handoff) overlay."""
+
+    title: str
+    cwd: str
+    roles: tuple[str, ...]
+    role_index: int = 0
+    prompt: str = ""
+    exclude_agents: frozenset[str] = frozenset()
+    parent: str = ""
+    choice_index: int = 0
+
+    @property
+    def role(self) -> str:
+        return self.roles[self.role_index % len(self.roles)] if self.roles else "default"
+
+
+def _handoff_brief(session: Session, changes: gitdiff.Changes | None) -> str:
+    """Pre-filled prompt for `H`: review the selected session's uncommitted work or recap."""
+    folder = Path(session.cwd).name or session.cwd
+    if changes is not None and (changes.files or changes.new):
+        parts: list[str] = []
+        if changes.files:
+            n = len(changes.files)
+            parts.append(f"{n} file{'s' if n != 1 else ''} +{changes.added} -{changes.removed}")
+        if changes.new:
+            parts.append(f"{len(changes.new)} new")
+        branch = session.activity.git_branch if session.activity else ""
+        on_branch = f" on {clean(branch)}" if branch and branch != "HEAD" else ""
+        return (
+            f"Review the uncommitted changes in {folder}{on_branch} ({', '.join(parts)}) "
+            "for bugs, edge cases, and regressions."
+        )
+    if session.activity and session.activity.recap:
+        return f"Give a second opinion on {clean(session.label)}: {clean(session.activity.recap)}"
+    return (
+        f"Review the recent work on {clean(session.label)} in {folder} "
+        "for bugs, edge cases, and regressions."
+    )
 
 
 def _trim_word(text: str) -> str:
@@ -224,11 +309,13 @@ class LiveView:
         reopen: Reopener | None = None,
         only_agents: Collection[str] | None = None,  # set by -a: preserve other agents' cache
         git: bool = False,  # read open sessions' uncommitted changes with git
+        routing_config: config.RoutingConfig | None = None,
     ) -> None:
         self.load = load
         self.marks = marks
         self.running_file, self.reopen = running, reopen
         self.only_agents = frozenset(only_agents) if only_agents is not None else None
+        self.routing_config = routing_config or config.RoutingConfig()
         self.git = gitdiff.Watcher() if git else None
         self.saved = restore.load(running)  # the sessions last seen running, and any lost
         self._lost_checked = False
@@ -269,6 +356,7 @@ class LiveView:
         self.launcher = launcher
         self.move = move  # None: start sessions in tmux without moving caseback there
         self.picker: Picker | None = None
+        self.ask_box: AskBox | None = None
         self.start_with: Choice | None = None  # set by the picker, carried out by the main loop
         self.order: list[str] = []  # the order the cards were last drawn in
         self.hold_until = 0.0  # keep that order until then, so cards don't move as you browse
@@ -280,6 +368,7 @@ class LiveView:
         self.show_help = False
         self.filtering = False
         self.filter_text = ""
+        self._pasting = False
         self._dirty = True
         self._resized = False
         self._fetch_lock = threading.Lock()
@@ -513,7 +602,7 @@ class LiveView:
     def keep_running(self, now: float) -> None:
         """Note the sessions running now that could be started again, and on the first
         look, which ones last seen running a restart has ended since."""
-        if self.running_file is None or self.reopen is None or self.snapshot.problems:
+        if self.running_file is None or self.reopen is None or self.snapshot.unread:
             return  # an agent that couldn't be read would look as if its sessions had gone
         alive = {s.key for s in self.sessions if s.alive}
         before_lost = self.saved.lost
@@ -533,7 +622,16 @@ class LiveView:
         old_my_lost = tuple(k for k in before_lost if self._in_scope(k.agent))
         panes = self.tmux.panes if self.tmux else {}
         mine = tuple(
-            restore.Kept(s.agent, s.session_id, s.cwd, clean(s.label), in_tmux=s.key in panes)
+            restore.Kept(
+                s.agent,
+                s.session_id,
+                s.cwd,
+                clean(s.label),
+                in_tmux=s.key in panes,
+                # Codex/agy started read-only, or Claude in plan mode
+                read_only=s.read_only
+                or (s.activity is not None and s.activity.permission_mode == "plan"),
+            )
             for s in self.sessions
             # one an app started (the desktop app, an IDE) is the app's to reopen
             if s.alive
@@ -852,9 +950,68 @@ class LiveView:
         self.save_marks()
 
     # ── input ───────────────────────────────────────────────────────────────
+    def handle_keys(self, keys: Sequence[str], frame: Frame, page: int) -> bool:
+        """Apply one `read_keys()` burst safely. Returns False to quit."""
+        # raw multi-line paste (terminal without bracketed paste) into an open AskBox:
+        # keep newlines as spaces instead of submitting and leaking the rest as shortcuts
+        if (
+            self.ask_box is not None
+            and not self._pasting
+            and "paste_start" not in keys
+            and len(keys) > 1
+            and any(k in ("\n", "\r") for k in keys)
+            and any(len(k) == 1 and k.isprintable() for k in keys)
+        ):
+            self._append_pasted(keys)
+            return True
+        for k in keys:
+            had_overlay = self.ask_box is not None or self.picker is not None or self.filtering
+            if not self.handle(k, frame, page):
+                return False
+            has_overlay = self.ask_box is not None or self.picker is not None or self.filtering
+            if had_overlay and not has_overlay and not self._pasting:
+                break  # drop leftover burst chars so they can't trigger dashboard keys like q
+        return True
+
+    def _append_pasted(self, keys: Sequence[str]) -> None:
+        self._dirty = True
+        for k in keys:
+            self._handle_pasted_key(k)
+
+    def _handle_pasted_key(self, key: str) -> None:
+        char = (
+            " "
+            if key in ("\r", "\n", "\t")
+            else (key if len(key) == 1 and key.isprintable() else "")
+        )
+        if not char:
+            return
+        if self.ask_box is not None:
+            if not (char == " " and self.ask_box.prompt.endswith(" ")):
+                self.ask_box.prompt += char
+        elif self.filtering:
+            self.filter_text += char
+        elif self.picker is not None:
+            self.picker.typed, self.picker.index, self.picker.top = self.picker.typed + char, 0, 0
+
+    def _handle_paste(self, key: str) -> bool:
+        if key == "paste_start":
+            self._pasting = True
+            return True
+        if key == "paste_end" or (key == "\x1b" and self._pasting):
+            # Esc too: should the end of a paste ever go missing, Esc gets the keys back
+            self._pasting = False
+            return True
+        if self._pasting:
+            self._handle_pasted_key(key)
+            return True
+        return False
+
     def handle(self, key: str, frame: Frame, page: int) -> bool:
         """Apply one key press. Returns False to quit."""
         self._dirty = True
+        if self._handle_paste(key):
+            return True
         if key in ("focus", "blur"):  # not keys: whatever is open, coming back counts
             self.cancel_question()  # you looked away: a question left open isn't answered
             self.blurred = key == "blur"
@@ -881,6 +1038,8 @@ class LiveView:
                 self.show_help = False
         elif self.filtering:
             self._handle_filter(key)
+        elif self.ask_box is not None:
+            self._handle_ask(key)
         elif self.picker is not None:
             self.pick(key, page)
         else:
@@ -898,6 +1057,8 @@ class LiveView:
             self.filtering = True
         elif key in ("n", "r"):
             self.open_picker(key)
+        elif key == "a":
+            self.open_ask()
         elif key == "u":
             self.reopen_lost()
         elif key == "\x1b" and self.filter_text and self.selected not in self.expanded:
@@ -956,6 +1117,8 @@ class LiveView:
             self._ask_close_idle()
         elif key == "R" and self.selected:
             self._ask(self.selected, "restart")
+        elif key == "H" and self.selected:
+            self.open_handoff(self.selected)
         elif key == "x":
             n, self.done = len(self.done), set()
             self.save_marks()
@@ -1012,6 +1175,122 @@ class LiveView:
             self.filter_text = _trim_word(self.filter_text)
         elif len(key) == 1 and key.isprintable():
             self.filter_text += key
+
+    def open_ask(self) -> None:
+        """`a`: type a prompt and let caseback route to the best provider/model."""
+        if self.tmux is None or self.launcher is None:
+            self.say(f"starting a session {self.no_tmux}")
+            return
+        selected = self._session(self.selected or "")
+        cwd = (
+            selected.cwd
+            if selected is not None and selected.cwd and Path(selected.cwd).is_dir()
+            else self.launcher.here
+        )
+        where = short_home(cwd, self.launcher.home)
+        self.ask_box = AskBox(
+            title=f"Ask in {where}",
+            cwd=cwd,
+            roles=self.routing_config.role_names(),
+        )
+
+    def open_handoff(self, key: str) -> None:
+        """`H`: ask a different provider for a second opinion on the selected session."""
+        if self.tmux is None or self.launcher is None:
+            self.say(f"starting a session {self.no_tmux}")
+            return
+        session = self._session(key)
+        if session is None or not session.cwd or not Path(session.cwd).is_dir():
+            self.say("that session's folder isn't available")
+            return
+        roles = self.routing_config.role_names()
+        review_idx = roles.index("review") if "review" in roles else 0
+        # read now: its card's details may never have been open, or not for a while
+        changes = self.git.fresh(session.cwd, time.time()) if self.git is not None else None
+        self.ask_box = AskBox(
+            title=f"Second opinion on {clean(session.label)}",
+            cwd=session.cwd,
+            roles=roles,
+            role_index=review_idx,
+            prompt=_handoff_brief(session, changes),
+            exclude_agents=frozenset({session.agent}),
+            parent=session.key,
+        )
+
+    def _route_for(self, box: AskBox, *, prompt: str = "") -> route.RouteDecision:
+        agents = self.launcher.agents if self.launcher is not None else ()
+        return route.route(
+            agents,
+            self.snapshot,
+            cwd=box.cwd,
+            role=box.role,
+            config=self.routing_config,
+            exclude_agents=box.exclude_agents,
+            prompt=prompt or "x",  # keep preview filtered to adapters that accept prompts
+            now=time.time(),
+        )
+
+    def _submit_ask(self, box: AskBox, reason: str, options: list[route.RouteCandidate]) -> None:
+        """Enter in the `a`/`H` box: start the provider picked, with the prompt typed."""
+        if not box.prompt.strip():
+            self.say("type a prompt first")
+            return
+        if prompt_too_large(clean_prompt(box.prompt)):
+            self.say(f"that prompt is too large (limit {MAX_PROMPT_BYTES // 1024} KB)")
+            return
+        if not options:
+            self.say(reason)
+            return
+        picked = options[min(box.choice_index, len(options) - 1)]
+        ready = self._route_for(box, prompt=box.prompt)
+        all_ready = ([ready.selected] if ready.selected else []) + list(ready.alternatives)
+        chosen = next(
+            (c for c in all_ready if c.agent == picked.agent and c.model == picked.model), None
+        )
+        if chosen is None:  # `picked` was routed with a stand-in prompt: never start that
+            self.say(f"{picked.label} can't take that prompt now: pick again")
+            return
+        self.ask_box = None
+        self.start_with = Choice(
+            label=chosen.label,
+            detail=chosen.reason,
+            cwd=box.cwd,
+            command=chosen.command,
+            env=chosen.env,
+            agent=chosen.agent,
+            parent=box.parent,
+            role=box.role,
+        )
+
+    def _handle_ask(self, key: str) -> None:
+        box = self.ask_box
+        if box is None:
+            return
+        if key in ("\x1b", "\x03"):
+            self.ask_box = None
+            return
+        if key == "\t":
+            box.role_index = (box.role_index + 1) % max(len(box.roles), 1)
+            box.choice_index = 0
+            return
+        decision = self._route_for(box)
+        options = ([decision.selected] if decision.selected else []) + list(decision.alternatives)
+        if key in ("down", "\x0e"):
+            if options:
+                box.choice_index = (box.choice_index + 1) % len(options)
+        elif key in ("up", "\x10"):
+            if options:
+                box.choice_index = (box.choice_index - 1) % len(options)
+        elif key in ("\n", "\r"):
+            self._submit_ask(box, decision.reason, options)
+        elif key in ("\x7f", "\x08"):
+            box.prompt = box.prompt[:-1]
+        elif key == "\x15":
+            box.prompt = ""
+        elif key == "\x17":
+            box.prompt = _trim_word(box.prompt)
+        elif len(key) == 1 and key.isprintable():
+            box.prompt += key
 
     def open_picker(self, key: str) -> None:
         if self.launcher is None or self.tmux is None:
@@ -1147,6 +1426,7 @@ class LiveView:
             filter_text=self.filter_text,
             order_held=bool(held and len(self.snapshot.sessions) > 1),
             changes=self._changes(now),
+            links=self.tmux.links if self.tmux is not None else {},
         )
         frame = build(self._display_snapshot(), ctx)
         self.order = frame.order
@@ -1165,6 +1445,8 @@ class LiveView:
         visible = frame.body[self.scroll : self.scroll + view]
         if self.show_help:
             visible = self.help_lines(cols, view)
+        elif self.ask_box is not None:
+            visible = self.ask_lines(self.ask_box, cols, view)
         elif self.picker is not None:
             visible = self.picker_lines(self.picker, cols, view)
         elif not frame.body and not self.snapshot.taken_at:  # the first load is under way
@@ -1212,6 +1494,61 @@ class LiveView:
         for key_label, desc in HELP_ROWS:
             segs = [("  " + key_label.ljust(key_width), t.bold(t.ACCENT)), (desc, t.TEXT)]
             lines.append(" " + p.fit(segs, cols - 2))
+        return lines[:view]
+
+    def ask_lines(self, box: AskBox, cols: int, view: int) -> list[str]:
+        p = self.painter
+        decision = self._route_for(box)
+        options = ([decision.selected] if decision.selected else []) + list(decision.alternatives)
+        idx = min(box.choice_index, max(len(options) - 1, 0))
+        role_note = f"[{box.role}" + (" · read-only]" if decision.read_only else "]")
+        title: list[Seg] = [(box.title, t.bold(t.TEXT)), ("  " + role_note, t.ACCENT)]
+        prompt_line: list[Seg] = [
+            ("❯ ", t.bold(t.ACCENT)),
+            (box.prompt + "▏", t.TEXT),
+        ]
+        lines = [
+            "",
+            " " + p.fit(title, cols - 2),
+            "",
+            " " + p.fit(prompt_line, cols - 2),
+            "",
+        ]
+        if options:
+            lines.append(" " + p.fit([("route  ", t.MUTED), (decision.reason, t.TEXT)], cols - 2))
+            lines.append("")
+            label_w = min(max((width(c.label) for c in options), default=0), max(cols // 2, 20))
+            for i, cand in enumerate(options):
+                here = i == idx
+                pad = " " * max(label_w - width(cand.label), 0)
+                lines.append(
+                    " "
+                    + p.fit(
+                        [
+                            (" › " if here else "   ", t.ACCENT),
+                            (cand.label, t.bold(t.TEXT) if here else t.TEXT),
+                            (pad + "   " + cand.reason, t.MUTED),
+                        ],
+                        cols - 2,
+                    )
+                )
+        else:
+            lines.append(" " + p.fit([("⚠ ", t.WARN), (decision.reason, t.WARN)], cols - 2))
+        warm = decision.warm_session
+        if warm is not None and warm.activity is not None:
+            left = duration(max(warm.activity.cache_expires_at - time.time(), 0))
+            lines += [
+                "",
+                " "
+                + p.fit(
+                    [
+                        ("warm session here: ", t.MUTED),
+                        (clean(warm.label), t.TEXT),
+                        (f"  (cache warm {left})", t.OK),
+                    ],
+                    cols - 2,
+                ),
+            ]
         return lines[:view]
 
     def picker_lines(self, picker: Picker, cols: int, view: int) -> list[str]:
@@ -1286,7 +1623,9 @@ class LiveView:
             help_line = update_line if len(update_line) <= room else help_line
         if self.away and self.back_key and self.tmux and self.tmux.inside:
             help_line = f"you're in a session beside caseback: {self.back_key} comes back"
-        if self.picker is not None:
+        if self.ask_box is not None:
+            help_line, where = HELP_ASK, ""
+        elif self.picker is not None:
             folders = HELP_FOLDERS if self.picker.browsing else HELP_RECENT
             asking = HELP_NAME if self.picker.typed_first else HELP_MODEL
             plain = asking if self.picker.typed_choice else HELP_PICK
@@ -1327,9 +1666,9 @@ class LiveView:
         if line is None:
             self.say(f"can't find {choice.command[0]} on your PATH")
             return
-        start = Start(line, choice.cwd, choice.env)
+        start = Start(line, choice.cwd, choice.env, parent=choice.parent, role=choice.role)
         if tmux.inside:
-            client = tmux.start_beside(start)
+            client = tmux.start_beside(start, parent=choice.parent, role=choice.role)
             if client is None:
                 self.say("couldn't start it beside caseback")
                 return
@@ -1341,12 +1680,18 @@ class LiveView:
             tmux.unbind_back()
             quit_signal = signal.signal(signal.SIGQUIT, signal.SIG_DFL)
             self.finish_loading()  # this process is about to be replaced
+            self.save_marks()
+            restarting = dict(self.restarting)
+            self.let_go()  # a restart under way can't be finished from the new process
             self.move(start)  # returns only if it couldn't
+            self.restarting.update(restarting)  # so this one still finishes them
+            for r in restarting.values():
+                tmux.keep_open(r.pane, keep=True)
             signal.signal(signal.SIGQUIT, quit_signal)
             self.screen(on=True, fd=fd, saved=saved)
             self.say("couldn't move into tmux")
             return
-        pane = tmux.start_window(start)
+        pane = tmux.start_window(start, parent=choice.parent, role=choice.role)
         if pane is None:
             self.say("couldn't start it in tmux")
             return
@@ -1429,11 +1774,23 @@ class LiveView:
         def on_winch(signum: int, frame: FrameType | None) -> None:
             self._resized = True
 
+        def on_stop(signum: int, frame: FrameType | None) -> None:
+            """Ctrl-Z: give the terminal back as it was, stop, and take it again on `fg`."""
+            with contextlib.suppress(OSError, termios.error):
+                self.screen(on=False, fd=fd, saved=saved)
+            signal.signal(signal.SIGTSTP, signal.SIG_DFL)
+            os.kill(os.getpid(), signal.SIGTSTP)  # stops here until continued
+            signal.signal(signal.SIGTSTP, on_stop)
+            with contextlib.suppress(OSError, termios.error):
+                self.screen(on=True, fd=fd, saved=saved)
+            self._dirty = True
+
         previous = signal.signal(signal.SIGTERM, on_term)
         previous_hup = signal.signal(signal.SIGHUP, on_term)  # terminal or pane closed
         previous_winch = signal.signal(signal.SIGWINCH, on_winch)
         # Ctrl-\\ is the way back from a session; pressed here, it mustn't quit caseback
         previous_quit = signal.signal(signal.SIGQUIT, signal.SIG_IGN)
+        previous_stop = signal.signal(signal.SIGTSTP, on_stop) if interactive else None
         self.screen(on=True, fd=fd, saved=saved)
         try:
             self._start_async_refresh(time.time())  # draw at once; the cards follow
@@ -1472,7 +1829,7 @@ class LiveView:
                     ready, _, _ = select.select([sys.stdin] if interactive else [], [], [], timeout)
                 except InterruptedError:
                     continue
-                if ready and not all(self.handle(k, frame, view) for k in read_keys(fd)):
+                if ready and not self.handle_keys(read_keys(fd), frame, view):
                     return
                 if self.jump_to:
                     self.jump(fd, saved)
@@ -1495,3 +1852,5 @@ class LiveView:
             signal.signal(signal.SIGHUP, previous_hup)
             signal.signal(signal.SIGWINCH, previous_winch)
             signal.signal(signal.SIGQUIT, previous_quit)
+            if previous_stop is not None:
+                signal.signal(signal.SIGTSTP, previous_stop)

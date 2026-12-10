@@ -107,6 +107,17 @@ def test_one_failing_agent_does_not_hide_the_others() -> None:
     assert snap.problems == {"Crashing Agent": "couldn't read sessions: format changed"}
 
 
+def test_an_adapter_that_failed_to_load_counts_as_unread() -> None:
+    # or its running sessions, absent, would be dropped from the list `u` reopens
+    problems = {
+        "plug": "failed to load: boom",
+        "config.toml": "unknown key",
+        "nope": "no such agent",
+    }
+    snap = gather([OtherAgent()], NOW, problems)
+    assert snap.unread == ["plug"]
+
+
 def test_mixed_agents_render_with_their_names() -> None:
     snap = gather([DemoAgent(home="/home/dev", started=NOW), OtherAgent()], NOW)
     ctx = Context(now=NOW, width=100, home="/home/dev", painter=Painter(color=False))
@@ -256,9 +267,16 @@ def test_restarting_resumes_the_conversation_or_starts_afresh_without_one() -> N
         agent="claude", agent_name="Claude Code", session_id=sid, pid=1, cwd="/w",
         status=Status.IDLE, raw_status="idle", alive=True, started_at=NOW, status_since=NOW,
     )  # fmt: skip
-    agent = ClaudeCode()
+    agent = ClaudeCode(ps=lambda args: "claude --model=opus\n")
     assert agent.restart_command(s) == ["claude", "--resume", sid]
     assert agent.restart_command(replace(s, status=Status.NEW)) == ["claude"]
+    # no conversation yet: the mode it was started in, read from its command line
+    planning = ClaudeCode(ps=lambda args: "claude --permission-mode=plan -- review --x\n")
+    assert planning.restart_command(replace(s, status=Status.NEW)) == [
+        "claude", "--permission-mode", "plan",
+    ]  # fmt: skip
+    prompt_only = ClaudeCode(ps=lambda args: "claude -- try --permission-mode plan\n")
+    assert prompt_only.restart_command(replace(s, status=Status.NEW)) == ["claude"]
     in_mode = replace(s, activity=Activity(permission_mode="auto"))
     assert agent.restart_command(in_mode) == [
         "claude",
@@ -271,3 +289,27 @@ def test_restarting_resumes_the_conversation_or_starts_afresh_without_one() -> N
     assert agent.restart_command(bypassing) == ["claude", "--resume", sid]  # yours to turn on
     odd = replace(s, activity=Activity(permission_mode="--dangerously-skip-permissions"))
     assert agent.restart_command(odd) == ["claude", "--resume", sid]
+
+
+def test_adapters_start_with_initial_prompt_and_read_only_flags() -> None:
+    from caseback.agents.antigravity import AntigravityCLI
+    from caseback.agents.codex import CodexCLI
+
+    assert ClaudeCode().start_with(
+        "/w", model="opus", name="audit", prompt="-review\0 this", read_only=True
+    ) == ["claude", "--model=opus", "--name=audit", "--permission-mode=plan", "--", "-review this"]
+    assert CodexCLI().start_with(
+        "/w", model="gpt-5.3-codex", prompt="-review this", read_only=True
+    ) == ["codex", "--model=gpt-5.3-codex", "--sandbox=read-only", "--", "-review this"]
+    assert AntigravityCLI().start_with(
+        "/w", model="gemini-4-neon", prompt="review this", read_only=True
+    ) == ["agy", "--model=gemini-4-neon", "--mode=plan", "--prompt-interactive=review this"]
+
+
+def test_a_prompt_with_bytes_that_werent_utf8_can_still_be_passed() -> None:
+    from caseback.agents.base import clean_prompt, prompt_too_large
+
+    escaped = b"fix \xff it".decode("utf-8", errors="surrogateescape")  # as argv gives it
+    cleaned = clean_prompt(escaped)
+    assert cleaned == "fix � it"
+    assert not prompt_too_large(cleaned)

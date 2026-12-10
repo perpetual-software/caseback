@@ -148,8 +148,11 @@ class SessionReader:
             alive=True,
             started_at=p.started_at,
             status_since=p.started_at,
+            read_only=processes.read_only(p.argv),
             title=summary.title if summary else "",
         )
+        if not cid and not p.read:  # it may hold a conversation's lock that couldn't be seen
+            session.status, session.raw_status = Status.OTHER, "conversation not known yet"
         if cid and summary is not None:
             session.raw_status = summary.status
             if summary.status == store.RUNNING:

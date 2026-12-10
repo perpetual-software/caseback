@@ -54,6 +54,9 @@ def specs() -> dict[str, AgentSpec]:
     return {k: found[k] for k in sorted(found) if AGENT_ID.match(k)}
 
 
+LOAD_FAILED = "failed to load"  # how a problem says an adapter couldn't be loaded
+
+
 @dataclass
 class Loaded:
     agents: list[Agent]
@@ -84,7 +87,7 @@ def load(
             if selected is None and not agent.available():
                 continue
         except Exception as exc:  # a plugin must never take the dashboard down
-            out.problems[agent_id] = f"failed to load: {exc}"
+            out.problems[agent_id] = f"{LOAD_FAILED}: {exc}"
             continue
         out.agents.append(agent)
     return out

@@ -58,8 +58,10 @@ def asked(text: str, at: float = NOW - 50) -> dict[str, Any]:
     return line("event_msg", {"type": "item_completed", "item": item}, at)
 
 
-def said(text: str, at: float = NOW - 40) -> dict[str, Any]:
+def said(text: str, at: float = NOW - 40, phase: str = "") -> dict[str, Any]:
     item = {"type": "AgentMessage", "content": [{"type": "Text", "text": text}]}
+    if phase:
+        item["phase"] = phase
     return line("event_msg", {"type": "item_completed", "item": item}, at)
 
 
@@ -171,6 +173,31 @@ def test_an_idle_session_and_what_it_did(codex: FakeCodex) -> None:
     assert a.last_action == "said: All green."
     assert a.turn_durations_ms == [40000]
     assert a.permission_mode == ""  # Codex's default: ask before leaving the sandbox
+
+
+def test_its_reply_is_its_final_answer_not_what_it_said_on_the_way(codex: FakeCodex) -> None:
+    codex.rollout(A, [meta(A), turn_started(), asked("why is it slow?"),
+                      said("I'll profile it first.", phase="commentary"),
+                      said("The N+1 query in list_orders.", NOW - 30, phase="final_answer"),
+                      turn_done()])  # fmt: skip
+    codex.run(41, A)
+    a = one(codex).activity
+    assert (a.last_response, a.last_error) == ("The N+1 query in list_orders.", "")
+    assert a.last_action == "said: The N+1 query in list_orders."
+
+
+def test_a_stopped_turn_has_no_reply_and_says_so(codex: FakeCodex) -> None:
+    # as when you decline a command it asked to run, or press Esc
+    stopped = line("event_msg", {"type": "turn_aborted", "reason": "interrupted"}, NOW - 20)
+    codex.rollout(A, [meta(A), turn_started(), asked("make a file"),
+                      said("I'll create it.", phase="commentary"), stopped])  # fmt: skip
+    codex.run(41, A)
+    a = one(codex).activity
+    assert a.last_response == ""
+    assert a.last_error == "its turn was stopped before it replied"
+    codex.rollout(A, [turn_started(NOW - 5)])  # asked again: no longer stopped
+    a = one(codex).activity
+    assert a.last_error == ""
 
 
 def test_a_turn_under_way_is_busy_with_the_call_it_is_on(codex: FakeCodex) -> None:
@@ -945,3 +972,72 @@ def test_a_servers_parent_isnt_enough_when_it_could_be_anothers(
     first = next(s for s in agent.sessions(NOW) if s.pid == 41)
     assert agent.restart_command(first) is None
     assert agent.restart_refused(first)
+
+
+@pytest.mark.parametrize(
+    ("argv", "read_only"),
+    [
+        (["codex", "--sandbox=read-only", "--", "review this"], True),
+        (["codex", "-s", "read-only", "resume", A], True),
+        (["codex", "--sandbox", "workspace-write"], False),
+        (["codex", "--", "--sandbox=read-only"], False),  # the prompt, not a flag
+    ],
+)
+def test_a_read_only_sandbox_is_read_from_the_command_line(
+    argv: list[str], read_only: bool
+) -> None:
+    assert codex_sessions.invocation(argv).read_only is read_only
+
+
+def test_restart_keeps_a_read_only_sandbox(codex: FakeCodex) -> None:
+    codex.rollout(A, [meta(A), asked("review this"), said("looks fine"), turn_context()])
+    codex.run(41, A, argv=("codex", "--sandbox=read-only", "--", "review this"))
+    assert restart_of(codex.agent()) == (
+        ["codex", "resume", A, "--model=gpt-6.2-sol", "--sandbox=read-only"],
+        "",
+    )
+
+
+def test_restart_starts_a_fresh_read_only_codex_read_only(codex: FakeCodex) -> None:
+    codex.run(41, A, argv=("codex", "-s", "read-only"))
+    assert restart_of(codex.agent()) == (["codex", "--sandbox=read-only"], "")
+
+
+def test_a_codex_whose_open_files_couldnt_be_read_isnt_taken_for_a_new_one(
+    codex: FakeCodex,
+) -> None:
+    # lsof failed or timed out: no lock seen, but it may hold one; R mustn't start it afresh
+    codex.rollout(A, [meta(A), asked("hello"), said("hi")])
+    codex.running.append(Process(41, NOW - 600, "", "", ("codex",), read=False))
+    agent = codex.agent()
+    [s] = agent.sessions(NOW)
+    assert s.status is Status.OTHER
+    assert agent.restart_command(s) is None
+
+
+def test_locks_that_couldnt_be_read_are_said_so() -> None:
+    def run(args: Sequence[str]) -> str:
+        if args[0] == "ps":
+            return "  41     1 ttys001   01:00 codex\n"
+        return ""  # lsof failed
+
+    found = locked.find(
+        Path("/locks"), command="codex", is_session=codex_sessions.is_session, run=run,
+        proc=Path("/no-proc"),
+    )  # fmt: skip
+    [p] = found.sessions
+    assert not p.read
+
+
+def test_a_codex_read_only_by_its_config_is_restarted_read_only(codex: FakeCodex) -> None:
+    # `-c sandbox_mode=read-only` or a profile: not in its argv, but in what it records
+    context = line(
+        "turn_context",
+        {"model": "gpt-6.2-sol", "approval_policy": "on-request",
+         "sandbox_policy": {"type": "read-only"}},
+    )  # fmt: skip
+    codex.rollout(A, [meta(A), asked("look"), said("ok"), context])
+    codex.run(41, A, argv=("codex", "-c", "sandbox_mode=read-only"))
+    command, _ = restart_of(codex.agent())
+    assert command is not None
+    assert command[-1] == "--sandbox=read-only"

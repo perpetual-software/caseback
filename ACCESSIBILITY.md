@@ -18,7 +18,7 @@ barrier.
 - **Colour can be turned off** with `--no-color` or the `NO_COLOR` environment variable.
   Output sent to a pipe or file has no colour.
 - **A sound cue.** `caseback --bell` rings the terminal bell when a session finishes its
-  work or starts waiting for you.
+  work or starts waiting for you, or when a usage limit that ran out resets.
 - **Text output.** `caseback --once` prints one snapshot as plain text and exits, and
   `caseback --json` prints the same information as JSON. Both suit screen readers and
   other tools better than the live view.
@@ -29,7 +29,11 @@ barrier.
 - **Dark and light terminal themes.** Primary text uses your terminal's own foreground colour,
   so cards stay readable on both dark and light themes; `--no-color` removes colour altogether.
 - caseback uses your terminal's font and text size.
-- **In-app key reference.** Press `?` at any time for a full list of keyboard shortcuts.
+- **In-app key reference.** Press `?` (outside a box you're typing in) for a full list of
+  keyboard shortcuts.
+- **The `a` and `H` boxes** say in words which provider is picked (marked `›` as well as in
+  bold), and when a role starts read-only. `caseback route` and `caseback ask --dry-run`
+  print the same as plain text.
 
 ## Known limitations
 
@@ -45,6 +49,8 @@ barrier.
   tmux, if your tmux settings let bells through (`bell-action`).
 - **caseback moves into tmux by itself** when it starts outside tmux while tmux is running,
   which can be disorienting. `--here` keeps it in the terminal you started it from.
+- **Which session another was started for** (`← review for …`, and the `⑂` rows) shows only
+  in the live view, as it's read from tmux; `--once` and `--json` don't have it yet.
 - **Accent colours are 256-colour values** chosen for contrast on most terminals, though on
   high-contrast themes `--no-color` may be easier to read.
 

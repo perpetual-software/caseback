@@ -19,13 +19,12 @@ Every event but `snapshot` has `at`, `session` (as in `--json`) and `previous_st
 
 from __future__ import annotations
 
-import json
 import select
 import time
 from collections.abc import Callable, Iterator
 from typing import Any
 
-from caseback.export import SCHEMA_VERSION, session_json, snapshot_dict
+from caseback.export import SCHEMA_VERSION, dumps, session_json, snapshot_dict
 from caseback.model import Session, Snapshot, Status, matches
 
 WORKING = (Status.BUSY, Status.WATCHING)
@@ -110,10 +109,10 @@ def watch(
         if gone():
             return
         if before is None:
-            write(json.dumps({"event": "snapshot", **snapshot_dict(snap)}))
+            write(dumps({"event": "snapshot", **snapshot_dict(snap)}))
         else:
             for event in changes(before, snap):
-                write(json.dumps(event))
+                write(dumps(event))
         before = {s.key: s for s in snap.sessions if s.alive}
 
 

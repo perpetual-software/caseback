@@ -1,0 +1,240 @@
+"""Optional read-only configuration for routing tasks across providers.
+
+Read from `${XDG_CONFIG_HOME:-~/.config}/caseback/config.toml`. Missing files or
+invalid entries fall back cleanly to built-in defaults so the dashboard never fails.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from caseback.agents.base import AGENT_ID, plain_model_id
+
+ROLE_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+DEFAULT_ORDER: tuple[str, ...] = ("claude", "codex", "antigravity")
+
+
+@dataclass(frozen=True)
+class RoleCandidate:
+    """One preferred provider (and optional model) for a role."""
+
+    agent: str
+    model: str = ""
+
+
+@dataclass(frozen=True)
+class RoleConfig:
+    """Routing preferences for one task role (`code`, `review`, `explore`, `plan`, ...)."""
+
+    candidates: tuple[RoleCandidate, ...]
+    read_only: bool = False
+
+
+BUILTIN_ROLES: dict[str, RoleConfig] = {
+    "default": RoleConfig(
+        candidates=(
+            RoleCandidate("claude", "sonnet"),
+            RoleCandidate("codex"),
+            RoleCandidate("antigravity"),
+        ),
+        read_only=False,
+    ),
+    "code": RoleConfig(
+        candidates=(
+            RoleCandidate("claude", "opus"),
+            RoleCandidate("codex"),
+            RoleCandidate("antigravity"),
+        ),
+        read_only=False,
+    ),
+    "review": RoleConfig(
+        candidates=(
+            RoleCandidate("codex"),
+            RoleCandidate("claude", "opus"),
+            RoleCandidate("antigravity"),
+        ),
+        read_only=True,
+    ),
+    "explore": RoleConfig(
+        candidates=(
+            RoleCandidate("antigravity"),
+            RoleCandidate("claude", "sonnet"),
+            RoleCandidate("codex"),
+        ),
+        read_only=True,
+    ),
+    "plan": RoleConfig(
+        candidates=(
+            RoleCandidate("claude", "opus"),
+            RoleCandidate("antigravity"),
+            RoleCandidate("codex"),
+        ),
+        read_only=True,
+    ),
+}
+
+
+@dataclass(frozen=True)
+class RoutingConfig:
+    high_usage_percent: float = 80.0
+    show_warm_session: bool = True
+    default_order: tuple[str, ...] = DEFAULT_ORDER
+    roles: dict[str, RoleConfig] = field(default_factory=lambda: dict(BUILTIN_ROLES))
+    # what in config.toml was ignored, and why, for the user to be told
+    warnings: tuple[str, ...] = ()
+
+    def role_names(self) -> tuple[str, ...]:
+        """Role names for pickers, built-ins first in a predictable order."""
+        ordered = [name for name in BUILTIN_ROLES if name in self.roles]
+        ordered += sorted(name for name in self.roles if name not in BUILTIN_ROLES)
+        return tuple(ordered)
+
+
+def config_path() -> Path:
+    """`${XDG_CONFIG_HOME:-~/.config}/caseback/config.toml`."""
+    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base) / "caseback" / "config.toml"
+
+
+ROUTING_KEYS = frozenset({"high_usage_percent", "show_warm_session", "default_order"})
+ROLE_KEYS = frozenset({"candidates", "read_only"})
+
+
+def load_config(path: Path | None = None) -> RoutingConfig:
+    """Read `config.toml` if present. What can't be used is ignored in favour of the
+    defaults, and said in `warnings`: the routing goes on, but the user is told."""
+    target = config_path() if path is None else path
+    try:
+        text = target.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return RoutingConfig()
+    except (OSError, UnicodeDecodeError) as exc:
+        return RoutingConfig(warnings=(f"can't read it ({exc}), so the defaults apply",))
+    try:
+        raw = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        return RoutingConfig(warnings=(f"isn't valid TOML ({exc}), so the defaults apply",))
+
+    warnings: list[str] = [
+        f"unknown table or key {key!r} (expected [routing] and [roles.<name>])"
+        for key in raw
+        if key not in ("routing", "roles")
+    ]
+    routing = raw.get("routing", {})
+    if not isinstance(routing, dict):
+        warnings.append("routing should be a table: [routing]")
+        routing = {}
+    warnings += [f"[routing]: unknown key {key!r}" for key in routing if key not in ROUTING_KEYS]
+
+    high = routing.get("high_usage_percent")
+    usable = isinstance(high, int | float) and not isinstance(high, bool) and 0 < high <= 100
+    if high is not None and not usable:
+        warnings.append("[routing] high_usage_percent should be a number above 0, up to 100")
+    high_usage = float(high) if usable and isinstance(high, int | float) else 80.0
+
+    show_warm = routing.get("show_warm_session")
+    if show_warm is not None and not isinstance(show_warm, bool):
+        warnings.append("[routing] show_warm_session should be true or false")
+    show_warm_session = show_warm if isinstance(show_warm, bool) else True
+
+    order_raw = routing.get("default_order")
+    order: tuple[str, ...] = ()
+    if isinstance(order_raw, list):
+        order = _agent_ids(order_raw, "[routing] default_order", warnings)
+    elif order_raw is not None:
+        warnings.append('[routing] default_order should be a list, such as ["codex", "claude"]')
+    default_order = order or DEFAULT_ORDER
+
+    roles = dict(BUILTIN_ROLES)
+    roles_raw = raw.get("roles", {})
+    if not isinstance(roles_raw, dict):
+        warnings.append("roles should be tables: [roles.<name>]")
+        roles_raw = {}
+    for name, entry in roles_raw.items():
+        if not ROLE_NAME.fullmatch(name):
+            warnings.append(f"[roles.{name}]: a role's name is lowercase letters, digits, - or _")
+            continue
+        if not isinstance(entry, dict):
+            warnings.append(f"roles.{name} should be a table: [roles.{name}]")
+            continue
+        parsed = _role_config(name, entry, roles.get(name), warnings)
+        if parsed is not None:
+            roles[name] = parsed
+
+    return RoutingConfig(
+        high_usage_percent=high_usage,
+        show_warm_session=show_warm_session,
+        default_order=default_order,
+        roles=roles,
+        warnings=tuple(warnings),
+    )
+
+
+def _agent_ids(values: list[object], where: str, warnings: list[str]) -> tuple[str, ...]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in values:
+        if not (isinstance(item, str) and AGENT_ID.fullmatch(item)):
+            warnings.append(f"{where}: {item!r} isn't an agent id")
+        elif item not in seen:
+            seen.add(item)
+            out.append(item)
+    return tuple(out)
+
+
+def _role_config(
+    name: str, entry: dict[str, object], fallback: RoleConfig | None, warnings: list[str]
+) -> RoleConfig | None:
+    where = f"[roles.{name}]"
+    warnings += [f"{where}: unknown key {key!r}" for key in entry if key not in ROLE_KEYS]
+    read_only_raw = entry.get("read_only")
+    if read_only_raw is not None and not isinstance(read_only_raw, bool):
+        warnings.append(f"{where} read_only should be true or false")
+    read_only = (
+        read_only_raw
+        if isinstance(read_only_raw, bool)
+        else (fallback.read_only if fallback else False)
+    )
+    raw_candidates = entry.get("candidates")
+    if raw_candidates is None and fallback is not None:
+        return RoleConfig(fallback.candidates, read_only=read_only)
+    if not isinstance(raw_candidates, list):
+        warnings.append(f"{where} needs candidates: a list of agent ids, so it's left out")
+        return None
+    candidates: list[RoleCandidate] = []
+    seen: set[tuple[str, str]] = set()
+    for item in raw_candidates:
+        cand = _candidate(item)
+        if cand is None:
+            warnings.append(
+                f'{where} candidates: {item!r} isn\'t "agent" or {{agent = "...", model = "..."}}'
+            )
+        elif (cand.agent, cand.model) not in seen:
+            seen.add((cand.agent, cand.model))
+            candidates.append(cand)
+    if not candidates:
+        warnings.append(f"{where} has no usable candidates, so it's left out")
+        return None
+    return RoleConfig(tuple(candidates), read_only=read_only)
+
+
+def _candidate(item: object) -> RoleCandidate | None:
+    if isinstance(item, str):
+        return RoleCandidate(item) if AGENT_ID.fullmatch(item) else None
+    if not isinstance(item, dict):
+        return None
+    agent = item.get("agent")
+    model = item.get("model", "")
+    if not (isinstance(agent, str) and AGENT_ID.fullmatch(agent)):
+        return None
+    if model is None:
+        model = ""
+    if not isinstance(model, str):
+        return None
+    if model and not plain_model_id(model):
+        return None
+    return RoleCandidate(agent, model)

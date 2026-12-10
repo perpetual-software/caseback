@@ -75,6 +75,9 @@ jobs:
           /tmp/smoke/bin/caseback --demo --once
           /tmp/smoke/bin/caseback --demo --json > /dev/null
           /tmp/smoke/bin/caseback agents
+          /tmp/smoke/bin/caseback route --help > /dev/null
+          /tmp/smoke/bin/caseback ask --help > /dev/null
+          /tmp/smoke/bin/caseback wait --timeout 0 --for ended || [ $? = 124 ]
           echo '{"model": {"display_name": "Opus"}}' | /tmp/smoke/bin/caseback claude statusline
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

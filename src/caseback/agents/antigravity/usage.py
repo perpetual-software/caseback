@@ -42,6 +42,7 @@ def run_usage() -> str:
             ["agy", "usage", "--json"],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=TIMEOUT_SECONDS,
             stdin=subprocess.DEVNULL,
             check=False,
@@ -105,11 +106,14 @@ class UsageReader:
         self.enabled = enabled
         self.run = run
         self._thread: threading.Thread | None = None
+        self._failed_at = 0.0  # when `agy usage` last gave no answer
 
     def limits(self, agent: str, name: str, now: float, agy_running: bool) -> UsageLimits | None:
         saved = self._load()
         stale = saved is None or now - saved[0] >= REFRESH_SECONDS
-        if self.enabled and agy_running and stale and not self.refreshing:
+        # one that failed (logged out, offline) isn't run again on every refresh
+        due = abs(now - self._failed_at) >= REFRESH_SECONDS
+        if self.enabled and agy_running and stale and due and not self.refreshing:
             self._thread = threading.Thread(target=self.refresh, daemon=True)
             self._thread.start()
         if saved is None:
@@ -128,6 +132,7 @@ class UsageReader:
     def refresh(self) -> None:
         windows = parse(self.run(), include_hidden=True)
         if not windows:
+            self._failed_at = time.time()
             return  # keep the last good answer
         try:
             write_json_atomic(cache_file(), {"captured_at": time.time(), "windows": windows})

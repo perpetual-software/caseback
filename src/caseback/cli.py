@@ -9,51 +9,59 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import json
 import os
+import re
+import shlex
 import shutil
 import sys
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
-from caseback import __version__, events, restore
+from caseback import __version__, ask, config, events, restore, route
 from caseback.agents import registry
-from caseback.agents.base import Agent, AgentOptions
+from caseback.agents.base import Agent, AgentOptions, clean_prompt, plain_model_id
 from caseback.agents.io import cache_path
 from caseback.collect import gather
-from caseback.export import snapshot_json
+from caseback.export import dumps, snapshot_json
 from caseback.model import Conversation, Session, Snapshot
 from caseback.ui.text import Painter
+from caseback.ui.tmux import SESSION_KEY
 from caseback.ui.view import Context, render
 
 DESCRIPTION = (
-    "A live terminal view of the coding-agent sessions running on this machine. With tmux,\n"
-    "it's also where you work from: jump into a session, come back, and start new ones."
+    "Run your coding agents from one terminal: every session on this machine, live. With\n"
+    "tmux, jump into the one that needs you and start new ones, and send each task to the\n"
+    "provider with the most usage left (caseback ask, or a and H in the live view)."
 )
 EPILOG = """\
 other commands:
   caseback agents                 list installed agent adapters and their commands
+  caseback route [PROMPT]         recommend the best provider and model right now (--help)
+  caseback ask [PROMPT]           route a task, start a session in tmux, optionally wait (--help)
   caseback wait [WORDS]           wait until a session needs you or finishes (--help)
   caseback <agent> <command>      run an adapter-specific command (see `caseback agents`)
 
 keys:
   c / / / ?   toggle compact cards, filter sessions, or show all keys
   X           close the selected session (asks first)
-  D           close idle sessions you've reviewed (asks first)
+  D           close idle sessions you've seen (asks first)
 with tmux:
   Enter       jump into the selected session; it opens beside caseback
   Ctrl-\\      come back to caseback; press again to widen the list
   n / r       start a new session, or pick up a past conversation
+  a / H       ask with the best provider, or hand off for a second opinion
   R           restart the selected session in its pane (asks first)
   u           reopen sessions ended by a machine or tmux restart
 
 Started outside tmux while tmux is running, caseback opens in a tmux window of
 its own (--here keeps it where it is). caseback reads the agents' local files and
-never writes to them. It runs an agent's own command when you press n, r, R or u,
-ends sessions when you confirm X, D or R, runs an agent's usage command
-(agy usage) while it runs (--no-usage-commands stops it), and lists agy's models
-(agy models) when you pick agy in n.
+never writes to them. It runs an agent's own command when you press n, r, R, u, a
+or H, or run caseback ask; ends sessions when you confirm X, D or R, and the one
+caseback ask --wait started once it has replied (not with --keep); runs an agent's
+usage command (agy usage) while it runs (--no-usage-commands stops it); and lists
+agy's models (agy models) when you pick agy in n or give route or ask a --model.
 caseback itself sends nothing over the network.
 """
 
@@ -158,8 +166,16 @@ def make_painter(no_color: bool) -> Painter:
 
 
 # ── subcommands ─────────────────────────────────────────────────────────────
-def list_agents() -> int:
+def list_agents(argv: Sequence[str] = ()) -> int:
     """`caseback agents`: every adapter, whether its agent is on this machine, its commands."""
+    if list(argv) in (["-h"], ["--help"]):
+        print("usage: caseback agents\n")
+        print("List installed agent adapters, whether each agent is on this machine, and")
+        print("their commands.")
+        return 0
+    if argv:
+        print(f"caseback agents: takes no arguments: {' '.join(argv)}", file=sys.stderr)
+        return 2
     rows = [("ID", "AGENT", "ON THIS MACHINE", "FROM", "COMMANDS")]
     for spec in registry.specs().values():
         try:
@@ -206,9 +222,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 2
     if argv[:1] == ["agents"]:
-        return list_agents()
-    if argv[:1] == ["wait"]:
-        return wait_command(argv[1:])
+        return list_agents(argv[1:])
+    subcommands = {"route": route_command, "ask": ask_command, "wait": wait_command}
+    if argv and argv[0] in subcommands:
+        return subcommands[argv[0]](argv[1:])
     if argv and argv[0] in registry.specs():
         return run_agent_command(argv[0], argv[1:])
     return dashboard(parse_args(argv), argv)
@@ -217,6 +234,242 @@ def main(argv: Sequence[str] | None = None) -> int:
 def _write_line(line: str) -> None:
     sys.stdout.write(line + "\n")
     sys.stdout.flush()
+
+
+ROLE_HELP = (
+    "what the task is: default, code, review, explore, plan, or a role of your own from "
+    "config.toml (review, explore and plan start read-only)"
+)
+EXIT_CODES = "Exits 0 on success, 1 when no provider can take it, 2 on bad input"
+SHOWN_ARG_CHARS = 200  # longer arguments (a prompt) are summarised when a command is shown
+_UNSAFE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")  # control characters but \t, \n
+
+
+def _safe(text: str) -> str:
+    """Agent-written text, made safe to print: no escape sequence reaches the terminal."""
+    return _UNSAFE.sub("", text)
+
+
+def _shown(command: Sequence[str]) -> str:
+    """`command` as a shell line, with a long prompt summarised rather than dumped."""
+    return _safe(
+        shlex.join(a if len(a) <= SHOWN_ARG_CHARS else f"<{len(a):,} characters>" for a in command)
+    )
+
+
+def _routing_options(ap: argparse.ArgumentParser, *, agent_help: str) -> None:
+    ap.add_argument("--role", default="default", help=ROLE_HELP)
+    ap.add_argument("--cwd", default="", help="the folder to work in (default: this one)")
+    ap.add_argument("-a", "--agent", action="append", default=[], metavar="ID", help=agent_help)
+    ap.add_argument("--model", default="", metavar="ID", help="use this model (and so its agent)")
+    ap.add_argument(
+        "--other-than", action="append", default=[], metavar="ID",
+        help="never this agent (repeat, or separate with commas)",
+    )  # fmt: skip
+    ap.add_argument(
+        "--read-only",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="start it read-only (plan mode), or not; by default, as its role says",
+    )
+    ap.add_argument("--json", action="store_true", help="print the result as JSON")
+    ap.add_argument(
+        "--no-usage-commands", action="store_true",
+        help="don't run agents' usage commands (agy usage) to read their limits",
+    )  # fmt: skip
+
+
+@dataclass
+class _Routing:
+    cfg: config.RoutingConfig
+    cwd: str
+    agent: str
+    others: list[str]
+    agents: list[Agent]
+    problems: dict[str, str]
+
+
+def _bad_request(args: argparse.Namespace, cfg: config.RoutingConfig) -> str:
+    """What's wrong with what `route` or `ask` was asked, or ""."""
+    known = registry.specs()
+    unknown = next((a for a in [*args.agent, *args.other_than] if a not in known), "")
+    checks = [
+        (len(args.agent) > 1, "give -a/--agent once"),
+        (bool(unknown), f"unknown agent {unknown!r} (known: {', '.join(sorted(known))})"),
+        (
+            args.role not in cfg.roles,
+            f"unknown role {args.role!r} (roles: {', '.join(cfg.role_names())})",
+        ),
+        (bool(args.model) and not plain_model_id(args.model), f"invalid model id: {args.model!r}"),
+        (not Path(args.cwd).is_dir(), f"folder doesn't exist: {args.cwd}"),
+    ]
+    problem = next((message for bad, message in checks if bad), "")
+    return problem or route.model_conflict(args.model, "".join(args.agent), args.other_than)
+
+
+def _routing_setup(prog: str, args: argparse.Namespace) -> _Routing | int:
+    """Check what `route` and `ask` were asked, and load what they need; an exit code if
+    the request can't be right. A typo never quietly becomes some other request."""
+    cfg = config.load_config()
+    for warning in cfg.warnings:
+        print(f"{prog}: {config.config_path()}: {warning}", file=sys.stderr)
+    args.other_than = [o for given in args.other_than for o in given.split(",") if o]
+    try:
+        args.cwd = str(Path(args.cwd or ".").expanduser().resolve())
+    except (OSError, RuntimeError) as exc:
+        args.cwd = f"{args.cwd} ({exc})"
+    problem = _bad_request(args, cfg)
+    if problem:
+        print(f"{prog}: {problem}", file=sys.stderr)
+        return 2
+    agent = args.agent[0] if args.agent else ""
+    load_args = argparse.Namespace(
+        demo=False,
+        all=False,
+        desktop=False,
+        agent=[agent] if agent else None,
+        no_usage_commands=args.no_usage_commands,
+    )
+    agents, problems = watched_agents(load_args, str(Path.home()))
+    if agent in problems:
+        print(f"{prog}: {agent}: {problems[agent]}", file=sys.stderr)
+        return 1
+    return _Routing(cfg, args.cwd, agent, args.other_than, agents, problems)
+
+
+def _read_prompt(words: list[str]) -> str:
+    """The prompt from the command line, or from stdin for `-` (undecodable bytes become �)."""
+    if words == ["-"]:
+        return sys.stdin.buffer.read().decode("utf-8", errors="replace")
+    return " ".join(words)
+
+
+def route_command(argv: Sequence[str]) -> int:
+    """`caseback route`: recommend the best provider and model right now, without launching."""
+    ap = argparse.ArgumentParser(
+        prog="caseback route",
+        description="Recommend the best provider and model for a task from live usage, pace, "
+        f"and role preferences, without starting anything. {EXIT_CODES}.",
+    )
+    ap.add_argument(
+        "prompt", nargs="*",
+        help="the task, or - to read it from stdin: then only agents that can take a prompt "
+        "are considered, and the command shown carries it",
+    )  # fmt: skip
+    _routing_options(ap, agent_help="consider only this agent")
+    args = ap.parse_args(argv)
+    setup = _routing_setup(ap.prog, args)
+    if isinstance(setup, int):
+        return setup
+    now = time.time()
+    decision = route.route(
+        setup.agents,
+        gather(setup.agents, now, setup.problems),
+        cwd=setup.cwd,
+        role=args.role,
+        config=setup.cfg,
+        exclude_agents=setup.others,
+        prefer_agent=setup.agent,
+        prefer_model=args.model,
+        read_only=args.read_only,
+        prompt=clean_prompt(_read_prompt(args.prompt)),
+        now=now,
+    )
+    if args.json:
+        print(dumps(decision.to_dict(), indent=2))
+    elif decision.selected is None:
+        print(f"{ap.prog}: {_safe(decision.reason)}", file=sys.stderr)
+    else:
+        print(_safe(decision.reason))
+        mode = " (read-only)" if decision.selected.read_only else ""
+        print(f"command{mode}: {_shown(decision.selected.command)}")
+        if decision.warm_session is not None:
+            warm = decision.warm_session
+            print(f"warm session here: {_safe(warm.label)} ({warm.key})")
+    return 0 if decision.selected is not None else 1
+
+
+def ask_command(argv: Sequence[str]) -> int:
+    """`caseback ask`: route a prompt, start the chosen session in tmux, optionally wait."""
+    ap = argparse.ArgumentParser(
+        prog="caseback ask",
+        description="Route a prompt to the best provider and model and start it in a tmux "
+        "window. With --wait, act as a cross-provider sub-agent: print its reply, then close "
+        f"the session it started (--keep leaves it open). {EXIT_CODES}, 124 if --timeout "
+        "passes first, 130 if interrupted.",
+    )
+    ap.add_argument("prompt", nargs="*", help="the task, or - to read it from stdin")
+    _routing_options(ap, agent_help="use this agent")
+    ap.add_argument(
+        "--from", dest="parent", default="", metavar="KEY",
+        help="the session this is for (agent:id, as in --json), shown as its parent",
+    )  # fmt: skip
+    ap.add_argument(
+        "--dry-run", action="store_true", help="show the pick and its command; start nothing"
+    )
+    ap.add_argument(
+        "--wait",
+        action="store_true",
+        help="wait for the reply, then close the session unless --keep is given",
+    )
+    ap.add_argument("--keep", action="store_true", help="with --wait, leave the session open after")
+    ap.add_argument(
+        "--timeout",
+        type=float,
+        metavar="SECONDS",
+        help=f"with --wait, give up after this long, leaving the session running "
+        f"(default: {int(ask.DEFAULT_WAIT_TIMEOUT)})",
+    )
+    ap.add_argument(
+        "-i", "--interval", type=float, default=1.0, metavar="SECONDS",
+        help="with --wait, how often to look (default: 1)",
+    )  # fmt: skip
+    args = ap.parse_args(argv)
+    if (args.keep or args.timeout is not None) and not args.wait:
+        ap.error("--keep and --timeout only apply with --wait")
+    if args.parent and not SESSION_KEY.fullmatch(args.parent):
+        ap.error(f"--from takes a session key, such as claude:<session id>: {args.parent!r}")
+    setup = _routing_setup(ap.prog, args)
+    if isinstance(setup, int):
+        return setup
+    agents, problems = setup.agents, setup.problems
+    try:
+        result = ask.ask(
+            agents,
+            _read_prompt(args.prompt),
+            cwd=setup.cwd,
+            role=args.role,
+            cfg=setup.cfg,
+            exclude_agents=setup.others,
+            prefer_agent=setup.agent,
+            prefer_model=args.model,
+            read_only=args.read_only,
+            parent=args.parent,
+            dry_run=args.dry_run,
+            wait=args.wait,
+            keep=args.keep,
+            timeout=args.timeout,
+            interval=args.interval,
+            load=lambda now: gather(agents, now, problems),
+            on_status=lambda msg: print(f"{ap.prog}: {_safe(msg)}", file=sys.stderr),
+        )
+    except KeyboardInterrupt:
+        print(f"\n{ap.prog}: stopped waiting; the session goes on in tmux", file=sys.stderr)
+        return 130
+    if args.json:
+        print(dumps(result.to_dict(), indent=2))
+    elif result.exit_code != 0:
+        print(f"{ap.prog}: {_safe(result.reason)}", file=sys.stderr)
+    elif result.status == "dry_run":
+        print(_safe(result.reason))
+        mode = " (read-only)" if result.read_only else ""
+        print(f"command{mode}: {_shown(result.command)}")
+    elif result.status == "launched":
+        print(_safe(result.reason))
+        print(f"started in tmux pane {result.pane_id}: Enter on it in caseback jumps in")
+    else:
+        print(_safe(result.response))
+    return result.exit_code
 
 
 def wait_command(argv: Sequence[str]) -> int:
@@ -237,11 +490,22 @@ def wait_command(argv: Sequence[str]) -> int:
     )
     ap.add_argument("--timeout", type=float, metavar="SECONDS", help="give up after this long")
     ap.add_argument("-a", "--agent", action="append", metavar="ID", help="only this agent")
-    ap.add_argument("-i", "--interval", type=float, default=2.0, metavar="SECONDS")
-    ap.add_argument("--no-usage-commands", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument(
+        "-i", "--interval", type=float, default=2.0, metavar="SECONDS",
+        help="how often to look (default: 2)",
+    )  # fmt: skip
+    ap.add_argument(
+        "--no-usage-commands", action="store_true",
+        help="don't run agents' usage commands (agy usage) to read their limits",
+    )  # fmt: skip
     args = ap.parse_args(argv)
     args.demo = args.all = args.desktop = False
     agents, problems = watched_agents(args, str(Path.home()))
+    named = [a for a in args.agent or [] if a in problems]
+    if named:
+        for a in named:
+            print(f"{ap.prog}: {a}: {problems[a]}", file=sys.stderr)
+        return 2
     deadline = None if args.timeout is None else time.time() + max(args.timeout, 0)
     try:
         found = events.wait(
@@ -258,7 +522,7 @@ def wait_command(argv: Sequence[str]) -> int:
         return 130
     if found is None:
         return events.TIMED_OUT
-    _write_line(json.dumps(found))
+    _write_line(dumps(found))
     return 0
 
 
@@ -286,6 +550,24 @@ def no_tmux_reason(demo: bool) -> str:
     return "needs tmux (install it with your package manager)"
 
 
+def reopen_command(
+    agent: Agent | None, kept: restore.Kept
+) -> tuple[list[str], tuple[str, ...]] | None:
+    """How to pick up a session a restart ended (`u`): its agent's resume command, kept
+    read-only if it was."""
+    if agent is None:
+        return None
+    conversation = Conversation(kept.agent, kept.session_id, kept.title, kept.cwd, 0.0)
+    try:
+        command = agent.resume_command(conversation)
+        locked = agent.read_only_args() if kept.read_only else []
+    except Exception:  # a plugin's bug mustn't end the dashboard
+        return None
+    if not command or (kept.read_only and not locked):
+        return None  # never back with more access than it had
+    return ([*command, *locked], agent.env)
+
+
 def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
     home = str(Path.home())
     agents, problems = watched_agents(args, home)
@@ -307,6 +589,10 @@ def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
 
     painter = make_painter(args.no_color)
     animate = not (args.no_animation or os.environ.get("REDUCED_MOTION"))
+    routing = config.load_config()
+    if routing.warnings and not args.demo:  # shown with the agents' problems
+        more = f" (and {len(routing.warnings) - 1} more)" if len(routing.warnings) > 1 else ""
+        problems["config.toml"] = routing.warnings[0] + more
     if args.once:
         now = time.time()
         cols = shutil.get_terminal_size((120, 40)).columns
@@ -330,7 +616,10 @@ def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
     from caseback.ui.live import LiveView  # noqa: PLC0415  (termios: POSIX only)
     from caseback.ui.tmux import Start, Tmux, move_into_tmux  # noqa: PLC0415
 
-    extra_env = tuple(dict.fromkeys(var for agent in agents for var in agent.env))
+    # what this shell has that a tmux server started elsewhere may not: where the agents
+    # are, and which config.toml to read
+    own_env = ("PATH", "XDG_CONFIG_HOME")
+    extra_env = tuple(dict.fromkeys([*own_env, *(var for agent in agents for var in agent.env)]))
     if not (args.demo or args.here) and "TMUX" not in os.environ:
         move_into_tmux(argv, extra_env=extra_env)  # returns only if there is no tmux to move into
 
@@ -362,16 +651,7 @@ def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
             return None
 
     def reopen(kept: restore.Kept) -> tuple[list[str], tuple[str, ...]] | None:
-        """How to pick up a session a restart ended: its agent's resume command."""
-        agent = by_id.get(kept.agent)
-        if agent is None:
-            return None
-        conversation = Conversation(kept.agent, kept.session_id, kept.title, kept.cwd, 0.0)
-        try:
-            command = agent.resume_command(conversation)
-        except Exception:  # a plugin's bug mustn't end the dashboard
-            return None
-        return (command, agent.env) if command else None
+        return reopen_command(by_id.get(kept.agent), kept)
 
     LiveView(
         load,
@@ -392,5 +672,6 @@ def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
         reopen=None if args.demo else reopen,
         only_agents=frozenset(by_id) if args.agent else None,
         git=not args.demo,
+        routing_config=routing,
     ).run()
     return 0

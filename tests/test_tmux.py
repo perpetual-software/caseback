@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 import pytest
 
@@ -357,11 +358,14 @@ def test_starting_a_session_from_outside_tmux_puts_it_beside_caseback(
 ) -> None:
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/tmp/claude")
     monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("PATH", "/opt/node/bin:/usr/bin:/bin")
     server, exec_ = FakeServer(sessions=LAST_USED), Exec()
     assert tmux_module.move_into_tmux([], run=server, exec_=exec_, beside=START)
     [split] = [c for c in server.calls if c[0] == "split-window"]
     assert split[:9] == ["split-window", "-h", "-l", "50%", "-t", "%9", "-c", "/work", "-e"]
-    assert split[9:] == ["CLAUDE_CONFIG_DIR=/tmp/claude", "sh", "-c", START.line]  # its own only
+    # its own and your PATH (a server started elsewhere has its own), not NO_COLOR
+    assert split[9:] == ["PATH=/opt/node/bin:/usr/bin:/bin", "-e", "CLAUDE_CONFIG_DIR=/tmp/claude",
+                         "sh", "-c", START.line]  # fmt: skip
     assert exec_.calls == [["tmux", "attach-session", "-t", "$4"]]
 
 
@@ -547,3 +551,68 @@ def test_a_restart_that_cant_reuse_the_pane_opens_a_window_without_switching(
     windows = run(["list-windows", "-a", "-F", "#{window_active} #{pane_start_command}"]) or ""
     [made] = [w for w in windows.splitlines() if NEW_TEST_LINE in w]
     assert made.startswith("0 ")  # made, but not switched to
+
+
+def test_move_into_tmux_tags_beside_pane_with_parent_and_role(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("caseback.ui.tmux.shutil.which", lambda _b: "/usr/bin/tmux")
+    calls: list[list[str]] = []
+
+    def fake_run(args: list[str]) -> str | None:
+        calls.append(args)
+        if args[0] == "list-sessions":
+            return "100\t$1\n"
+        if args[0] == "list-panes":
+            return ""
+        if args[0] == "new-window":
+            return "%5\n"
+        if args[0] == "split-window":
+            return "%6\n"
+        return ""
+
+    beside = tmux_module.Start("echo hi", "/tmp", parent="claude:abc-1", role="review")
+    ok = tmux_module.move_into_tmux([], run=fake_run, exec_=lambda _cmd, _args: None, beside=beside)
+    assert ok is True
+    assert ["set-option", "-p", "-t", "%6", tmux_module.PARENT_OPTION, "claude:abc-1"] in calls
+    assert ["set-option", "-p", "-t", "%6", tmux_module.ROLE_OPTION, "review"] in calls
+
+
+def test_large_argument_is_staged_and_read_back_intact(isolated_cache: Path) -> None:
+    prompt = "review this:\n" + "x" * (tmux_module.INLINE_CMD_LIMIT * 2) + "\n\n"
+    line = tmux_module._command_line("/bin/echo", ["-n", prompt])
+    assert prompt not in line  # passed through a file, not the tmux command
+    out = subprocess.run(["sh", "-c", line], capture_output=True, text=True, check=True)
+    assert out.stdout == prompt  # trailing newlines kept
+    assert list(isolated_cache.glob("**/arg-*")) == []  # removed once read
+    [folder] = isolated_cache.glob("**/ask")
+    assert folder.stat().st_mode & 0o777 == 0o700  # no one else can list what's in it
+
+
+def test_staging_sweeps_unread_arguments_left_by_panes_that_never_started(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "ask"
+    folder.mkdir()
+    stale, fresh = folder / "arg-1-old", folder / "arg-1-new"
+    stale.write_text("old")
+    fresh.write_text("new")
+    hour_ago = NOW - tmux_module.STAGED_MAX_AGE - 1
+    os.utime(stale, (hour_ago, hour_ago))
+    os.utime(fresh, (NOW, NOW))
+    tmux_module._sweep_staged(folder, NOW)
+    assert (stale.exists(), fresh.exists()) == (False, True)
+
+
+def test_a_folder_with_a_hash_in_its_name_is_started_in_as_itself(
+    real_tmux: Run, tmp_path: Path
+) -> None:
+    run = real_tmux
+    folder = tmp_path / "notes#Work"  # `#W` would expand to the window's name
+    folder.mkdir()
+    _new_pane(run, "sleep 40")
+    tmux = Tmux(run=run)
+    pane = tmux.start_hidden_pane(tmux_module.Start("sleep 40", str(folder)))
+    assert pane is not None
+    where = pane_format(run, pane.id, "#{pane_current_path}")
+    assert Path(where).resolve() == folder.resolve()

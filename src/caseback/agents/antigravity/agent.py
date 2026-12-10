@@ -15,8 +15,8 @@ from caseback.agents.antigravity.sessions import (
     Finder,
     SessionReader,
 )
-from caseback.agents.base import Agent, AgentOptions
-from caseback.model import Conversation, ModelOption, Session, UsageLimits
+from caseback.agents.base import Agent, AgentOptions, clean_prompt
+from caseback.model import Conversation, ModelOption, Session, Status, UsageLimits
 
 
 def default_root() -> Path:
@@ -29,6 +29,8 @@ class AntigravityCLI(Agent):
     id = AGENT_ID
     name = AGENT_NAME
     chooses_model = True
+    accepts_prompt = True
+    supports_read_only = True
 
     def __init__(
         self,
@@ -89,11 +91,45 @@ class AntigravityCLI(Agent):
     def start_command(self, cwd: str) -> list[str] | None:
         return ["agy"]
 
-    def start_with(self, cwd: str, *, model: str = "", name: str = "") -> list[str] | None:
-        return ["agy", f"--model={model}"] if model else ["agy"]
+    def start_with(
+        self,
+        cwd: str,
+        *,
+        model: str = "",
+        name: str = "",
+        prompt: str = "",
+        read_only: bool = False,
+    ) -> list[str] | None:
+        command = ["agy"]
+        if model:
+            command.append(f"--model={model}")
+        if read_only:
+            command.append("--mode=plan")
+        cleaned = clean_prompt(prompt)
+        if cleaned:
+            command.append(f"--prompt-interactive={cleaned}")
+        return command
 
     def models(self) -> list[ModelOption]:
         return self._models.get()
+
+    def restart_command(self, session: Session) -> list[str] | None:
+        """Its conversation, if it has one, whatever its status (a summary not written yet
+        leaves it looking new); afresh only if it has none."""
+        if session.session_id:
+            command = self.resume_command(
+                Conversation(session.agent, session.session_id, session.title, session.cwd, 0.0)
+            )
+        elif session.status is Status.NEW:
+            command = self.start_command(session.cwd)
+        else:
+            return None
+        if command and session.read_only:  # never back with more access than it had
+            command += self.read_only_args()
+        return command
+
+    def read_only_args(self) -> list[str]:
+        return ["--mode=plan"]
 
     def resume_command(self, conversation: Conversation) -> list[str] | None:
         if not CONVERSATION_ID.fullmatch(conversation.session_id):

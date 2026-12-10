@@ -50,3 +50,15 @@ def test_readme_links_work_on_pypi() -> None:
     assert [t for t in targets if not t.startswith(("https://", "#"))] == []
     used = set(re.findall(r"\]\[([^\]]+)\]", text))
     assert used <= defined.keys()
+
+
+def test_the_readmes_config_example_is_read_without_complaint(tmp_path: Path) -> None:
+    from caseback.config import load_config
+
+    [example] = re.findall(r"```toml\n(.*?)```", README.read_text(), re.S)
+    path = tmp_path / "config.toml"
+    path.write_text(example)
+    config = load_config(path)
+    assert config.warnings == ()
+    assert config.roles["review"].read_only
+    assert [c.agent for c in config.roles["review"].candidates] == ["codex", "claude"]

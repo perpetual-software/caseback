@@ -34,6 +34,7 @@ class Kept:
     cwd: str
     title: str = ""
     in_tmux: bool = False
+    read_only: bool = False  # reopened read-only too (`Agent.read_only_args`)
 
     @property
     def key(self) -> str:
@@ -185,6 +186,7 @@ def _kept(value: object) -> tuple[Kept, ...]:
                     str(cwd),
                     str(title),
                     in_tmux=item.get("in_tmux") is True,
+                    read_only=item.get("read_only") is True,
                 )
             )
     return tuple(out)

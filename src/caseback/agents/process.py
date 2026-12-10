@@ -74,10 +74,48 @@ def elapsed(text: str) -> float:
 def run_ps(args: Sequence[str]) -> str:
     try:
         return subprocess.run(
-            list(args), capture_output=True, text=True, timeout=5, check=False
+            list(args), capture_output=True, text=True, errors="replace", timeout=5, check=False
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
+
+
+def start_time(pid: int, *, run: Run = run_ps, now: float | None = None) -> float | None:
+    """When process `pid` started (epoch seconds), or None if it can't be told."""
+    when = run(["ps", "-o", "etime=", "-p", str(pid)]).strip() if pid > 0 else ""
+    try:
+        return (time.time() if now is None else now) - elapsed(when) if when else None
+    except ValueError:
+        return None
+
+
+def same_start(session_started: float, process_started: float) -> bool:
+    """A session that says it started at `session_started` can be the process started at
+    `process_started` (it says so a little after the process starts: up to
+    `SLOW_START_SECONDS`; and clocks read to the second)."""
+    return -SLOW_START_SECONDS <= process_started - session_started <= LATER_START_SECONDS
+
+
+def descends_from(pid: int, ancestor: int, *, run: Run = run_ps) -> bool:
+    """True if `pid` is `ancestor` or a descendant of `ancestor` in the process tree."""
+    if pid <= 0 or ancestor <= 0:
+        return False
+    if pid == ancestor:
+        return True
+    parents: dict[int, int] = {}
+    for line in run(["ps", "-eo", "pid=,ppid="]).splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            parents[int(parts[0])] = int(parts[1])
+    seen: set[int] = set()
+    cur = pid
+    while cur > 1 and cur not in seen:
+        seen.add(cur)
+        parent = parents.get(cur, 0)
+        if parent == ancestor:
+            return True
+        cur = parent
+    return False
 
 
 def memory(pids: Sequence[int]) -> dict[int, int]:
@@ -136,6 +174,6 @@ def _not_the_session(
     except ValueError:
         return "couldn't check its process"
     same = Path(command.strip()).name == program
-    if not same or not -SLOW_START_SECONDS <= started - started_at <= LATER_START_SECONDS:
+    if not same or not same_start(started_at, started):
         return "its process isn't the session's any more"
     return None

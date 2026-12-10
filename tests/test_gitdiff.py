@@ -104,3 +104,17 @@ def test_the_watcher_reads_in_the_background_at_most_every_so_often() -> None:
     assert reads == ["/w"]  # fresh enough: not read again
     watcher.get("/w", NOW + gitdiff.FRESH_SECONDS)
     assert len(reads) in (1, 2)  # read again, in the background
+
+
+def test_fresh_reads_now_unless_a_recent_read_will_do() -> None:
+    reads: list[str] = []
+
+    def reader(folder: str) -> Changes:
+        reads.append(folder)
+        return Changes({"a.py": (len(reads), 0)}, at=NOW)
+
+    watcher = Watcher(reader)
+    assert watcher.fresh("/w", NOW) == Changes({"a.py": (1, 0)}, at=NOW)  # never read: now
+    assert watcher.fresh("/w", NOW + 1) == Changes({"a.py": (1, 0)}, at=NOW)  # recent
+    assert watcher.fresh("/w", NOW + gitdiff.FRESH_SECONDS) == Changes({"a.py": (2, 0)}, at=NOW)
+    assert watcher.found["/w"] == Changes({"a.py": (2, 0)}, at=NOW)

@@ -287,7 +287,15 @@ def test_agents_that_cant_name_a_session_arent_asked_to(work: Path) -> None:
         def models(self) -> list[ModelOption]:
             return [ModelOption("m1", "Model One", "fast")]
 
-        def start_with(self, cwd: str, *, model: str = "", name: str = "") -> list[str] | None:
+        def start_with(
+            self,
+            cwd: str,
+            *,
+            model: str = "",
+            name: str = "",
+            prompt: str = "",
+            read_only: bool = False,
+        ) -> list[str] | None:
             assert not name
             return ["other", f"--model={model}"] if model else ["other"]
 

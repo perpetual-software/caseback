@@ -110,7 +110,9 @@ the card guesses one and `--json` shows `null`. Leave `git_branch` empty if the 
 doesn't record it, and caseback reads it from the session's folder. When a session waits on the user, set `Session.waiting_for` to say why
 (`WaitReason.PERMISSION`, `QUESTION`, `PLAN` or `INPUT`) and put the call or question in
 `Activity.waiting_on`. If the agent's turn has ended but its sub-agents carry on in the
-background, report `Status.BUSY` and count them in `Activity.background_agents`. If the
+background, report `Status.BUSY` and count them in `Activity.background_agents`. Record
+the agent's latest reply with `Activity.set_response(text)`, and an API error on its latest
+turn in `Activity.last_error`: `caseback ask --wait` prints them. If the
 agent has account-wide limits, return them from `usage_limits()`. If it
 needs its own command, for example a hook the agent calls, return it from `commands()`.
 Users run it as `caseback <id> <command>`.
@@ -125,8 +127,11 @@ only write the conversation. For those, the adapter decides what counts as live:
   as live. If the agent holds a lock file open per running conversation, as Codex CLI and
   Antigravity CLI do, `caseback.agents.locked.find()` lists its interactive processes (by
   program name, leaving out one-off commands you name) with their folder, parent and the
-  locks they hold, using `/proc` on Linux and one `lsof` call elsewhere. Never take such a
-  lock yourself: the agent would think its conversation was open elsewhere. Leave `pid` at 0 if you can't find it, but report it if you can: caseback finds
+  locks they hold, using `/proc` on Linux and one `lsof` call elsewhere. When those couldn't
+  be read (`lsof` failed), a process has `read=False`: holding no lock then means nothing,
+  so report its conversation as unknown (`Status.OTHER`), never as a new one, or `R` would
+  start it afresh. Never take such a lock yourself: the agent would think its conversation
+  was open elsewhere. Leave `pid` at 0 if you can't find it, but report it if you can: caseback finds
   a session's tmux pane through its process, so without a pid `Enter` can't jump to it.
 - **State.** Infer it from the conversation's end. A pending tool call means `WAITING`, a
   reply still streaming means `BUSY`, and a finished reply means `IDLE`. Put a short note
@@ -148,6 +153,20 @@ and those keys simply don't offer your agent.
   open, so return at once, finding a slow list in the background. caseback leaves out any
   model id that doesn't look like one, since it goes into a command. Only ask for a name
   your agent keeps itself: caseback doesn't keep names of its own.
+- **`start_with(..., prompt=..., read_only=...)`** is also how `a`, `H` and `caseback ask`
+  start your agent. Set `accepts_prompt` if you can pass `prompt` as the session's first
+  message, in an interactive session (put it after `--`, or whatever ends your agent's
+  options, so a prompt starting with `-` isn't read as one). Set `supports_read_only` if
+  `read_only=True` starts a session that asks before changing anything (a plan mode or a
+  read-only sandbox), and return those options from **`read_only_args()`** too, so `u` can
+  reopen it read-only. Pass the prompt through `clean_prompt()` (from
+  `caseback.agents.base`), as the built-in adapters do; caseback refuses one over
+  `MAX_PROMPT_BYTES` before starting it. The `a` box calls `start_with()` on every redraw
+  to preview the command, so build it without reading files or running anything. Return
+  `None` for a combination you can't start, and caseback picks another agent. Record only
+  the agent's final answer with `set_response()`, not what it says on the way, and set
+  `last_error` when a turn is stopped before it replies: `caseback ask --wait` returns
+  them.
 - **`recent(limit)`** returns past conversations as `Conversation`s (from `caseback.model`),
   most recent first.
   Read as little as you can: the Claude Code adapter reads only the start and end of each
@@ -176,6 +195,8 @@ reports an exception as a failure, but your reason will be clearer). Refuse sess
 **`restart_command(session)`** there. By default that's `resume_command()` for the session's
 conversation, so an adapter with `close()` and `resume_command()` gets `R` for free.
 Override it if your agent restarts some other way, or return `None` to refuse;
+if you set **`Session.read_only`** for a session started read-only, add `read_only_args()`
+to its restart command, since the default doesn't;
 **`restart_refused(session)`** can then say why, in a few words. Refuse unless you're sure
 which conversation the session is on: a wrong guess closes one conversation and opens
 another in its place.
@@ -197,6 +218,9 @@ agent to ask its version.
 - **Read only.** Don't write to the agent's files. Don't open credentials. Make no network
   requests. Never type into a session: to start or resume one, return a command and let
   caseback run it.
+- **Read command lines with care.** `ps` gives a process's arguments joined by spaces, so a
+  prompt's words look like options once split. Read options only up to the first argument
+  that takes the prompt (or `--`), and never take a prompt's word for a subcommand.
 - **Map states honestly.** Use `Status.WAITING` only when the session really needs the
   user. Use `Status.WATCHING` for a session that has finished its turn but will wake when a
   command it left running reports. Use `Status.OTHER`, with `raw_status` set, for a state you

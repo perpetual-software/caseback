@@ -158,3 +158,14 @@ def test_follow_respects_deadline_without_scanning_past_it(
     snaps = list(events.follow(slow_load, interval=2.0, deadline=NOW))
     assert len(snaps) == 1
     assert slept == []
+
+
+def test_numbers_no_json_can_hold_are_null() -> None:
+    from caseback.export import dumps
+
+    assert json.loads(
+        dumps({"a": [float("nan"), float("inf"), 1.5], "b": {"c": -float("inf")}})
+    ) == {
+        "a": [None, None, 1.5],
+        "b": {"c": None},
+    }

@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable
 from contextlib import redirect_stdout
 from dataclasses import dataclass, field, replace
@@ -30,9 +31,17 @@ from rich.text import Text
 
 from caseback.agents.claude.agent import MODEL_ALIASES
 from caseback.collect import gather
-from caseback.demo import demo_agents
+from caseback.demo import (
+    AGENT_ID,
+    AGENT_NAME,
+    CODEX_ID,
+    CODEX_NAME,
+    PEER_ID,
+    PEER_NAME,
+    demo_agents,
+)
 from caseback.launch import Launcher
-from caseback.model import ModelOption, Session, Snapshot, Status
+from caseback.model import Activity, ModelOption, Session, Snapshot, Status
 from caseback.ui import live
 from caseback.ui.live import LiveView
 from caseback.ui.text import Painter, width
@@ -43,6 +52,7 @@ from screenshot import THEME  # same colours as the static screenshot
 
 COLS, ROWS = 160, 40  # the whole terminal; tmux's status bar takes the last row
 BILLING_PID = 41750  # the session the demo starts
+REVIEW_PID = 41802  # the second opinion it asks for, from the other agent
 LEFT = 80  # caseback's pane once a session is beside it; the divider, then the session
 FRAME_MS = 220
 OUT = Path(__file__).resolve().parent.parent / "docs" / "demo.gif"
@@ -94,6 +104,32 @@ def ledger(approved: bool, tick: int) -> list[str]:
     ]
 
 
+def review(tick: int) -> list[str]:
+    lines = [
+        f" {DIM}~/src/docs  {VIOLET}sandbox: read-only",
+        "",
+        f" {BRIGHT}› Give a second opinion on Write the v2 upgrade guide: Drafted the v2",
+        f" {BRIGHT}  upgrade guide with an example for each of the 7 breaking changes.",
+        f" {BRIGHT}  Next: check the config migration table with the API team.",
+        "",
+        f" {GREEN}●{TEXT} Ran cat guides/upgrade-v2.md",
+        f" {GREEN}●{TEXT} Ran git diff main -- CHANGELOG.md",
+        f" {GREEN}●{TEXT} Ran rg -n Client.charge guides src",
+    ]
+    if tick % 40 < 20:
+        return [
+            *lines,
+            f" {CYAN}{SPIN[tick % len(SPIN)]}{TEXT} Checking each step against the v2 API …",
+        ]
+    return [
+        *lines,
+        "",
+        f"   {TEXT}Two things to fix before this ships:",
+        f"   {TEXT}1. Step 3 renames `Client.charge`, but the example still calls it.",
+        f"   {TEXT}2. The guide skips the webhook signature change in 2.0.1.",
+    ]
+
+
 def billing(typed: str, tick: int) -> list[str]:
     cursor = "▏" if tick % 4 < 2 else " "
     return [
@@ -113,6 +149,8 @@ class Scene:
     beside: Callable[[int], list[str]] | None = None
     approved: bool = False
     started: bool = False
+    reviewing: bool = False
+    began: dict[int, float] = field(default_factory=dict)  # pid -> when the scene started it
     closed: set[str] = field(default_factory=set)
     focus_right: bool = False
 
@@ -157,6 +195,15 @@ def start_billing(scene: Scene, view: LiveView) -> None:
     scene.beside = pane
 
 
+def start_review(scene: Scene, view: LiveView) -> None:
+    assert view.start_with is not None  # the H box routed it, as it would for real
+    view.start_with = None  # tmux would start it beside caseback; here the scene does
+    view.away = "you"
+    _put_beside(view, REVIEW_PID)
+    scene.reviewing, scene.focus_right = True, True
+    scene.beside = review
+
+
 def back_to(label: str) -> Action:
     def go(scene: Scene, view: LiveView) -> None:
         come_back(scene, view)
@@ -174,7 +221,7 @@ def back_to(label: str) -> Action:
 # A caption of None leaves caseback's own messages showing.
 SCRIPT: list[tuple[str | Action, str | None, int]] = [
     ("", "", 6),
-    ("", "caseback in tmux: two sessions need you, the longest wait first", 14),
+    ("", "Claude Code, Codex and Antigravity in one view: two need you, longest wait first", 14),
     ("\r", "", 1),
     (open_ledger, "⏎ · the session opens beside caseback, and you're in it", 12),
     (approve, "answer it there: approve the plan", 14),
@@ -189,10 +236,12 @@ SCRIPT: list[tuple[str | Action, str | None, int]] = [
     *[(k, "⏎ · and give it a name, if you like", 1) for k in "pdf invoices"],
     ("", "⏎ · and give it a name, if you like", 6),
     ("\r", "⏎ · it starts beside caseback", 1),
-    (start_billing, "⏎ · it starts beside caseback", 30),
+    (start_billing, "⏎ · it starts beside caseback", 24),
     (back_to("Write the v2 upgrade guide"), "Ctrl-\\ · back, and select a finished session", 8),
-    ("X", None, 12),
-    ("y", None, 18),
+    ("H", "H · a second opinion from another provider: the one with most usage left", 20),
+    ("\r", "⏎ · it starts beside caseback, read-only", 1),
+    (start_review, "⏎ · it starts beside caseback, read-only", 26),
+    (come_back, "Ctrl-\\ · back: the reviewer's card says whose it is", 20),
     ("", "", 6),
 ]
 
@@ -209,7 +258,8 @@ class _Clock:
 
 
 class _Tmux(Tmux):
-    """tmux as caseback sees it in the demo: every session has a pane to jump to."""
+    """tmux as caseback sees it in the demo: every session has a pane to jump to, and the
+    review `H` starts is tagged with the session it's for."""
 
     def __init__(self) -> None:
         super().__init__(run=lambda args: "", ttys=lambda pids: {}, tty=None)
@@ -221,11 +271,13 @@ class _Tmux(Tmux):
         self.panes = {s.key: Pane(f"%{i}", "$0", f"@{i}", "") for i, s in enumerate(live, 1)}
         beside = (self.panes[s.key].id for s in live if s.pid == self.beside_pid)
         self.staged = next(beside, None)
+        docs = next((s.key for s in live if s.title == "Write the v2 upgrade guide"), "")
+        self.links = {s.key: (docs, "review") for s in live if s.pid == REVIEW_PID and docs}
 
 
 class _Starter:
-    """The one agent the folder picker offers to start (never run), asking for a model and
-    a name as Claude Code does."""
+    """The agent the folder picker offers to start (never run), asking for a model and a
+    name as Claude Code does."""
 
     id, name, env = "demo", "Claude Code (demo)", ()
     chooses_model = names_sessions = True
@@ -243,6 +295,43 @@ class _Starter:
         return []
 
 
+class _Reviewer:
+    """One of the demo's other agents, which `H` can route to: it takes a prompt and starts
+    read-only (never run). `n` doesn't offer it, so the folder picker stays as it was."""
+
+    chooses_model = names_sessions = False
+    accepts_prompt = supports_read_only = True
+    env = ()
+
+    def __init__(self, agent_id: str, name: str, command: list[str], read_only: str) -> None:
+        self.id, self.name = agent_id, name
+        self.command, self.read_only = command, read_only
+
+    def start_command(self, cwd: str) -> None:
+        return None
+
+    def start_with(
+        self,
+        cwd: str,
+        *,
+        model: str = "",
+        name: str = "",
+        prompt: str = "",
+        read_only: bool = False,
+    ) -> list[str]:
+        return [*self.command, *([self.read_only] if read_only else []), "--", prompt]
+
+    def recent(self, limit: int) -> list[object]:
+        return []
+
+
+# agy first, so Codex has to win on the usage it has left, not on its place in the order
+REVIEWERS = (
+    _Reviewer(PEER_ID, PEER_NAME, ["agy", "-i"], "--mode=plan"),
+    _Reviewer(CODEX_ID, CODEX_NAME, ["codex"], "--sandbox=read-only"),
+)
+
+
 _last: dict[int, tuple[object, int]] = {}  # the view's last frame, for its key handler
 
 
@@ -253,6 +342,10 @@ def press(view: LiveView, key: str) -> None:
 
 def world(scene: Scene, snap: Snapshot, now: float) -> Snapshot:
     """The demo sessions, changed by what has happened in the scene."""
+    if scene.started:
+        scene.began.setdefault(BILLING_PID, now)
+    if scene.reviewing:
+        scene.began.setdefault(REVIEW_PID, now)
     sessions: list[Session] = []
     for s in snap.sessions:
         if s.label in scene.closed:
@@ -260,10 +353,49 @@ def world(scene: Scene, snap: Snapshot, now: float) -> Snapshot:
         approved = s.title == "Find the flaky integration test" and scene.approved
         busy = replace(s, status=Status.BUSY, raw_status="busy", waiting_for=None)
         sessions.append(busy if approved else s)
-    if scene.started:
-        new = next(s for s in snap.sessions if s.status is Status.NEW)
+    new = next(s for s in snap.sessions if s.status is Status.NEW)  # the demo's agy session
+    if scene.started:  # by _Starter: a Claude Code session
         cwd = str(Path(new.cwd).parent / "billing")
-        sessions.append(replace(new, pid=BILLING_PID, cwd=cwd, name="billing", started_at=now))
+        sessions.append(
+            replace(
+                new,
+                agent=AGENT_ID,
+                agent_name=AGENT_NAME,
+                session_id="",
+                pid=BILLING_PID,
+                cwd=cwd,
+                name="billing",
+                started_at=scene.began[BILLING_PID],
+            )
+        )
+    if scene.reviewing:
+        sessions.append(
+            replace(
+                new,
+                agent=CODEX_ID,
+                agent_name=CODEX_NAME,
+                session_id="019a3c71-demo-0008",
+                pid=REVIEW_PID,
+                cwd=str(Path(new.cwd).parent / "docs"),
+                status=Status.BUSY,
+                raw_status="working",
+                started_at=scene.began[REVIEW_PID],
+                status_since=scene.began[REVIEW_PID],
+                title="Second opinion on Write the v2 upgrade guide",
+                read_only=True,
+                activity=Activity(
+                    model="gpt-6.2-sol",
+                    context_tokens=31_000,
+                    peak_context_tokens=31_000,
+                    context_window=400_000,
+                    last_prompt="Give a second opinion on Write the v2 upgrade guide: Drafted "
+                    "the v2 upgrade guide with an example for each of the 7 breaking changes.",
+                    last_prompt_at=scene.began[REVIEW_PID],
+                    last_action="shell: rg -n Client.charge guides src",
+                    tools=Counter({"shell": 3}),
+                ),
+            )
+        )
     return replace(snap, sessions=sessions)
 
 
@@ -271,10 +403,13 @@ def frames(tree: Path) -> list[str]:
     now = time.time()
     clock = _Clock(now)
     live.time = clock  # type: ignore[assignment,attr-defined]  # the view reads this clock
-    agents = demo_agents(home=str(Path.home()), started=now - 1)  # shown as ~/src/...
+    home = os.environ["HOME"]
+    os.environ["HOME"] = str(tree)  # the demo's folders exist here, for H; shown as ~/src/...
+    agents = demo_agents(home=str(Path.home()), started=now - 1)
     scene = Scene()
     size = [COLS]
     shutil.get_terminal_size = lambda fallback=(0, 0): os.terminal_size((size[0] + 1, ROWS - 1))
+    shutil.which = lambda program, *a, **k: f"/usr/local/bin/{program}"  # type: ignore[assignment]  # for routing
     closed: list[str] = []
 
     def close(session: Session) -> str | None:
@@ -288,7 +423,7 @@ def frames(tree: Path) -> list[str]:
         bell=False,
         context_window=0,
         tmux=_Tmux(),
-        launcher=Launcher([_Starter()], home=str(tree), here=str(tree / "src")),  # type: ignore[list-item]
+        launcher=Launcher([_Starter(), *REVIEWERS], home=str(tree), here=str(tree / "src")),  # type: ignore[list-item]
         close=close,
     )
     out, tick = [], 0
@@ -317,6 +452,7 @@ def frames(tree: Path) -> list[str]:
             size[0] = LEFT - 1 if scene.beside else COLS
             out.append(compose(draw(), scene, tick))
             tick += 1
+    os.environ["HOME"] = home  # for Chrome
     return out
 
 

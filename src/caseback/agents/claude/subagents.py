@@ -12,6 +12,7 @@ shown for ever; the meta file and the sub-agent's transcript say the rest.
 from __future__ import annotations
 
 import json
+from collections import OrderedDict
 from dataclasses import replace
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from caseback.agents.io import JsonlTail, parse_timestamp
 from caseback.model import SubAgent
 
 META = ".meta.json"
+SEEN_MESSAGES = 256  # messages whose output is remembered, to count each once
 
 
 class _Reader:
@@ -27,10 +29,12 @@ class _Reader:
 
     def __init__(self, path: Path) -> None:
         self.agent = SubAgent()
+        self._counted: OrderedDict[str, int] = OrderedDict()  # message id -> output counted
         self._tail = JsonlTail(path, on_reset=self._reset)
 
     def _reset(self) -> None:
         self.agent = replace(SubAgent(), agent_id=self.agent.agent_id)
+        self._counted.clear()
 
     def update(self) -> SubAgent:
         lines = self._tail.read_lines()
@@ -55,7 +59,15 @@ class _Reader:
             if isinstance(usage, dict):
                 parts = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
                 a.context_tokens = sum(_int(usage.get(k)) for k in parts) or a.context_tokens
-                a.output_tokens += _int(usage.get("output_tokens"))
+                # one record per content block, each repeating the message's usage: a
+                # message counts once, as its latest record says
+                msg_id = str(message.get("id") or "")
+                output = _int(usage.get("output_tokens"))
+                a.output_tokens += output - (self._counted.pop(msg_id, 0) if msg_id else 0)
+                if msg_id:
+                    self._counted[msg_id] = output
+                    while len(self._counted) > SEEN_MESSAGES:
+                        self._counted.popitem(last=False)
             content = message.get("content")
             for block in content if isinstance(content, list) else []:
                 if isinstance(block, dict) and block.get("type") == "tool_use":

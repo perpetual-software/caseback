@@ -10,7 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from caseback.agents import process
-from caseback.agents.base import Agent, AgentOptions, plain_model_id
+from caseback.agents.base import Agent, AgentOptions, clean_prompt, plain_model_id
 from caseback.agents.codex.sessions import (
     AGENT_ID,
     AGENT_NAME,
@@ -70,6 +70,8 @@ class CodexCLI(Agent):
     name = AGENT_NAME
     env = ("CODEX_HOME",)
     chooses_model = True
+    accepts_prompt = True
+    supports_read_only = True
 
     def __init__(
         self,
@@ -129,8 +131,27 @@ class CodexCLI(Agent):
     def start_command(self, cwd: str) -> list[str] | None:
         return [COMMAND]
 
-    def start_with(self, cwd: str, *, model: str = "", name: str = "") -> list[str] | None:
-        return [COMMAND, f"--model={model}"] if model else [COMMAND]
+    def start_with(
+        self,
+        cwd: str,
+        *,
+        model: str = "",
+        name: str = "",
+        prompt: str = "",
+        read_only: bool = False,
+    ) -> list[str] | None:
+        command = [COMMAND]
+        if model:
+            command.append(f"--model={model}")
+        if read_only:
+            command.append("--sandbox=read-only")
+        cleaned = clean_prompt(prompt)
+        if cleaned:
+            command += ["--", cleaned]
+        return command
+
+    def read_only_args(self) -> list[str]:
+        return ["--sandbox=read-only"]
 
     def models(self) -> list[ModelOption]:
         """The models Codex lists for you, from the list it keeps (`models_cache.json`)."""
@@ -141,13 +162,16 @@ class CodexCLI(Agent):
         one conversation and open another in its place."""
         known = self._reader.known.get(session.key)
         if known is Known.FRESH and session.status is Status.NEW:
-            return self.start_command(session.cwd)
-        if known is not Known.HELD:
+            command = self.start_command(session.cwd)
+        elif known is Known.HELD:
+            command = super().restart_command(session)
+            model = session.activity.model if session.activity else ""
+            if command and plain_model_id(model):  # on the model it was on
+                command.append(f"--model={model}")
+        else:
             return None
-        command = super().restart_command(session)
-        model = session.activity.model if session.activity else ""
-        if command and plain_model_id(model):  # on the model it was on
-            command.append(f"--model={model}")
+        if command and session.read_only:  # never back with more access than it had
+            command += self.read_only_args()
         return command
 
     def restart_refused(self, session: Session) -> str:

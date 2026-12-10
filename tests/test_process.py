@@ -118,3 +118,22 @@ def test_a_program_replaced_after_a_session_started_is_noticed(
     assert not REPLACED_SINCE("agent", started_at=0)  # unknown start
     assert not REPLACED_SINCE("missing", started_at=2000)
     assert REAL_PROGRAM_PATH("missing") is None
+
+
+def test_a_process_start_time_is_read_from_its_elapsed_time() -> None:
+    assert process.start_time(41, run=lambda args: "  01:05\n", now=NOW) == NOW - 65
+    assert process.start_time(41, run=lambda args: "", now=NOW) is None  # gone
+    assert process.start_time(41, run=lambda args: "soon", now=NOW) is None
+
+
+def test_a_session_says_when_it_started_a_little_after_its_process() -> None:
+    assert process.same_start(NOW, NOW - 30)
+    assert process.same_start(NOW, NOW + 2)  # clocks read to the second
+    assert not process.same_start(NOW, NOW + 3600)  # a later process has its pid
+    assert not process.same_start(NOW, NOW - 3600)
+
+
+def test_a_start_time_days_ago_is_read() -> None:
+    assert process.start_time(41, run=lambda args: "2-03:04:05\n", now=NOW) == NOW - (
+        2 * 86400 + 3 * 3600 + 4 * 60 + 5
+    )

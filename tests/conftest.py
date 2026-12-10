@@ -168,6 +168,12 @@ def no_real_agents_installed(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_real_process_start_times(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fake sessions' pids may be real processes here: never ask when those started."""
+    monkeypatch.setattr("caseback.agents.claude.sessions.start_time", lambda pid: None)
+
+
+@pytest.fixture(autouse=True)
 def no_real_cache(
     tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:

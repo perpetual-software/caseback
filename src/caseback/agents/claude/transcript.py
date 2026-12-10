@@ -37,6 +37,8 @@ EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
 STOP_TOOLS = frozenset({"TaskStop", "KillShell", "KillBash"})
 QUESTION_TOOL = "AskUserQuestion"
 PLAN_TOOL = "ExitPlanMode"
+MAX_PLAN_CHARS = 65_536
+INTERRUPTED = "[Request interrupted by user"  # "… for tool use]", too
 BACKGROUND_AGENT_TIMEOUT = 6 * 3600  # no word from a background agent for this long: assume lost
 _SEEN_MESSAGES = 256  # message ids remembered for de-duplicating usage
 _RECAP_SUFFIX = re.compile(r"\s*\(disable recaps in /config\)\s*$")
@@ -88,10 +90,19 @@ def _ask_text(name: str, tool_input: object) -> str:
         question = first.get("question") if isinstance(first, dict) else None
         return question if isinstance(question, str) else ""
     plan = tool_input.get("plan") if name == PLAN_TOOL else None
-    if isinstance(plan, str):
-        lines = (line.strip("# ").strip() for line in plan.splitlines())
-        return next((line for line in lines if line), "")
-    return ""
+    return plan_title(plan) if isinstance(plan, str) else ""
+
+
+def _is_plan_file(path: str) -> bool:
+    """Where plan mode keeps a plan: `<Claude Code's folder>/plans/<name>.md`."""
+    p = Path(path)
+    return p.suffix == ".md" and p.parent.name == "plans"
+
+
+def plan_title(plan: str) -> str:
+    """A plan's first line, without its heading marks."""
+    lines = (line.strip("# ").strip() for line in plan.splitlines())
+    return next((line for line in lines if line), "")
 
 
 def _text_of(content: object) -> str:
@@ -129,6 +140,10 @@ class Transcript:
         self.activity = Activity()
         # tool_use id -> (tool name, what it waits on), for calls with no result yet
         self._pending: dict[str, tuple[str, str]] = {}
+        # the plan file plan mode wrote this turn (`<config>/plans/<name>.md`), and what it
+        # wrote there: Claude Code records the ExitPlanMode call only once it's answered
+        self._plan_path = ""
+        self._plan_written = ""
         self.running_agents: dict[str, str] = {}  # running agent calls: tool id -> asked
         self.background_calls: frozenset[str] = frozenset()
         # tool_use id -> (launched at, agent id), for background sub-agents still working
@@ -139,6 +154,17 @@ class Transcript:
     @property
     def display_title(self) -> str:
         return self.custom_title or self.title
+
+    @property
+    def drafted_plan(self) -> str:
+        """The plan plan mode wrote since the last prompt, as the file holds it now."""
+        if not self._plan_path:
+            return ""
+        try:
+            text = Path(self._plan_path).read_text(errors="replace")[:MAX_PLAN_CHARS]
+        except OSError:
+            text = self._plan_written
+        return text.strip()
 
     @property
     def waiting_tool(self) -> str:
@@ -260,8 +286,9 @@ class Transcript:
     def _assistant(self, d: Record, message: Record, ts: float) -> None:
         a = self.activity
         side = bool(d.get("isSidechain"))
+        synthetic = bool(d.get("isApiErrorMessage")) or message.get("model") == "<synthetic>"
         self._count_usage(message)
-        if not side:
+        if not side and not synthetic:
             if message.get("model"):
                 a.model_id = str(message["model"])
                 a.model = short_model(a.model_id)
@@ -279,6 +306,7 @@ class Transcript:
                     a.context_tokens = context
                     a.peak_context_tokens = max(a.peak_context_tokens, context)
         content = message.get("content")
+        texts: list[str] = []
         for block in content if isinstance(content, list) else []:
             if not isinstance(block, dict):
                 continue
@@ -297,17 +325,40 @@ class Transcript:
                     if isinstance(path, str) and path:
                         a.files.pop(path, None)
                         a.files[path] = ts
+                        # written in plan mode, by the session itself: a file named so
+                        # in your repository, or a sub-agent's, is no plan to approve
+                        if _is_plan_file(path) and a.permission_mode == "plan" and not side:
+                            content = tool_input.get("content")
+                            self._plan_path = path
+                            self._plan_written = content if isinstance(content, str) else ""
+                if name == PLAN_TOOL:
+                    self._plan_path = self._plan_written = ""  # recorded: read from the call
                 if not side:
                     a.tools[short_tool(name)] += 1
                     a.last_action = summary
                     self._event(ts, "tool", summary)
                     if ts:
                         a.tool_calls_per_minute[int(ts // 60)] += 1
+                    if (
+                        name == PLAN_TOOL
+                        and isinstance(tool_input, dict)
+                        and isinstance(tool_input.get("plan"), str)
+                        and tool_input["plan"].strip()
+                    ):
+                        a.set_response(tool_input["plan"])
             elif block.get("type") == "text" and not side:
                 text = str(block.get("text") or "")
                 if text.strip():
-                    a.last_action = "said: " + text
-                    self._event(ts, "said", text)
+                    if synthetic:
+                        a.last_error = text.strip()
+                        a.last_response = ""
+                        self._event(ts, "error", text.strip())
+                    else:
+                        a.last_action = "said: " + text
+                        self._event(ts, "said", text)
+                        texts.append(text.strip())
+        if texts:
+            a.set_response("\n\n".join(texts))
 
     def _user(self, d: Record, message: Record, ts: float) -> None:
         a = self.activity
@@ -328,13 +379,24 @@ class Transcript:
                 if not side:
                     label = short_tool(tool[0]) if tool else "tool"
                     self._event(ts, "error", f"{label}: {_text_of(block.get('content'))}")
-        if side or d.get("isMeta"):
-            return
+        if (
+            side
+            or d.get("isMeta")
+            or d.get("isCompactSummary")
+            or d.get("isVisibleInTranscriptOnly")
+        ):
+            return  # the harness's own: a compaction's summary of the conversation, say
         text = _text_of(content)
-        # tool results and text the harness injects (<command-name>, …) are not prompts
-        if text.strip() and not text.lstrip().startswith("<"):
+        # tool results, text the harness injects (<command-name>, …) and the marker an
+        # interrupt leaves ("[Request interrupted by user]") are not prompts
+        if (
+            text.strip()
+            and not text.lstrip().startswith("<")
+            and not text.lstrip().startswith(INTERRUPTED)
+        ):
             a.last_prompt = text  # a later `last-prompt` record, if any, has the final word
             a.last_prompt_at = ts
+            self._plan_path = self._plan_written = ""
             self._event(ts, "prompt", text)
 
     def _stopped(self, tool_input: Record) -> None:

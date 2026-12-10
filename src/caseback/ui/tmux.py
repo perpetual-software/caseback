@@ -27,17 +27,21 @@ tmux's own listings and passed as separate arguments, never through a shell.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from caseback import __version__
+from caseback.agents.io import cache_path
 from caseback.model import Session
 
 Runner = Callable[[list[str]], "str | None"]
@@ -50,6 +54,15 @@ BACK_KEY_NAME = "Ctrl-\\"
 WINDOW_NAME = "caseback"
 MARK = "@caseback"  # a pane option on the pane caseback runs in: its version
 CAME_FROM_OUTSIDE = "@caseback-outside"  # set when caseback took your terminal into tmux
+PARENT_OPTION = "@caseback-parent"  # set on a pane delegated by another session
+ROLE_OPTION = "@caseback-role"  # set on a pane started for a routing role
+SESSION_KEY = re.compile(r"^[a-z][a-z0-9-]{1,30}:[A-Za-z0-9._-]{1,128}$")
+ROLE_TAG = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+INLINE_CMD_LIMIT = (
+    4096  # stage larger args via private cache files to stay well below tmux ~16 KB IPC limit
+)
+LARGE_ARG_BYTES = 2048
+STAGED_MAX_AGE = 3600.0  # seconds before an unread staged argument is swept
 FAILED_TEXT = "caseback: that ended with an error. Press Enter to close."
 FAILED = shlex.quote(FAILED_TEXT)
 BASE_ENV = ("NO_COLOR", "FORCE_COLOR", "COLORTERM", "XDG_CACHE_HOME", "REDUCED_MOTION")
@@ -64,7 +77,12 @@ def run_tmux(args: list[str]) -> str | None:
     """Run one tmux command; its output, or None if it failed or there is no server."""
     try:
         done = subprocess.run(
-            ["tmux", *args], capture_output=True, text=True, timeout=3, check=False
+            ["tmux", *args],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=3,
+            check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -78,7 +96,7 @@ def ttys_of(pids: list[int]) -> dict[int, str]:
     try:
         out = subprocess.run(
             ["ps", "-o", "pid=", "-o", "tty=", "-p", ",".join(str(p) for p in pids)],
-            capture_output=True, text=True, timeout=3, check=False,
+            capture_output=True, text=True, errors="replace", timeout=3, check=False,
         ).stdout  # fmt: skip
     except (OSError, subprocess.SubprocessError):
         return {}
@@ -114,6 +132,8 @@ class Start:
     line: str  # what the pane runs, with sh; see `shell_line`
     cwd: str
     env: tuple[str, ...] = ()  # names of variables to copy into it
+    parent: str = ""  # validated parent session key, for @caseback-parent
+    role: str = ""  # validated routing role, for @caseback-role
 
 
 @dataclass(frozen=True)
@@ -122,6 +142,7 @@ class Pane:
     session: str  # $0, the tmux session the pane is in
     window: str  # @1
     tty: str
+    pid: int = 0  # #{pane_pid} when requested
 
 
 class Tmux:
@@ -141,6 +162,7 @@ class Tmux:
         self.zoomed: set[str] = set()  # windows showing one pane zoomed
         self.own_window: set[str] = set()  # windows named "caseback"
         self.panes: dict[str, Pane] = {}  # session key -> its pane
+        self.links: dict[str, tuple[str, str]] = {}  # child session key -> (parent key, role)
         self.viewed: set[str] = set()  # session keys on your screen in tmux
         self.own: Pane | None = None  # caseback's own pane, when it runs inside tmux
         self.clients: dict[str, str] = {}  # client tty -> the pane it is in
@@ -168,25 +190,30 @@ class Tmux:
     def refresh(self, sessions: Iterable[Session]) -> None:
         fields = (
             "#{pane_id}\t#{session_id}\t#{window_id}\t#{pane_tty}\t#{window_zoomed_flag}"
-            "\t#{window_name}"
+            f"\t#{{window_name}}\t#{{{PARENT_OPTION}}}\t#{{{ROLE_OPTION}}}"
         )
         listing = self.run(["list-panes", "-a", "-F", fields])
         self.running = listing is not None
         self.layout, self.zoomed, self.own_window = {}, set(), set()
+        pane_links: dict[str, tuple[str, str]] = {}
         by_tty: dict[str, Pane] = {}
         for line in (listing or "").splitlines():
             parts = line.split("\t")
-            if len(parts) != 6 or not PANE_ID.fullmatch(parts[0]):
+            if len(parts) < 6 or not PANE_ID.fullmatch(parts[0]):
                 continue
             if not SESSION_ID.fullmatch(parts[1]):
                 continue
-            pane = Pane(*parts[:4])
+            pane = Pane(parts[0], parts[1], parts[2], parts[3])
             self.layout[pane.id] = pane
             by_tty.setdefault(pane.tty, pane)
             if parts[4] == "1":
                 self.zoomed.add(pane.window)
             if parts[5] == WINDOW_NAME:
                 self.own_window.add(pane.window)
+            parent = parts[6] if len(parts) > 6 and SESSION_KEY.fullmatch(parts[6]) else ""
+            role = parts[7] if len(parts) > 7 and ROLE_TAG.fullmatch(parts[7]) else ""
+            if parent or role:
+                pane_links[pane.id] = (parent, role)
         self.own = by_tty.get(self.tty or "")
         if self.own is not None and self.marked != self.own.id:
             self.run(["set-option", "-p", "-t", self.own.id, MARK, __version__])
@@ -194,6 +221,9 @@ class Tmux:
         live = [s for s in sessions if s.alive and s.pid > 0]
         ttys = self.ttys([s.pid for s in live]) if by_tty else {}
         self.panes = {s.key: by_tty[t] for s in live if (t := ttys.get(s.pid, "")) in by_tty}
+        self.links = {
+            key: pane_links[pane.id] for key, pane in self.panes.items() if pane.id in pane_links
+        }
         self.labels = {self.panes[s.key].id: s.label for s in live if s.key in self.panes}
 
         clients = self.run(["list-clients", "-F", "#{client_tty}\t#{pane_id}"]) if by_tty else None
@@ -280,7 +310,35 @@ class Tmux:
         self.run(["select-pane", "-t", target.id])
         return client
 
-    def start_beside(self, start: Start) -> str | None:
+    def tag_pane(self, pane: str, *, parent: str = "", role: str = "") -> None:
+        """Mark `pane` with validated parent session key and/or routing role."""
+        if not PANE_ID.fullmatch(pane):
+            return
+        if parent and SESSION_KEY.fullmatch(parent):
+            self.run(["set-option", "-p", "-t", pane, PARENT_OPTION, parent])
+        if role and ROLE_TAG.fullmatch(role):
+            self.run(["set-option", "-p", "-t", pane, ROLE_OPTION, role])
+
+    def pane_pid(self, pane: str) -> int:
+        """`pane`'s root process id if it exists and is not dead; else 0."""
+        if not PANE_ID.fullmatch(pane):
+            return 0
+        state = self.run(["display-message", "-p", "-t", pane, "#{pane_dead}\t#{pane_pid}"])
+        if state is None:
+            return 0
+        dead, _, pid = state.strip().partition("\t")
+        if dead == "1" or not pid.isdigit():
+            return 0
+        return int(pid)
+
+    def pane_alive(self, pane: str) -> bool:
+        """True if `pane` still exists and has not exited (`pane_dead != 1`)."""
+        if not PANE_ID.fullmatch(pane):
+            return False
+        state = self.run(["display-message", "-p", "-t", pane, "#{pane_dead}"])
+        return state is not None and state.strip() != "1"
+
+    def start_beside(self, start: Start, *, parent: str = "", role: str = "") -> str | None:
         """From inside tmux, start a session in a new pane on caseback's right.
 
         The session already there moves to a window of its own, so nothing is
@@ -295,16 +353,17 @@ class Tmux:
             # to a window of its own, named after its session
             self.run(["break-pane", "-d", "-s", self.staged, *self.name_option(self.staged)])
         made = self.run(
-            ["split-window", "-h", "-l", "50%", "-t", own.id, "-c", start.cwd,
-             "-P", "-F", "#{pane_id}", *passed_env(start.env), "sh", "-c", start.line]
+            ["split-window", "-h", "-l", "50%", "-t", own.id, "-c", start_dir(start.cwd),
+             "-P", "-F", "#{pane_id}", *start_env(start), "sh", "-c", start.line]
         )  # fmt: skip
         pane = (made or "").strip()
         if not PANE_ID.fullmatch(pane):
             return None
+        self.tag_pane(pane, parent=parent, role=role)
         self.staged = pane
         return client
 
-    def start_window(self, start: Start) -> Pane | None:
+    def start_window(self, start: Start, *, parent: str = "", role: str = "") -> Pane | None:
         """From outside tmux, start a session in a new tmux window, ready to attach to.
 
         It goes in the tmux session you used last, or a new one if none is running.
@@ -312,12 +371,14 @@ class Tmux:
         session = latest_session(self.run)
         where = ["new-window", "-t", f"{session}:"] if session else ["new-session", "-d"]
         made = self.run(
-            [*where, "-c", start.cwd, "-P", "-F", "#{pane_id}\t#{session_id}\t#{window_id}",
-             *passed_env(start.env), "sh", "-c", start.line]
+            [*where, "-c", start_dir(start.cwd),
+             "-P", "-F", "#{pane_id}\t#{session_id}\t#{window_id}",
+             *start_env(start), "sh", "-c", start.line]
         )  # fmt: skip
         parts = (made or "").strip().split("\t")
         if len(parts) != 3 or not PANE_ID.fullmatch(parts[0]) or not SESSION_ID.fullmatch(parts[1]):
             return None
+        self.tag_pane(parts[0], parent=parent, role=role)
         return Pane(parts[0], parts[1], parts[2], "")
 
     def server_started(self) -> float | None:
@@ -358,10 +419,33 @@ class Tmux:
         else:
             return False
         made = self.run(
-            ["respawn-pane", *kill, "-t", pane, "-c", start.cwd,
-             *passed_env(start.env), "sh", "-c", start.line]
+            ["respawn-pane", *kill, "-t", pane, "-c", start_dir(start.cwd),
+             *start_env(start), "sh", "-c", start.line]
         )  # fmt: skip
         return made is not None
+
+    def start_hidden_pane(
+        self, start: Start, near: str = "", *, parent: str = "", role: str = ""
+    ) -> Pane | None:
+        """Start a session in a hidden tmux window and return its `Pane` (with tty & pid)."""
+        session = self.layout[near].session if near in self.layout else latest_session(self.run)
+        where = ["new-window", "-d", "-t", f"{session}:"] if session else ["new-session", "-d"]
+        fmt = "#{pane_id}\t#{session_id}\t#{window_id}\t#{pane_tty}\t#{pane_pid}"
+        made = self.run(
+            [*where, "-c", start_dir(start.cwd), "-P", "-F", fmt, *start_env(start),
+             "sh", "-c", start.line]
+        )  # fmt: skip
+        parts = (made or "").strip().split("\t")
+        if (
+            len(parts) < 4
+            or not PANE_ID.fullmatch(parts[0])
+            or not SESSION_ID.fullmatch(parts[1])
+            or not TTY.fullmatch(parts[3])
+        ):
+            return None
+        pid = int(parts[4]) if len(parts) > 4 and parts[4].isdigit() else 0
+        self.tag_pane(parts[0], parent=parent or start.parent, role=role or start.role)
+        return Pane(parts[0], parts[1], parts[2], parts[3], pid)
 
     def start_hidden(self, start: Start, near: str) -> bool:
         """Start a session in a new window of the tmux session pane `near` was in,
@@ -369,7 +453,7 @@ class Tmux:
         session = self.layout[near].session if near in self.layout else latest_session(self.run)
         where = ["new-window", "-d", "-t", f"{session}:"] if session else ["new-session", "-d"]
         made = self.run(
-            [*where, "-c", start.cwd, *passed_env(start.env), "sh", "-c", start.line]
+            [*where, "-c", start_dir(start.cwd), *start_env(start), "sh", "-c", start.line]
         )  # fmt: skip
         return made is not None
 
@@ -467,6 +551,21 @@ def latest_session(run: Runner) -> str | None:
     return max(recent)[1] if recent else None
 
 
+def start_dir(folder: str) -> str:
+    """`folder` for tmux's `-c`, which it expands as a format: `#` doubled, so a folder
+    named `notes#Work` (or `#(…)`) is that folder, never a format or a command."""
+    return folder.replace("#", "##")
+
+
+def start_env(start: Start) -> list[str]:
+    """`-e` options for a session's pane: its agent's variables, and your PATH.
+
+    A tmux server started elsewhere has its own PATH, where an agent installed with a
+    version manager (nvm, say) may not find the `node` its script starts with.
+    """
+    return passed_env(("PATH", *start.env))
+
+
 def passed_env(names: Iterable[str] = BASE_ENV) -> list[str]:
     """`-e NAME=value` for settings a new tmux pane wouldn't otherwise have."""
     seen: set[str] = set()
@@ -481,17 +580,76 @@ def passed_env(names: Iterable[str] = BASE_ENV) -> list[str]:
     return args
 
 
-def shell_line(command: Sequence[str]) -> str | None:
+def _sweep_staged(folder: Path, now: float) -> None:
+    """Remove staged arguments no pane ever read (tmux failed to start it, say)."""
+    for p in folder.glob("arg-*"):
+        try:
+            if now - p.stat().st_mtime > STAGED_MAX_AGE:
+                p.unlink(missing_ok=True)
+        except OSError:
+            continue  # read and removed by its pane meanwhile, or not ours to remove
+
+
+def _stage_arg(value: str) -> Path:
+    """Write a large argument to a private 0600 file under `~/.cache/caseback/ask/`.
+
+    The pane's shell deletes it once read; any left over from a pane that never
+    started are swept here after `STAGED_MAX_AGE`.
+    """
+    path = cache_path("ask", f"arg-{os.getpid()}-{secrets.token_hex(6)}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        path.parent.chmod(0o700)  # its file names are no one else's business either
+    _sweep_staged(path.parent, time.time())
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, value.encode("utf-8"))
+    finally:
+        os.close(fd)
+    return path
+
+
+def _command_line(path: str, args: Sequence[str], *, exec_cmd: bool = False) -> str:
+    """Shell-quoted invocation, staging oversized arguments via private cache files so
+    large prompts never hit tmux's ~16 KB IPC command-length limit."""
+    direct = shlex.join([path, *args])
+    if len(direct.encode("utf-8")) <= INLINE_CMD_LIMIT:
+        return f"exec {direct}" if exec_cmd else direct
+    setup: list[str] = []
+    parts = ["exec", shlex.quote(path)] if exec_cmd else [shlex.quote(path)]
+    for i, arg in enumerate(args):
+        if len(arg.encode("utf-8")) > LARGE_ARG_BYTES:
+            staged = _stage_arg(arg)
+            qpath = shlex.quote(str(staged))
+            var = f"_cb_a{i}"
+            # trailing x preserves newlines that POSIX $(...) would otherwise strip
+            setup.append(f"{var}=$(cat {qpath} && printf x); rm -f {qpath}; {var}=${{{var}%x}}")
+            parts.append(f'"${var}"')
+        else:
+            parts.append(shlex.quote(arg))
+    prefix = "; ".join(setup) + "; " if setup else ""
+    return prefix + " ".join(parts)
+
+
+def shell_line(
+    command: Sequence[str],
+    *,
+    pause_on_fail: bool = True,
+    which: Callable[[str], str | None] | None = None,
+) -> str | None:
     """One line for tmux to run in a new pane, or None if the program isn't installed.
 
-    The program gets its full path, so tmux's own PATH doesn't matter. If it
-    fails, the pane stays open until you press Enter, so you can read why. If it
-    was asked to stop (closed with X: SIGTERM, or SIGHUP), the pane closes with it.
+    The program gets its full path, so tmux's own PATH doesn't matter. With
+    `pause_on_fail` (default), a crash keeps the pane open until Enter; without it
+    (for `caseback ask --wait`), the pane exits straight away so failures are detected.
     """
-    path = shutil.which(command[0]) if command else None
+    finder = shutil.which if which is None else which
+    path = finder(command[0]) if command else None
     if path is None:
         return None
-    line = shlex.join([path, *command[1:]])
+    if not pause_on_fail:
+        return _command_line(path, command[1:], exec_cmd=True)
+    line = _command_line(path, command[1:])
     # 143, 129: stopped by SIGTERM (X) or SIGHUP; a crash or any other failure stays shown
     return f"{line} || {{ s=$?; case $s in 129|143) exit $s;; esac; echo; echo {FAILED}; read _; }}"
 
@@ -525,8 +683,8 @@ def move_into_tmux(
     if session is None:
         cols, rows = shutil.get_terminal_size()
         made = run(
-            ["new-session", "-d", "-x", str(cols), "-y", str(rows), "-n", WINDOW_NAME, "-c", here,
-             "-P", "-F", "#{pane_id}\t#{session_id}", *env_args, *caseback]
+            ["new-session", "-d", "-x", str(cols), "-y", str(rows), "-n", WINDOW_NAME,
+             "-c", start_dir(here), "-P", "-F", "#{pane_id}\t#{session_id}", *env_args, *caseback]
         )  # fmt: skip
         own, _, session = (made or "").strip().partition("\t")
     else:
@@ -536,10 +694,10 @@ def move_into_tmux(
         if running and run(["select-window", "-t", running[0][0]]) is not None:
             own, version = running[0]  # caseback is already running there
             if version != __version__:  # an older one: restart it as this one, in place
-                run(["respawn-pane", "-k", "-t", own, "-c", here, *env_args, *caseback])
+                run(["respawn-pane", "-k", "-t", own, "-c", start_dir(here), *env_args, *caseback])
         else:
             made = run(
-                ["new-window", "-t", f"{session}:", "-n", WINDOW_NAME, "-c", here,
+                ["new-window", "-t", f"{session}:", "-n", WINDOW_NAME, "-c", start_dir(here),
                  "-P", "-F", "#{pane_id}", *env_args, *caseback]
             )  # fmt: skip
             own = (made or "").strip()
@@ -547,9 +705,18 @@ def move_into_tmux(
         return False
     run(["set-option", "-p", "-t", own, CAME_FROM_OUTSIDE, "1"])  # q takes you back out
     if beside is not None:
-        run(
-            ["split-window", "-h", "-l", "50%", "-t", own, "-c", beside.cwd,
-             *passed_env(beside.env), "sh", "-c", beside.line]
-        )  # fmt: skip
+        tag_flags = ["-P", "-F", "#{pane_id}"] if (beside.parent or beside.role) else []
+        pane = (
+            run(
+                ["split-window", "-h", "-l", "50%", "-t", own, "-c", start_dir(beside.cwd),
+                 *start_env(beside), *tag_flags, "sh", "-c", beside.line]
+            )
+            or ""
+        ).strip()  # fmt: skip
+        if PANE_ID.fullmatch(pane):
+            if beside.parent and SESSION_KEY.fullmatch(beside.parent):
+                run(["set-option", "-p", "-t", pane, PARENT_OPTION, beside.parent])
+            if beside.role and ROLE_TAG.fullmatch(beside.role):
+                run(["set-option", "-p", "-t", pane, ROLE_OPTION, beside.role])
     exec_("tmux", ["tmux", "attach-session", "-t", session])
     return True

@@ -6,6 +6,98 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-10
+
+caseback now decides where work goes, not just shows it: it starts each task on the provider
+with the most usage left, has a different provider give a second opinion on a session's
+work, and lets a script or another agent hand a task to any provider and wait for its reply.
+
+### Added
+
+- `caseback route` picks the provider and model for a task, by rules you can read: the room
+  left in each provider's usage limits, the pace it's being used at, and the role's order of
+  preference (`default`, `code`, `review`, `explore`, `plan`, or your own). It says why, what
+  it skipped, how old a usage reading is if it's over 15 minutes, and when an idle session
+  in the same folder still has a warm prompt cache.
+  Optional settings go in `~/.config/caseback/config.toml` (`[routing]` and
+  `[roles.<name>]`), which caseback reads and never writes; anything in it caseback can't
+  use is reported, not silently ignored.
+- `caseback ask` starts that session in a tmux window, with your prompt. With `--wait` it is
+  a sub-agent for a script or another agent: it waits for the session's reply, prints it,
+  and closes the session (`--keep` leaves it open; `--timeout`, default 1200 seconds, leaves
+  it running). `--from` links it to the session it's for. `--dry-run` shows the pick and the
+  command. A role, agent or model caseback doesn't know is refused rather than guessed at.
+  While it waits, it says on stderr when the session is waiting on you, or hasn't started
+  on the prompt after 20 seconds (an agent asking whether to trust a folder new to it). A
+  turn that ends without a reply exits 1. Exit codes: 0, 1 when no provider can take it or
+  no reply came, 2 for a request that can't be right, 124 on timeout, 130 when interrupted.
+- In the live view, `a` asks with the best provider for the selected session's folder, with
+  a live preview of the pick, `Tab` to change role and `↑` `↓` to pick another provider. `H`
+  asks a different provider for a second opinion on the selected session, with a prompt
+  naming its uncommitted changes or its recap. A session started this way says whose it is
+  (`← review for …`), and the session it's for lists it.
+- Sessions can start read-only, in each agent's own mode for it, which asks you before
+  changing anything: Claude Code's plan mode, Codex's read-only sandbox, agy's plan mode.
+  The `review`, `explore` and `plan` roles do by default (`--read-only` and
+  `--no-read-only` decide instead). A read-only session stays read-only
+  when `R` restarts it or `u` reopens it, including Codex and agy sessions you started
+  read-only yourself; `u` won't reopen one it can't keep read-only. A read-only session's
+  card says so, and `--json` has `read_only` for each session.
+- Prompts can be up to 120 KB. One too long to give tmux in a single line is passed through
+  a file only you can read in `~/.cache/caseback/ask/`, deleted once read. A larger prompt
+  is refused, never cut short.
+- For adapters: `start_with(prompt=..., read_only=...)` with `accepts_prompt` and
+  `supports_read_only`, `read_only_args()`, `Session.read_only`, `Activity.last_response`
+  and `last_error` (set with `Activity.set_response()`), and `clean_prompt()`,
+  `prompt_too_large()` and `MAX_PROMPT_BYTES` in `caseback.agents.base`.
+
+### Changed
+
+- Pasting into `/`, the `n` and `r` lists, or the `a` and `H` box types the text, rather than
+  each character acting as a key; a line break becomes a space. `Esc` ends a paste whose end
+  never arrived.
+- `caseback agents --help` says what it does, rather than printing the list.
+- `--demo` has a Codex CLI agent too, so it shows all three agents caseback reads, and
+  their limits side by side.
+- The README covers routing, `caseback ask`, read-only sessions and what caseback runs for
+  them, and its demo shows all three agents and `H` choosing between Codex CLI and
+  Antigravity CLI by usage left. The adapter guide covers prompts and read-only starts.
+
+### Fixed
+
+- On Claude Code 2.1.341, a session in plan mode waiting for you to approve its plan showed
+  as *needs permission*: Claude Code now records that request only once it's answered.
+  caseback reads the plan it has just written instead, so the card says *plan to approve*
+  with the plan's title again.
+- A Codex session's last reply no longer includes what it said on the way to its answer,
+  and one whose turn was stopped (a command it asked for declined, or Esc) has none.
+- Sessions caseback starts in tmux get your `PATH`, so an agent installed with a version
+  manager (nvm, say) starts even in a tmux server started from somewhere else.
+- A folder with `#` in its name is started in as itself: tmux read the name as a format, so
+  `notes#Work` started somewhere else.
+- A process anywhere on the machine whose arguments weren't UTF-8 made every Codex and
+  Antigravity CLI session disappear; a file name that wasn't UTF-8 could print an error over
+  the live view.
+- A time no clock can show, or a number JSON can't hold, in an agent's file (a reset time in
+  milliseconds, say) no longer stops the live view, `--once` or `--json`.
+- `Ctrl-Z` gives the terminal back as it was, and `fg` brings the live view back.
+- An agent that couldn't be loaded (`-a` with a typo), or whose limits couldn't be read, no
+  longer stops caseback keeping track of sessions for `u`.
+- When `lsof` failed, a running Codex or agy session looked new, and `R` started a blank one
+  instead of resuming it. An agy session whose summary wasn't written yet was restarted
+  blank too.
+- A Claude Code session file left by a crash or a reboot, whose process id another program
+  now has, no longer shows as a running session.
+- Claude Code sub-agents' output tokens were counted about twice.
+- An interrupt (`[Request interrupted by user]`) or a compaction's summary no longer shows as
+  your last prompt.
+- `agy usage` that fails (logged out, offline) is no longer run again on every refresh, and
+  `agy login`, `logout`, `update` and `plugin` no longer count as sessions.
+- When starting a session from outside tmux moves caseback into tmux, it keeps the *done*
+  marks it hadn't saved yet, and a pane waiting for a restart to finish there no longer
+  stays open after the session in it ends.
+- caseback reopened in tmux keeps your `PATH` and `XDG_CONFIG_HOME`.
+
 ## [0.8.0] - 2026-12-10
 
 ### Added
@@ -317,7 +409,8 @@ First release.
 - `--once` and `--json` snapshots, and a `--demo` mode with made-up sessions.
 - Keyboard navigation, a details view, and opening a session's folder.
 
-[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/perpetual-software/caseback/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/perpetual-software/caseback/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/perpetual-software/caseback/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/perpetual-software/caseback/compare/v0.5.0...v0.6.0

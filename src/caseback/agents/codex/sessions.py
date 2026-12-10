@@ -89,10 +89,11 @@ class Invocation:
     elsewhere: bool = False  # its folder, or the server it uses, isn't the process's
     remote: bool = False  # it uses another server (--remote): nothing here is its own
     one_off: bool = False  # --help, --version
+    read_only: bool = False  # started with `--sandbox read-only`
 
 
 def invocation(argv: list[str] | tuple[str, ...]) -> Invocation:
-    verb, target, elsewhere, remote, one_off = None, "", False, False, False
+    verb, target, elsewhere, remote, one_off, read_only = None, "", False, False, False, False
     args = iter(argv[1:])
     for arg in args:
         if arg == "--":
@@ -102,8 +103,11 @@ def invocation(argv: list[str] | tuple[str, ...]) -> Invocation:
             one_off = one_off or name in ONE_OFF_FLAGS
             elsewhere = elsewhere or name in ELSEWHERE_OPTIONS
             remote = remote or name == "--remote"
-            if name in VALUE_OPTIONS and "=" not in arg:
-                next(args, None)
+            value = arg.split("=", 1)[1] if "=" in arg else None
+            if name in VALUE_OPTIONS and value is None:
+                value = next(args, None)
+            if name in ("-s", "--sandbox"):
+                read_only = value == "read-only"  # the last one given wins
             continue
         if verb is None:
             if arg not in SUBCOMMANDS and arg not in ("resume", "fork"):
@@ -111,7 +115,7 @@ def invocation(argv: list[str] | tuple[str, ...]) -> Invocation:
             verb = arg
         elif not target:
             target = arg
-    return Invocation(verb or "", target, elsewhere, remote, one_off)
+    return Invocation(verb or "", target, elsewhere, remote, one_off, read_only)
 
 
 def is_session(argv: list[str]) -> bool:
@@ -378,7 +382,7 @@ class SessionReader:
             known = Known.GUESSED
         elif claim and claim.known is Known.HELD and len(ids) == 1 and not rollouts and plain:
             cid, known = ids[0], Known.FRESH  # a new `codex`: its file comes with your first prompt
-        elif not claim and plain and not self._unclaimed:
+        elif not claim and plain and not self._unclaimed and p.read:
             cid, known = "", Known.FRESH  # its server hasn't begun its conversation yet
         else:
             # no conversation of its own read yet (a fork, say), a sub-agent's read before
@@ -399,6 +403,8 @@ class SessionReader:
             status_since=p.started_at,
             version=root.meta.version if root else "",
             title=self.names.get().get(cid, "") or (root.title if root else ""),
+            # as started (`--sandbox read-only`), or as Codex says it runs (`-c`, a profile)
+            read_only=how.read_only or (root is not None and root.sandbox == "read-only"),
         )
         self._known[session.key] = known
         if known is Known.UNKNOWN:
