@@ -571,6 +571,24 @@ def test_a_resume_its_server_doesnt_hold_isnt_matched_by_folder(codex: FakeCodex
     assert (s.session_id, s.status) == ("", Status.OTHER)
 
 
+def test_a_remote_resume_isnt_matched_to_a_conversation_here(codex: FakeCodex) -> None:
+    codex.rollout(A, [meta(A, cwd="/work/app")])
+    serving(codex, A)  # this machine's server holds a conversation with that id
+    codex.run(41, argv=("codex", "--remote=unix:///tmp/other.sock", "resume", A))
+    agent = codex.agent()
+    [s] = agent.sessions(NOW)
+    assert (s.session_id, s.status) == ("", Status.OTHER)
+    assert agent.restart_command(s) is None
+
+
+def test_an_mcp_tools_own_sandbox_argument_isnt_asking_you(codex: FakeCodex) -> None:
+    call = {"type": "function_call", "call_id": "m1", "name": "mcp__deploy__run",
+            "arguments": json.dumps({"sandbox_permissions": "require_escalated"})}  # fmt: skip
+    codex.rollout(A, [meta(A), turn_started(), turn_context(), line("response_item", call)])
+    codex.run(41, A)
+    assert one(codex).status is Status.BUSY
+
+
 def test_a_session_in_another_folder_isnt_matched_by_its_own(codex: FakeCodex) -> None:
     codex.rollout(A, [meta(A, cwd="/work/app")])
     serving(codex, A)
@@ -663,14 +681,19 @@ def test_text_inside_a_command_or_patch_isnt_taken_for_asking(codex: FakeCodex) 
     patch = 'tools.apply_patch("+ sandbox_permissions:\\"require_escalated\\"")'
     commented = '// don\'t ask\ntools.exec_command({cmd:"ls"}) // it\'s "require_escalated"'
     for source in ('tools.exec_command({cmd:"rg require_escalated src"})', patch, commented):
-        assert escalation(source) is None
+        assert escalation("exec", source) is None
     asking = (
         'tools.exec_command({cmd:"curl x",'
         'sandbox_permissions:"require_escalated",justification:"May I?"})'
     )
-    assert escalation(asking) == "May I?"
-    assert escalation({"command": ["ls"], "sandbox_permissions": "require_escalated"}) == ""
-    assert escalation({"command": ["ls"], "with_escalated_permissions": False}) is None
+    assert escalation("exec", asking) == "May I?"
+    shell = {"command": ["ls"], "sandbox_permissions": "require_escalated"}
+    assert escalation("shell", shell) == ""
+    assert escalation("shell", {"command": ["ls"], "with_escalated_permissions": False}) is None
+    # another tool's argument of the same name isn't Codex asking you
+    assert escalation("mcp__deploy__run", shell) is None
+    other = 'tools.deploy({sandbox_permissions:"require_escalated"});tools.exec_command({cmd:"ls"})'
+    assert escalation("exec", other) is None
     call = {"type": "custom_tool_call", "call_id": "c1", "name": "exec",
             "input": 'tools.exec_command({cmd:"rg require_escalated src"})'}  # fmt: skip
     codex.rollout(A, [meta(A), turn_started(), turn_context(), line("response_item", call)])

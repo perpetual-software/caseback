@@ -73,11 +73,12 @@ class Invocation:
     verb: str = ""  # its subcommand; "" for `codex`, perhaps with a prompt
     target: str = ""  # the first argument after the subcommand: `resume <id>`'s id
     elsewhere: bool = False  # its folder, or the server it uses, isn't the process's
+    remote: bool = False  # it uses another server (--remote): nothing here is its own
     one_off: bool = False  # --help, --version
 
 
 def invocation(argv: list[str] | tuple[str, ...]) -> Invocation:
-    verb, target, elsewhere, one_off = None, "", False, False
+    verb, target, elsewhere, remote, one_off = None, "", False, False, False
     args = iter(argv[1:])
     for arg in args:
         if arg == "--":
@@ -86,6 +87,7 @@ def invocation(argv: list[str] | tuple[str, ...]) -> Invocation:
             name = arg.split("=", 1)[0]
             one_off = one_off or name in ONE_OFF_FLAGS
             elsewhere = elsewhere or name in ELSEWHERE_OPTIONS
+            remote = remote or name == "--remote"
             if name in VALUE_OPTIONS and "=" not in arg:
                 next(args, None)
             continue
@@ -95,7 +97,7 @@ def invocation(argv: list[str] | tuple[str, ...]) -> Invocation:
             verb = arg
         elif not target:
             target = arg
-    return Invocation(verb or "", target, elsewhere, one_off)
+    return Invocation(verb or "", target, elsewhere, remote, one_off)
 
 
 def is_session(argv: list[str]) -> bool:
@@ -305,7 +307,8 @@ class SessionReader:
         asked = {p.pid: invocation(p.argv) for p in waiting}
         for p in waiting:
             how = asked[p.pid]
-            if how.verb == "resume" and how.target in free:  # `codex resume <id>` says which
+            # `codex resume <id>` says which, if it's this machine's server it resumed on
+            if how.verb == "resume" and how.target in free and not how.remote:
                 out[p.pid] = Claim(self._family(how.target, metas), Known.HELD)
                 del free[how.target]
         for p in waiting:  # otherwise, the only one in its folder; never for a fork, a

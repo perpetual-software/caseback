@@ -49,7 +49,8 @@ _TURN_ENDS = frozenset({"task_complete", "turn_aborted"})
 _STRING = r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'|`(?:[^`\\]|\\.)*`'
 _JS_FIELD = re.compile(
     rf'(?P<key>[A-Za-z_$][\w$]*|"[A-Za-z_]\w*")\s*:\s*(?P<value>{_STRING}|true|false)'
-    rf"|//[^\n]*|/\*.*?\*/|{_STRING}",  # comments and strings are skipped whole
+    rf"|//[^\n]*|/\*.*?\*/|{_STRING}"  # comments and strings are skipped whole
+    r"|\btools\.(?P<tool>[\w$]+)\s*\(",  # which tool the fields after it are for
     re.S,
 )
 _ESCALATING = frozenset(
@@ -72,17 +73,21 @@ class Meta:
     started_at: float = 0.0
 
 
-def script_fields(script: str) -> list[tuple[str, object]]:
-    """The `key: value` pairs an `exec` script writes, with string and boolean values,
-    in order; anything inside a string is part of that string."""
-    out: list[tuple[str, object]] = []
+def script_fields(script: str) -> list[tuple[str, str, object]]:
+    """The `key: value` pairs an `exec` script writes, with string and boolean values, in
+    order, each with the tool it was last seen calling (`tools.exec_command(`); anything
+    inside a string is part of that string."""
+    out: list[tuple[str, str, object]] = []
+    tool = ""
     for m in _JS_FIELD.finditer(script):
+        if m.group("tool") is not None:
+            tool = m.group("tool")
         if m.group("key") is None:
-            continue  # a string or comment on its own
+            continue  # a string, comment or call on its own
         key, raw = m.group("key").strip('"'), m.group("value")
         value: object = raw == "true" if raw in ("true", "false") else _js_string(raw)
         if value is not None:
-            out.append((key, value))
+            out.append((tool, key, value))
     return out
 
 
@@ -100,18 +105,19 @@ def scripted_commands(script: str) -> list[str]:
     """The shell commands an `exec` script runs, as far as can be read from it."""
     return [
         " ".join(value.split())
-        for key, value in script_fields(script)
+        for _, key, value in script_fields(script)
         if key == "cmd" and isinstance(value, str) and value.strip()
     ]
 
 
-def escalation(args: object) -> str | None:
-    """Why a call asks to run outside the sandbox ("" if it doesn't say), or None if it
-    doesn't ask: Codex asks you before running such a call."""
-    if isinstance(args, dict):
+def escalation(name: str, args: object) -> str | None:
+    """Why a shell call asks to run outside the sandbox ("" if it doesn't say), or None if
+    it doesn't ask: Codex asks you before running such a command. Other tools' arguments,
+    even ones named the same, aren't Codex's to ask about."""
+    if isinstance(args, dict) and name in _SHELL_TOOLS:
         fields = list(args.items())
-    elif isinstance(args, str):
-        fields = script_fields(args)
+    elif isinstance(args, str) and name == "exec":
+        fields = [(k, v) for tool, k, v in script_fields(args) if tool in _SHELL_TOOLS]
     else:
         return None
     asks, why = False, ""
@@ -362,7 +368,7 @@ class Rollout:
         text = args if isinstance(args, str) else json.dumps(args)
         if call_id:
             self._pending[call_id] = summary
-            why = escalation(args)
+            why = escalation(name, args)
             if why is not None:
                 self._asks[call_id] = " ".join(why.split())
             if name in _SHELL_TOOLS:
