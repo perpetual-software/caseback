@@ -70,3 +70,67 @@ def test_a_card_uses_the_window_claude_code_reported(
     [s] = agent.sessions(NOW)
     assert s.activity is not None
     assert s.activity.context_window == 1_000_000
+
+
+def reading(used: int, percent: float, size: int = 1_000_000) -> dict[str, object]:
+    """A status-line payload part way through a session (2.1.336+: percent of where it
+    compacts)."""
+    return {
+        "session_id": SID,
+        "context_window": {
+            "context_window_size": size,
+            "total_input_tokens": used,
+            "used_percentage": percent,
+        },
+    }
+
+
+def test_where_a_session_compacts_is_worked_out_once_it_can_be(isolated_cache: Path) -> None:
+    windows.save(reading(40_000, 10))  # 10%: a whole percent leaves it 5% either way
+    assert windows.compacts_at(SID) == 0
+    windows.save(reading(148_000, 37))  # 400k, as Claude Code compacts a 1M model
+    assert (windows.load(SID), windows.compacts_at(SID)) == (1_000_000, 400_000)
+    windows.save(reading(30_000, 8))  # after compacting: too little to tell, kept
+    assert windows.compacts_at(SID) == 400_000
+    windows.save(reading(250_000, 25))  # auto-compact turned off: 250k is 25% of 1M
+    assert windows.compacts_at(SID) == 0  # compacts at the window: measured against it
+    windows.save(reading(150_000, 30))  # /autocompact 500k
+    assert windows.compacts_at(SID) == 500_000
+    windows.save(reading(98_000, 49, size=200_000))  # /model to a 200k one: at its window
+    assert (windows.load(SID), windows.compacts_at(SID)) == (200_000, 0)
+
+
+def test_the_closest_estimate_is_kept(isolated_cache: Path) -> None:
+    windows.save(reading(80_000, 21))  # 381k, rounded to 380k
+    assert windows.compacts_at(SID) == 380_000
+    windows.save(reading(300_000, 75))  # fuller, so closer: 400k
+    assert windows.compacts_at(SID) == 400_000
+    windows.save(reading(84_000, 21))  # emptier again (400k, roughly): not taken
+    assert windows.compacts_at(SID) == 400_000
+
+
+def test_older_files_and_odd_readings(isolated_cache: Path) -> None:
+    windows.folder().mkdir(parents=True)
+    (windows.folder() / SID).write_text("1000000")  # saved by caseback 0.6
+    assert (windows.load(SID), windows.compacts_at(SID)) == (1_000_000, 0)
+    for used, percent in ((-5, 40), (100_000, 0), (100_000, 140), (100_000, True)):
+        windows.save(reading(used, percent))
+        assert windows.compacts_at(SID) == 0
+    (windows.folder() / SID).write_text("1000000 2000000 50")  # past the window: ignored
+    assert windows.compacts_at(SID) == 0
+
+
+def test_a_card_measures_context_against_where_it_compacts(
+    fake_claude: FakeClaude, isolated_cache: Path
+) -> None:
+    from caseback.ui.view import window_for
+
+    fake_claude.session(101, SID, "/work/app", status="busy")
+    fake_claude.transcript("/work/app", SID, [{"type": "ai-title", "aiTitle": "Ship it"}])
+    agent = ClaudeCode(AgentOptions(), root=fake_claude.root, is_alive=fake_claude.is_alive)
+    windows.save(reading(148_000, 37))
+    [s] = agent.sessions(NOW)
+    assert s.activity is not None
+    assert (s.activity.context_window, s.activity.compacts_at) == (1_000_000, 400_000)
+    assert window_for(s.activity, 0) == 400_000  # as Claude Code's own /context
+    assert window_for(s.activity, 2_000_000) == 2_000_000  # --window still decides

@@ -9,10 +9,22 @@ import pytest
 from caseback import __version__, demo
 from caseback.collect import gather
 from caseback.demo import DemoAgent
-from caseback.model import Event, LimitWindow, Session, Snapshot, Status, UsageLimits, WaitReason
+from caseback.gitdiff import Changes
+from caseback.model import (
+    Activity,
+    Event,
+    LimitWindow,
+    Session,
+    Snapshot,
+    Status,
+    SubAgent,
+    UsageLimits,
+    WaitReason,
+    quiet_since,
+)
 from caseback.ui import theme as t
 from caseback.ui.text import Painter, width
-from caseback.ui.view import Context, build, render
+from caseback.ui.view import Context, build, render, runs_out_at, window_length
 
 from conftest import NOW, SnapshotCheck
 
@@ -358,3 +370,98 @@ def test_old_agy_limits_with_four_windows_say_so_in_narrow_panes() -> None:
         assert "3h00m" in row, (cells, row)
         assert width(row) <= cells
         assert "claude/gpt week" in row or "…" in row  # a window left out says so
+
+
+def test_window_lengths_come_from_their_labels() -> None:
+    assert window_length("5h") == 5 * 3600
+    assert window_length("week") == 7 * 86400
+    assert window_length("gemini 5h") == 5 * 3600
+    assert window_length("2w") == 14 * 86400
+    assert window_length("90m") == 90 * 60
+    assert window_length("?") == window_length("monthly") == 0
+
+
+def test_a_limit_used_faster_than_its_window_goes_says_when_it_runs_out() -> None:
+    week = 7 * 86400
+    started = NOW - 2 * 86400
+    ahead = LimitWindow("week", 50.0, started + week)  # half used, 2 of 7 days gone
+    assert runs_out_at(ahead, NOW, NOW) == started + 4 * 86400
+    early_days = LimitWindow("week", 40.0, started + week)  # ahead, but under half used
+    assert runs_out_at(early_days, NOW, NOW) == 0
+    on_pace = LimitWindow("week", 25.0, started + week)
+    assert runs_out_at(on_pace, NOW, NOW) == 0  # lasts the week
+    just = LimitWindow("week", 30.0, started + week)  # out 6h40m short: too close to say
+    assert runs_out_at(just, NOW, NOW) == 0
+    early = LimitWindow("5h", 20.0, NOW + 4.8 * 3600)  # 12 minutes in: too soon to say
+    assert runs_out_at(early, NOW, NOW) == 0
+    assert runs_out_at(LimitWindow("?", 90.0, NOW + 60), NOW, NOW) == 0
+    assert runs_out_at(LimitWindow("week", 100.0, started + week), NOW, NOW) == 0
+
+
+def _busy(last_written: float, **activity: object) -> Session:
+    a = Activity(last_written=last_written, last_action="Bash: make test", **activity)  # type: ignore[arg-type]
+    return Session("demo", "Demo", "s1", 1, "/w", Status.BUSY, "busy", True, NOW - 3600,
+                   NOW - 900, activity=a)  # fmt: skip
+
+
+def test_a_busy_session_that_has_written_nothing_for_a_while_is_quiet() -> None:
+    assert quiet_since(_busy(NOW - 400), NOW) == NOW - 400
+    assert quiet_since(_busy(NOW - 60), NOW) == 0  # not long enough
+    assert quiet_since(_busy(NOW - 400, waiting_on="Bash: make test"), NOW) == 0  # a tool runs
+    idle = replace(_busy(NOW - 400), status=Status.IDLE)
+    assert quiet_since(idle, NOW) == 0
+    # its sub-agents' writing counts; one caseback can't see might be working
+    working = SubAgent(last_active=NOW - 30)
+    assert quiet_since(_busy(NOW - 400, agents_running=1, subagents=[working]), NOW) == 0
+    assert quiet_since(_busy(NOW - 400, agents_running=2, subagents=[]), NOW) == 0
+    stalled = SubAgent(last_active=NOW - 350)
+    assert quiet_since(_busy(NOW - 400, agents_running=1, subagents=[stalled]), NOW) == NOW - 350
+
+
+def test_a_quiet_session_says_so_on_its_card() -> None:
+    snap = Snapshot(NOW, sessions=[_busy(NOW - 7 * 60)])
+    text = render(snap, Context(now=NOW, width=100, home="/w", painter=Painter(color=False)))
+    assert "… quiet 7m00s  nothing written since: thinking, waiting on its API, or stuck" in text
+
+
+CTX100 = Context(now=NOW, width=100, home="/w", painter=Painter(color=False))
+
+
+def test_a_busy_session_failing_the_same_call_again_and_again_says_so() -> None:
+    s = _busy(NOW - 10)
+    assert s.activity is not None
+    for at in (NOW - 400, NOW - 200, NOW - 20):
+        s.activity.failed(at, "Bash: make test")
+    text = render(Snapshot(NOW, sessions=[s]), CTX100)
+    assert "✗ failed 3× in 10m  Bash: make test" in text
+    idle = replace(s, status=Status.IDLE)
+    text = render(Snapshot(NOW, sessions=[idle]), CTX100)
+    assert "failed 3×" not in text  # over: it stopped
+
+
+def test_cards_count_down_a_warm_prompt_cache_and_count_compactions() -> None:
+    s = replace(_busy(NOW - 10), status=Status.IDLE)
+    assert s.activity is not None
+    s.activity.cache_expires_at = NOW + 42 * 60
+    s.activity.compactions = 2
+    s.activity.context_tokens = s.activity.peak_context_tokens = 74_000
+    text = render(Snapshot(NOW, sessions=[s]), CTX100)
+    assert "cache warm 42m00s" in text
+    assert "⇣2" in text
+    s.activity.cache_expires_at = NOW - 1
+    assert "cache warm" not in render(Snapshot(NOW, sessions=[s]), CTX100)
+
+
+def test_details_say_what_is_uncommitted_and_each_edited_files_lines() -> None:
+    s = replace(_busy(NOW - 10), status=Status.IDLE, cwd="/w/app")
+    assert s.activity is not None
+    s.activity.files = {"/w/app/old.py": NOW - 90, "/w/app/b.py": NOW - 60, "/w/app/a.py": NOW - 30}
+    changes = Changes({"a.py": (12, 3), "c.py": (1, 1)}, ("b.py",))
+    ctx = replace(CTX100, expanded={s.key}, changes={"/w/app": changes})
+    text = render(Snapshot(NOW, sessions=[s]), ctx)
+    assert "uncommitted  2 files  +13 −4  ·  1 new" in text
+    assert "✎ a.py  +12 −3" in text
+    assert "✎ b.py  new" in text
+    assert re.search(r"✎ old\.py +│", text)  # not in the diff: nothing said about it
+    clean = replace(ctx, changes={"/w/app": Changes()})
+    assert "nothing uncommitted" in render(Snapshot(NOW, sessions=[s]), clean)

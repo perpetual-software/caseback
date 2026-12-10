@@ -30,7 +30,16 @@ from pathlib import Path
 
 from caseback.agents import locked
 from caseback.agents.base import AgentOptions
-from caseback.agents.codex.rollout import Meta, Rollout, read_meta
+from caseback.agents.codex.rollout import (
+    COMPRESSED,
+    READ_ERRORS,
+    Meta,
+    Rollout,
+    is_compressed,
+    open_rollout,
+    read_meta,
+    reads_compressed,
+)
 from caseback.agents.io import parse_timestamp
 from caseback.agents.locked import Found, Process
 from caseback.model import Conversation, LimitWindow, Session, Status, WaitReason
@@ -66,6 +75,7 @@ MAX_EXITED = 20
 FIND_AGAIN_SECONDS = 10  # how often to look again for a rollout not written yet
 LIMIT_FILES = 5  # how many of the newest rollouts to look in for the plan's limits
 TAIL_BYTES = 256 * 1024
+FIRST_PROMPT_LINES = 2000  # how far into a compressed rollout to look for the first prompt
 
 Finder = Callable[[Path], Found]
 
@@ -125,22 +135,26 @@ def find(lock_dir: Path) -> Found:
     )
 
 
-def rollout_files(root: Path) -> list[Path]:
-    """Every rollout, newest first by when it began (their names start with that)."""
+def rollout_files(root: Path, *, compressed: bool = False) -> list[Path]:
+    """Every rollout, newest first by when it began (their names start with that), and
+    with `compressed`, the ones Codex has compressed too, where Python can read them."""
+    patterns = ["rollout-*.jsonl"]
+    if compressed and reads_compressed():
+        patterns.append(f"rollout-*.jsonl{COMPRESSED}")
     out: list[Path] = []
     for day in _newest_first(root / "sessions", 3):
         try:
-            out += sorted(day.glob("rollout-*.jsonl"), reverse=True)
+            out += sorted((p for pattern in patterns for p in day.glob(pattern)), reverse=True)
         except OSError:
             continue
     return out
 
 
-def by_last_activity(root: Path) -> list[tuple[float, Path]]:
+def by_last_activity(root: Path, *, compressed: bool = False) -> list[tuple[float, Path]]:
     """Every rollout with when it last changed, most recent first: a conversation begun
     long ago and picked up again today belongs near the top."""
     out: list[tuple[float, Path]] = []
-    for path in rollout_files(root):
+    for path in rollout_files(root, compressed=compressed):
         try:
             out.append((path.stat().st_mtime, path))
         except OSError:
@@ -474,12 +488,16 @@ class SessionReader:
     def recent(self, limit: int) -> list[Conversation]:
         names = self.names.get()
         out: list[Conversation] = []
-        for modified, path in by_last_activity(self.root):
+        seen: set[str] = set()  # a rollout being compressed, or back, is briefly both
+        for modified, path in by_last_activity(self.root, compressed=True):
             if len(out) >= limit:
                 break
             meta = read_meta(path)
             if not CONVERSATION_ID.fullmatch(meta.conversation_id) or not is_root(meta):
                 continue
+            if meta.conversation_id in seen:
+                continue
+            seen.add(meta.conversation_id)
             if not meta.cwd:
                 continue
             title = names.get(meta.conversation_id) or _first_prompt(path) or "(untitled)"
@@ -517,7 +535,17 @@ def _limits_at_end(path: Path) -> tuple[tuple[LimitWindow, ...], float]:
 def _first_prompt(path: Path) -> str:
     """The first thing you asked, for a conversation Codex hasn't named."""
     r = Rollout(path)
-    r.update(time.time())
+    if not is_compressed(path):
+        r.update(time.time())
+        return r.title
+    try:  # read from the start, only until it's found
+        with open_rollout(path) as fh:
+            for n, raw in enumerate(fh):
+                r.feed([raw])
+                if r.title or n >= FIRST_PROMPT_LINES:
+                    break
+    except READ_ERRORS:
+        pass
     return r.title
 
 

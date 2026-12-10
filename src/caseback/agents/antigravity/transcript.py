@@ -100,6 +100,7 @@ class Transcript:
     def _ingest(self, d: Record) -> None:
         kind = d.get("type")
         ts = parse_timestamp(d.get("created_at")) if d.get("created_at") else 0.0
+        self.activity.last_written = max(self.activity.last_written, ts)
         if kind == "USER_INPUT":
             self._prompt(d, ts)
         elif kind == "PLANNER_RESPONSE":
@@ -111,7 +112,7 @@ class Transcript:
             content = str(d.get("content") or "")
             match = _EXIT_CODE.search(content)
             if (match and match.group(1) != "0") or d.get("status") in ("ERROR", "FAILED"):
-                self.activity.errors += 1
+                self.activity.failed(ts, summary)
                 detail = match.group(0) if match else summary
                 self._event(ts, "error", f"{tool_name}: {detail}")
 

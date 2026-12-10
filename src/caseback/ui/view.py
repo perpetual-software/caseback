@@ -9,19 +9,23 @@ agent and the snapshot tests stable.
 
 from __future__ import annotations
 
+import re
 from collections import Counter
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, tzinfo
 
 from caseback import __version__
+from caseback.gitdiff import Changes
 from caseback.model import (
     Activity,
+    LimitWindow,
     Session,
     Snapshot,
     Status,
     UsageLimits,
     WaitReason,
+    quiet_since,
     sort_sessions,
 )
 from caseback.ui import theme as t
@@ -68,6 +72,7 @@ class Context:
     animate: bool = True  # animate busy spinners
     filter_text: str = ""  # active live filter, shown in the header
     order_held: bool = False  # subtle cue that auto-sorting is paused while browsing
+    changes: Mapping[str, Changes | None] = field(default_factory=dict)  # folder -> uncommitted
 
     def clock(self, ts: float, fmt: str) -> str:
         return datetime.fromtimestamp(ts, self.tz).strftime(fmt)
@@ -130,11 +135,15 @@ def brand(text: str, painter: Painter) -> str:
 
 
 def window_for(activity: Activity, configured: int) -> int:
-    """The context window to measure against: the user's (--window), the agent's own
-    if it reports one (Codex CLI records it; Claude Code reports it through caseback's
-    status line), else a guess: Gemini models and anything past 200k get 1M, the rest 200k."""
+    """The context window to measure against: the user's (--window), where the agent
+    compacts it if that's known and sooner (as Claude Code's own `/context` measures), the
+    agent's own window if it reports one (Codex CLI records it; Claude Code reports it
+    through caseback's status line), else a guess: Gemini models and anything past 200k
+    get 1M, the rest 200k."""
     if configured > 0:
         return configured
+    if activity.compacts_at > 0:
+        return activity.compacts_at
     if activity.context_window > 0:
         return activity.context_window
     big = activity.peak_context_tokens > 200_000 or activity.model_id.lower().startswith("gemini")
@@ -250,6 +259,9 @@ def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
     if s.started_at:
         meta += [("  up ", t.MUTED), (duration(ctx.now - s.started_at), t.TEXT)]
     meta += _update_segs(s)
+    if a and s.status is not Status.BUSY and a.cache_expires_at > ctx.now:
+        left = a.cache_expires_at - ctx.now
+        meta += [("  cache warm ", t.MUTED), (duration(left), t.WARN if left < 300 else t.OK)]
     rows: list[Row] = [meta]
 
     if a is None:
@@ -270,13 +282,16 @@ def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
     if a.peak_context_tokens:
         window = window_for(a, ctx.context_window)
         if window:
-            reserved = (spark_cells + 30) if spark else 20
+            compacted = f"⇣{a.compactions} " if a.compactions else ""
+            reserved = (spark_cells + 30 if spark else 20) + len(compacted)
             gauge_cells = max(inner - reserved, 8)
             ctx_row: list[Seg] = [
                 ("ctx ", t.MUTED),
                 *gauge(a.context_tokens / window, gauge_cells),
                 (f" {tokens(a.context_tokens)}/{tokens(window)}".ljust(12), t.TEXT),
             ]
+            if compacted:
+                ctx_row.append((compacted, t.MUTED))
             if spark:
                 ctx_row += [("   ", ""), *spark]
             rows.append(ctx_row)
@@ -316,6 +331,21 @@ def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
             rows.append([("↳ ", colour), (turn, t.bold(colour)), (clean(a.last_action), t.TEXT)])
         else:
             rows.append([("↳ ", colour), (clean(a.last_action), t.MUTED)])
+
+    call, times = a.failing_again(ctx.now) if s.status is Status.BUSY else ("", 0)
+    if call:
+        rows.append(Flex([
+            ("✗ ", t.BAD), (f"failed {times}× in 10m", t.bold(t.BAD)), (f"  {clean(call)}", t.TEXT),
+        ], 2))  # fmt: skip
+
+    quiet = quiet_since(s, ctx.now)
+    if quiet:
+        rows.append([
+            ("… ", t.WARN), (f"quiet {duration(ctx.now - quiet)}", t.bold(t.WARN)),
+            ("  nothing written since: thinking, waiting on its API, or stuck", t.MUTED),
+        ])  # fmt: skip
+
+    rows += _subagent_rows(a, ctx)
 
     resting = s.status in (Status.IDLE, Status.WAITING, Status.WATCHING, Status.EXITED)
     if resting and a.recap and a.recap_at >= a.last_turn_end - 1:
@@ -403,18 +433,79 @@ def _waiting_row(s: Session, waiting_on: str, colour: str, last_action: str = ""
     return row
 
 
+MAX_SUBAGENT_ROWS = 3
+
+
+def _subagent_rows(a: Activity, ctx: Context) -> list[Row]:
+    """A row for each running sub-agent: what kind it is, its model, how full its
+    context is, its tool calls, how long it has run, and what it was asked; past
+    three, how many more."""
+    rows: list[Row] = []
+    colour = t.STATUS_STYLE[Status.WAITING][0]
+    for sub in a.subagents[:MAX_SUBAGENT_ROWS]:
+        row: list[Seg] = [("⑂ ", colour)]
+        if sub.kind:
+            row.append((clean(sub.kind), t.bold(colour)))
+        details = [clean(sub.model)] if sub.model else []
+        if sub.context_tokens:
+            details.append(f"ctx {tokens(sub.context_tokens)}")
+        if sub.tool_calls:
+            details.append(f"⚙ {sub.tool_calls}")
+        if sub.started_at:
+            details.append(duration(ctx.now - sub.started_at))
+        if details:  # the figures first: the description is the one to cut short
+            row.append((("  " if sub.kind else "") + "  ".join(details), t.MUTED))
+        row.append(("  " + (clean(sub.description) or "sub-agent"), t.TEXT))
+        rows.append(row)
+    if len(a.subagents) > MAX_SUBAGENT_ROWS:
+        rows.append([("⑂ ", colour), (f"+{len(a.subagents) - MAX_SUBAGENT_ROWS} more", t.MUTED)])
+    return rows
+
+
+def _changes_row(changes: Changes) -> Row:
+    """What the folder has changed and not committed, all told."""
+    if not changes.files and not changes.new:
+        return [("nothing uncommitted", t.MUTED)]
+    n = len(changes.files)
+    row: Row = [("uncommitted  ", t.bold(t.MUTED))]
+    if n:
+        row += [
+            (f"{n} file{'s' if n != 1 else ''}  ", t.TEXT),
+            (f"+{changes.added}", t.OK), (" ", ""), (f"−{changes.removed}", t.BAD),
+        ]  # fmt: skip
+    if changes.new:
+        row.append((f"{'  ·  ' if n else ''}{len(changes.new)} new", t.TEXT))
+    return row
+
+
+def _file_change(changes: Changes, path: str) -> Row:
+    """An edited file's lines added and removed since the last commit."""
+    if path in changes.new:
+        return [("  new", t.OK)]
+    found = changes.files.get(path)
+    if found is None:  # committed, ignored, or outside the folder: git can't say here
+        return []
+    return [("  ", ""), (f"+{found[0]}", t.OK), (" ", ""), (f"−{found[1]}", t.BAD)]
+
+
 def is_done(s: Session, ctx: Context) -> bool:
     return s.status is Status.IDLE and s.key in ctx.done
 
 
 def _expanded_rows(s: Session, a: Activity, ctx: Context) -> list[Row]:
     rows: list[Row] = []
+    changes = ctx.changes.get(s.cwd)
+    if changes is not None:
+        rows += [[], _changes_row(changes)]
     if a.files:
         rows += [[], [("files, most recent first", t.bold(t.MUTED))]]
         inside = s.cwd.rstrip("/") + "/" if s.cwd else None
         for f in list(reversed(a.files))[:10]:
             shown = f.removeprefix(inside) if inside else f
-            rows.append([("    ✎ ", t.FILE), (short_home(shown, ctx.home), t.TEXT)])
+            row: Row = [("    ✎ ", t.FILE), (short_home(shown, ctx.home), t.TEXT)]
+            if changes is not None:
+                row += _file_change(changes, shown)
+            rows.append(row)
     rows += [[], [("recent", t.bold(t.MUTED))]]
     for event in reversed(a.recent):
         glyph, colour = t.EVENT_STYLE.get(event.kind, ("·", t.MUTED))
@@ -435,6 +526,38 @@ def _segs_width(segs: list[Seg]) -> int:
     return sum(width(text) for text, _ in segs)
 
 
+WINDOW_LENGTH = re.compile(r"(?:^|\s)(\d*)(m|h|d|w|week)$")
+UNIT_SECONDS = {"m": 60, "h": 3600, "d": 86400, "w": 7 * 86400, "week": 7 * 86400}
+PACE_FROM = 0.1  # how much of a window must have gone before its pace says anything
+PACE_USED = 50.0  # how much must be used before a forecast is worth showing
+PACE_MARGIN = 0.1  # how far before the reset, as part of the window, running out must be
+
+
+def window_length(label: str) -> float:
+    """A window's length from its label (`5h`, `week`, `gemini 5h`); 0 if it doesn't say."""
+    found = WINDOW_LENGTH.search(label)
+    if not found:
+        return 0.0
+    count = int(found[1]) if found[1] else (1 if found[2] == "week" else 0)
+    return float(count * UNIT_SECONDS[found[2]])
+
+
+def runs_out_at(w: LimitWindow, captured_at: float, now: float) -> float:
+    """When the window runs out if use goes on at its average pace since the window began,
+    if that is well before it resets and half of it is used; else 0. Only from the agent's
+    own percentage: how much of the window it has used, against how much of the window had
+    gone when it said so."""
+    length = window_length(w.label)
+    if not length or not w.resets_at or w.resets_at <= now or not 0 < w.used_percent < 100:
+        return 0.0
+    started = w.resets_at - length
+    gone = captured_at - started
+    if gone < PACE_FROM * length or w.used_percent < PACE_USED:
+        return 0.0
+    at = started + gone * 100 / w.used_percent
+    return at if now < at < w.resets_at - PACE_MARGIN * length else 0.0
+
+
 def _limit_window_segs(
     w_label: str,
     used_percent: float,
@@ -444,6 +567,7 @@ def _limit_window_segs(
     mode: str,
     label_w: int,
     pct_w: int,
+    runs_out: float = 0.0,
 ) -> list[Seg]:
     """One window cell in a usage-limits row (`full`, `medium`, or `tight`)."""
     pad_label = " " * max(label_w - width(w_label), 0)
@@ -467,10 +591,14 @@ def _limit_window_segs(
                 (_when(resets_at, ctx), t.TEXT),
                 (f" ({duration(resets_at - ctx.now)})", t.MUTED),
             ]
+        if runs_out:
+            segs.append((f"  ⚠ runs out ~{_when(runs_out, ctx)}", t.bold(t.WARN)))
     elif mode == "medium":
         segs.append((pct_text, pct_style))
         if resets_at:
             segs.append((f" ↻{duration(resets_at - ctx.now)}", t.MUTED))
+        if runs_out:
+            segs.append((f" ⚠out ~{_when(runs_out, ctx)}", t.bold(t.WARN)))
     else:
         segs.append((pct_text, pct_style))
     return segs
@@ -505,7 +633,7 @@ def _limits_rows(
         for i in range(max_cols)
     ]
 
-    def build_mode(mode: str) -> list[list[Seg]]:
+    def build_mode(mode: str, forecast: bool) -> list[list[Seg]]:
         gap = "   " if mode == "full" else "  "
         # First build every window cell so we know each column's width across all rows
         grid: list[list[list[Seg]]] = []
@@ -519,6 +647,7 @@ def _limits_rows(
                     mode=mode,
                     label_w=label_ws[i],
                     pct_w=pct_ws[i],
+                    runs_out=runs_out_at(w, lim.captured_at, ctx.now) if forecast else 0.0,
                 )
                 for i, w in enumerate(lim.windows)
             ]
@@ -564,8 +693,10 @@ def _limits_rows(
             rows.append(segs)
         return rows
 
-    for mode in ("full", "medium", "tight"):
-        built = build_mode(mode)
+    # the forecast gives way before the gauges and reset times do
+    for mode, forecast in (("full", True), ("full", False), ("medium", True), ("medium", False),
+                           ("tight", False)):  # fmt: skip
+        built = build_mode(mode, forecast)
         if max(_segs_width(r) for r in built) <= max_cells or mode == "tight":
             return built
     return []

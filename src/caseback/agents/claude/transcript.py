@@ -30,6 +30,7 @@ from caseback.agents.io import (
     prune_sparkline,
 )
 from caseback.model import Activity, Event, EventKind, Tokens
+from caseback.ui.text import tokens
 
 AGENT_TOOLS = frozenset({"Task", "Agent"})
 EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
@@ -128,6 +129,8 @@ class Transcript:
         self.activity = Activity()
         # tool_use id -> (tool name, what it waits on), for calls with no result yet
         self._pending: dict[str, tuple[str, str]] = {}
+        self.running_agents: dict[str, str] = {}  # running agent calls: tool id -> asked
+        self.background_calls: frozenset[str] = frozenset()
         # tool_use id -> (launched at, agent id), for background sub-agents still working
         self._background: dict[str, tuple[float, str]] = {}
         # message id -> usage already counted (Claude Code repeats it on every content block)
@@ -171,8 +174,14 @@ class Transcript:
             for at, _ in self._background.values()
             if at >= process_started and now - at < BACKGROUND_AGENT_TIMEOUT
         )
-        in_turn = sum(1 for name, _ in self._pending.values() if name in AGENT_TOOLS)
-        a.agents_running = in_turn + a.background_agents
+        in_turn = {k: s for k, (name, s) in self._pending.items() if name in AGENT_TOOLS}
+        a.agents_running = len(in_turn) + a.background_agents
+        background = {
+            tool_id: "" for tool_id, (at, _) in self._background.items()
+            if at >= process_started and now - at < BACKGROUND_AGENT_TIMEOUT
+        }  # fmt: skip
+        self.running_agents = {**in_turn, **background}  # background ones: ""
+        self.background_calls = frozenset(background)
         a.waiting_on = next(
             (s for name, s in reversed(self._pending.values()) if name not in AGENT_TOOLS), ""
         )
@@ -183,6 +192,7 @@ class Transcript:
         kind = d.get("type")
         ts = parse_timestamp(d["timestamp"]) if d.get("timestamp") else 0.0
         a = self.activity
+        a.last_written = max(a.last_written, ts)
         if kind == "ai-title":
             self.title = str(d.get("aiTitle") or "")
         elif kind == "custom-title":
@@ -212,6 +222,15 @@ class Transcript:
         if subtype == "turn_duration" and isinstance(d.get("durationMs"), int | float):
             a.turn_durations_ms.append(int(d["durationMs"]))
             a.last_turn_end = ts
+        elif subtype == "compact_boundary":
+            a.compactions += 1
+            meta = d.get("compactMetadata")
+            meta = meta if isinstance(meta, dict) else {}
+            before, after = meta.get("preTokens"), meta.get("postTokens")
+            how = "compacted" if meta.get("trigger") != "auto" else "compacted automatically"
+            if isinstance(before, int) and isinstance(after, int) and before > after > 0:
+                how += f": {tokens(before)} → {tokens(after)}"
+            self._event(ts, "compact", how)
         elif subtype == "away_summary" and d.get("content"):
             a.recap = _RECAP_SUFFIX.sub("", str(d["content"]))
             a.recap_at = ts
@@ -305,7 +324,7 @@ class Transcript:
                     found = _AGENT_ID.search(result)
                     self._background[tool_id] = (ts, found.group(1) if found else "")
             if block.get("is_error"):
-                a.errors += 1
+                a.failed(ts, tool[1] if tool and not side else "")
                 if not side:
                     label = short_tool(tool[0]) if tool else "tool"
                     self._event(ts, "error", f"{label}: {_text_of(block.get('content'))}")

@@ -53,6 +53,7 @@ EVENT_STYLE = {
     "said": ("◇", MUTED),
     "prompt": ("❯", ACCENT),
     "error": ("✗", ERROR),
+    "compact": ("⇣", MUTED),
 }
 
 # The Perpetual signature gradient, pink to indigo; 256-colour terminals get plain indigo.

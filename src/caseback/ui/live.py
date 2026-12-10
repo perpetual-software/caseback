@@ -28,17 +28,19 @@ import termios
 import threading
 import time
 import tty
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import FrameType
 from typing import Any
 
-from caseback.agents.process import pid_alive
+from caseback import gitdiff, restore
+from caseback.agents.io import lock_file, read_json, write_json_atomic
+from caseback.agents.process import memory, pid_alive
 from caseback.launch import Choice, Launcher
-from caseback.model import Session, Snapshot, Status, WaitReason
+from caseback.model import Session, Snapshot, Status, WaitReason, matches
 from caseback.ui import theme as t
-from caseback.ui.text import Painter, Seg, clean, short_home, width
+from caseback.ui.text import Painter, Seg, clean, short_home, size, width
 from caseback.ui.tmux import BACK_KEY_NAME, Pane, Start, Tmux, shell_line
 from caseback.ui.view import WAIT_LABELS, Context, Frame, build
 
@@ -75,6 +77,9 @@ Closer = Callable[[Session], "str | None"]  # ends a session; None once asked, e
 # the command that brings a session back, and the variables it keeps; None if none
 # how to start a session again (command, environment), why not, or None if its agent can't
 Restarter = Callable[[Session], "tuple[list[str], tuple[str, ...]] | str | None"]
+# how to start a session a restart ended again: (command, env names), or None
+Reopener = Callable[[restore.Kept], "tuple[list[str], tuple[str, ...]] | None"]
+CLOSE_IDLE = "\0idle"  # what D asks about, in place of a session's key
 CLOSE_WAIT_SECONDS = 8  # how long a closed session has to go before caseback says so
 Mover = Callable[[Start], bool]  # moves caseback into tmux with a session beside it
 
@@ -82,8 +87,9 @@ HELP_ROWS: tuple[tuple[str, str], ...] = (
     ("↑ ↓ / j k", "select session (← → / h l in 2-column view)"),
     ("PgUp / PgDn", "jump one screen of sessions up or down"),
     ("g / G", "go to the first or last session"),
+    ("Tab", "go to the next session that needs you (waiting or done)"),
     ("Enter", "jump into session (tmux), or toggle details"),
-    ("Space", "toggle session details (edited files, recent activity)"),
+    ("Space", "toggle session details (uncommitted, edited files, recent)"),
     ("Ctrl-\\", "return from a session; on caseback, widen or split again"),
     ("n / r", "new session (folder, agent, model, name), or resume one (tmux)"),
     ("→ ← in n", "open a folder, or go up; Ctrl-R for recent folders"),
@@ -91,6 +97,8 @@ HELP_ROWS: tuple[tuple[str, str], ...] = (
     ("/", "filter by title, folder, branch, agent, model or status"),
     ("o", "open the selected session's folder"),
     ("x", "clear all done marks"),
+    ("D", "close every idle session you've seen, after asking"),
+    ("u", "reopen the sessions a restart ended (tmux)"),
     ("X", "close the selected session (asks first; r brings it back)"),
     ("R", "restart the session, onto any newer version (tmux; asks first)"),
     ("Esc", "close details, filter or help; in n and r, go back or cancel"),
@@ -184,28 +192,14 @@ def _trim_word(text: str) -> str:
     return trimmed[: cut + 1] if cut >= 0 else ""
 
 
-def _matches_filter(session: Session, query: str) -> bool:
-    words = query.lower().split()
-    if not words:
-        return True
-    parts = [
-        session.label,
-        session.title,
-        session.cwd,
-        session.agent,
-        session.agent_name,
-        session.status.value,
-    ]
-    if session.activity is not None:
-        parts += [
-            session.activity.git_branch,
-            session.activity.model,
-            session.activity.last_prompt,
-            session.activity.last_action,
-            session.activity.waiting_on,
-        ]
-    haystack = " ".join(parts).lower()
-    return all(w in haystack for w in words)
+def load_marks(path: Path | None) -> set[str]:
+    """The done marks kept from the last run (each checked against the sessions on the
+    first look: only ones still idle stay marked)."""
+    data = read_json(path) if path is not None else None
+    marks = data.get("done") if isinstance(data, dict) else None
+    if not isinstance(marks, list):
+        return set()
+    return {m for m in marks if isinstance(m, str) and len(m) < 256}
 
 
 class LiveView:
@@ -225,11 +219,25 @@ class LiveView:
         animate: bool = True,
         close: Closer | None = None,
         restart: Restarter | None = None,
+        marks: Path | None = None,  # where done marks are kept between runs; None: not kept
+        running: Path | None = None,  # where running sessions are kept, to reopen after a restart
+        reopen: Reopener | None = None,
+        only_agents: Collection[str] | None = None,  # set by -a: preserve other agents' cache
+        git: bool = False,  # read open sessions' uncommitted changes with git
     ) -> None:
         self.load = load
+        self.marks = marks
+        self.running_file, self.reopen = running, reopen
+        self.only_agents = frozenset(only_agents) if only_agents is not None else None
+        self.git = gitdiff.Watcher() if git else None
+        self.saved = restore.load(running)  # the sessions last seen running, and any lost
+        self._lost_checked = False
         self.close = close  # None: closing sessions is off (--demo)
         self.restart = restart  # None: restarting sessions is off (--demo)
         self.pid_alive = pid_alive  # whether a session's process is still there
+        self.memory = memory  # each process's memory, for closing idle sessions together
+        self._idle: list[tuple[str, int, float]] = []  # D asked about: (key, pid, started)
+        self._idle_memory = 0
         self.confirming: str | None = None  # the session X or R asked about
         self.action = "close"  # what the question asks to do: "close" or "restart"
         self.restarting: dict[str, Restarting] = {}  # key -> the restart under way
@@ -246,7 +254,12 @@ class LiveView:
         self.flash = ""
         self.flash_until = 0.0
         self.snapshot = Snapshot(taken_at=0.0)
-        self.done: set[str] = set()  # finished while watched, not looked at since
+        self.done: set[str] = {
+            k for k in load_marks(marks) if self._in_scope(k.partition(":")[0])
+        }  # finished while watched, not looked at since
+        self._saved_marks = frozenset(self.done)
+        self.blurred = False  # the terminal says you've looked elsewhere
+        self.news: dict[str, str] = {}  # what happened while you weren't looking: key -> what
         self._last_status: dict[str, Status] = {}
         self.tmux = tmux
         self.jump_to: str | None = None  # set by a key, carried out by the main loop
@@ -346,11 +359,18 @@ class LiveView:
         self.done |= finished
         # a session you are in through tmux is being looked at
         self.done = {k for k in self.done if status.get(k) is Status.IDLE} - viewed
+        if not self.looking():
+            for k in finished - viewed:
+                self.news[k] = "finished"
+            for k in started_waiting - viewed:
+                self.news[k] = "needs you"
         self._last_status = status
+        self.save_marks()
+        self.keep_running(snap.taken_at)
         self.settle_in()
         self.tell_away((finished | started_waiting) - viewed)
         self._check_closing()
-        if self.confirming is not None and not any(
+        if self.confirming not in (None, CLOSE_IDLE) and not any(
             s.key == self.confirming and s.alive for s in self.sessions
         ):
             self.cancel_question("that session ended")
@@ -396,13 +416,165 @@ class LiveView:
             message = "caseback  " + "  ·  ".join(parts) + f"  ({self.back_key} to go back)"
             self.tmux.tell(self.away, message)
 
-    def back(self) -> None:
-        """You are back from a session: start again at whoever needs you most."""
+    def back(self, key: str | None = None) -> None:
+        """You are back from a session: it stays selected (the one you jumped to, or the
+        one beside caseback), among cards sorted afresh, whoever needs you most first."""
         self.cancel_question()  # asked before you went: ask again if you still want to
         self.away = None
-        self.selected, self.scroll = None, 0
-        self.hold_until = 0.0  # a fresh order, with whoever needs you most first
+        self.selected, self.scroll = key or self.beside(), 0  # gone: the top one
+        self.hold_until = 0.0
         self._dirty = True
+        self.tell_news()
+
+    def looking(self) -> bool:
+        """Whether you can see caseback: not in another session or window, unless
+        caseback is on screen beside it."""
+        if self.tmux is not None and self.away and self.tmux.caseback_on_screen:
+            return True
+        return not self.away and not self.blurred
+
+    def tell_news(self) -> None:
+        """Back from elsewhere: say what happened meanwhile, in one line."""
+        news, self.news = self.news, {}
+        labels = {s.key: clean(s.label) for s in self.sessions}
+        told = [f"{labels[k]} {what}" for k, what in news.items() if k in labels]
+        if not told:
+            return
+        more = f", +{len(told) - 2} more" if len(told) > 2 else ""
+        self.say("while you were away: " + ", ".join(told[:2]) + more)
+
+    def _in_scope(self, agent: str) -> bool:
+        return self.only_agents is None or agent in self.only_agents
+
+    def _lost(self) -> tuple[restore.Kept, ...]:
+        """Lost sessions this view is watching, offered for `u`."""
+        return tuple(k for k in self.saved.lost if self._in_scope(k.agent))
+
+    def _save_running(
+        self,
+        now: float,
+        mine: tuple[restore.Kept, ...],
+        my_running_at: dict[str, float],
+        my_lost: tuple[restore.Kept, ...],
+        my_lost_since: dict[str, float],
+    ) -> None:
+        def merge(base: restore.Saved) -> restore.Saved:
+            if self.only_agents is not None:
+                # merge against disk under the file lock so concurrent filtered dashboards
+                # don't overwrite each other
+                other_running = tuple(k for k in base.running if not self._in_scope(k.agent))
+                other_lost = tuple(k for k in base.lost if not self._in_scope(k.agent))
+                other_running_at = {
+                    k.key: base.running_at.get(k.key) or base.saved_at for k in other_running
+                }
+                other_lost_since = {
+                    k.key: base.lost_since.get(k.key) or base.lost_at for k in other_lost
+                }
+            else:
+                other_running, other_lost = (), ()
+                other_running_at, other_lost_since = {}, {}
+            running = mine + other_running
+            lost = my_lost + other_lost
+            running_at = {k: v for k, v in {**other_running_at, **my_running_at}.items() if v > 0}
+            lost_since = {k: v for k, v in {**other_lost_since, **my_lost_since}.items() if v > 0}
+            lost_at = max(lost_since.values(), default=0.0)
+            return restore.Saved(now, running, lost, lost_at, running_at, lost_since)
+
+        self.saved = restore.update(self.running_file, merge)
+
+    def keep_running(self, now: float) -> None:
+        """Note the sessions running now that could be started again, and on the first
+        look, which ones last seen running a restart has ended since."""
+        if self.running_file is None or self.reopen is None or self.snapshot.problems:
+            return  # an agent that couldn't be read would look as if its sessions had gone
+        alive = {s.key for s in self.sessions if s.alive}
+        before_lost = self.saved.lost
+        if not self._lost_checked:
+            self._lost_checked = True
+            tmux_started = self.tmux.server_started() if self.tmux else None
+            self.saved = restore.lost(
+                self.saved,
+                alive,
+                now=now,
+                booted=restore.booted_at(),
+                tmux_started=tmux_started,
+                only_agents=self.only_agents,
+            )
+        old = self.saved
+        old_mine = tuple(k for k in old.running if self._in_scope(k.agent))
+        old_my_lost = tuple(k for k in before_lost if self._in_scope(k.agent))
+        panes = self.tmux.panes if self.tmux else {}
+        mine = tuple(
+            restore.Kept(s.agent, s.session_id, s.cwd, clean(s.label), in_tmux=s.key in panes)
+            for s in self.sessions
+            # one an app started (the desktop app, an IDE) is the app's to reopen
+            if s.alive
+            and s.session_id
+            and s.entrypoint in ("", "cli", "terminal")
+            and self._restartable(s)
+        )
+        my_lost = tuple(k for k in old.lost if self._in_scope(k.agent) and k.key not in alive)
+        stale = now - old.saved_at >= restore.SAVE_EVERY_SECONDS
+        if mine != old_mine or my_lost != old_my_lost or stale:
+            my_running_at = {k.key: now for k in mine}
+            my_lost_since = {k.key: old.lost_since.get(k.key) or old.lost_at for k in my_lost}
+            self._save_running(now, mine, my_running_at, my_lost, my_lost_since)
+
+    def _restartable(self, session: Session) -> bool:
+        return self.restart is not None and isinstance(self.restart(session), tuple)
+
+    def reopen_lost(self) -> None:
+        """`u`: start each session a restart ended again, in a tmux window of its own."""
+        lost, tmux = self._lost(), self.tmux
+        if not lost:
+            self.say("no sessions to reopen")
+            return
+        if tmux is None or self.reopen is None:
+            self.say(f"reopening sessions {self.no_tmux}")
+            return
+        near = tmux.own.id if tmux.own else ""
+        remaining = []
+        for kept in lost:
+            found = self.reopen(kept)
+            line = shell_line(found[0]) if found else None
+            if found is None or line is None or not Path(kept.cwd).is_dir():
+                remaining.append(kept)
+                continue
+            if not tmux.start_hidden(Start(line, kept.cwd, found[1]), near=near):
+                remaining.append(kept)
+        my_running = tuple(k for k in self.saved.running if self._in_scope(k.agent))
+        my_running_at = {
+            k.key: self.saved.running_at.get(k.key) or self.saved.saved_at for k in my_running
+        }
+        my_lost = tuple(remaining)
+        my_lost_since = {
+            k.key: self.saved.lost_since.get(k.key) or self.saved.lost_at for k in my_lost
+        }
+        self._save_running(self.saved.saved_at, my_running, my_running_at, my_lost, my_lost_since)
+        opened = len(lost) - len(remaining)
+        missed = f"; couldn't reopen {len(remaining)}" if remaining else ""
+        self.say(f"reopened {opened} session{'s' if opened != 1 else ''}{missed}")
+
+    def save_marks(self) -> None:
+        """Keep the done marks for the next run, when they change."""
+        marks = frozenset(self.done)
+        if self.marks is None or marks == self._saved_marks:
+            return
+        self._saved_marks = marks
+        with contextlib.suppress(OSError), lock_file(self.marks):
+            other = (
+                {k for k in load_marks(self.marks) if not self._in_scope(k.partition(":")[0])}
+                if self.only_agents is not None
+                else set()
+            )
+            write_json_atomic(self.marks, {"done": sorted(marks | other)})
+
+    def beside(self) -> str | None:
+        """The session whose pane caseback put beside itself, if any."""
+        tmux = self.tmux
+        if tmux is None or tmux.staged is None:
+            return None
+        return next((k for k, pane in tmux.panes.items() if pane.id == tmux.staged), None)
 
     # ── closing ─────────────────────────────────────────────────────────────
     def _session(self, key: str) -> Session | None:
@@ -426,10 +598,64 @@ class LiveView:
             self.confirming, self.action, self._question_shown = key, action, False
             self._asked = (session.pid, session.started_at)
 
+    def idle_to_close(self) -> list[Session]:
+        """Sessions D would close: idle, seen (not marked done), and not on screen beside
+        caseback, nor already closing."""
+        beside = self.beside()
+        return [
+            s for s in self.sessions
+            if s.alive and s.status is Status.IDLE and s.pid and s.key not in self.done
+            and s.key != beside and s.key not in self.closing and s.key not in self.restarting
+            and sum(o.key == s.key and o.alive for o in self.sessions) == 1
+        ]  # fmt: skip
+
+    def _ask_close_idle(self) -> None:
+        """D: ask before closing every idle session you've seen, saying how much memory
+        that frees."""
+        if self.close is None:
+            self.say("closing sessions is off here")
+            return
+        idle = self.idle_to_close()
+        if not idle:
+            unseen = sum(1 for s in self.sessions if s.alive and s.key in self.done)
+            self.say(
+                "no idle sessions you've seen" + (": look at the done ones first" if unseen else "")
+            )
+            return
+        self._idle = [(s.key, s.pid, s.started_at) for s in idle]
+        self._idle_memory = sum(self.memory([s.pid for s in idle]).values())
+        self.confirming, self.action, self._question_shown = CLOSE_IDLE, "close-idle", False
+
+    def _close_idle_now(self) -> None:
+        """Close what D asked about, skipping any that changed meanwhile."""
+        assert self.close is not None
+        self.refresh(max(time.time(), self.snapshot.taken_at))
+        closed, kept = 0, 0
+        for key, pid, started in self._idle:
+            s = self._session(key)
+            if (
+                s is None
+                or not s.alive
+                or (s.pid, s.started_at) != (pid, started)
+                or s.status is not Status.IDLE
+                or s.key in self.done
+                or sum(o.key == key and o.alive for o in self.sessions) != 1
+            ):
+                kept += 1
+                continue
+            if self.close(s):
+                kept += 1
+                continue
+            self.closing[key] = (clean(s.label), time.time() + CLOSE_WAIT_SECONDS)
+            closed += 1
+        changed = f"; kept {kept} that changed meanwhile or couldn't be closed" if kept else ""
+        self.say(f"closing {closed} idle session{'s' if closed != 1 else ''}…{changed}")
+
     def _cant_restart(self, session: Session) -> str:
         """Why `session` can't be restarted now, or "" if it can."""
         a = session.activity
-        if session.status in WORKING or (a is not None and a.agents_running):
+        # watching is allowed (some sessions always are), with a warning in the question
+        if session.status is Status.BUSY or (a is not None and a.agents_running):
             return "it's working; restart it once it's done"
         if self.tmux is None or session.key not in self.tmux.panes:
             return "it isn't in a tmux pane; close it with X, then pick it up with r"
@@ -458,6 +684,17 @@ class LiveView:
                 self.say(why)
 
     def close_question(self) -> str:
+        if self.action == "close-idle":
+            n = len(self._idle)
+            names = ", ".join(clean(s.label) for k, _, _ in self._idle if (s := self._session(k)))
+            freed = f", using {size(self._idle_memory)}" if self._idle_memory else ""
+            pronoun = "them" if n != 1 else "it"
+            # the names last: on a narrow screen they give way, not the question
+            return (
+                f"Close {n} idle session{'s' if n != 1 else ''}{freed}?"
+                f"  y closes {pronoun} (r brings {pronoun} back), any other key"
+                f" keeps {pronoun}:  {names}"
+            )
         session = self._session(self.confirming or "")
         if session is None:
             return ""
@@ -465,12 +702,20 @@ class LiveView:
         if self.action == "restart":
             update = clean(session.update)
             on = {"": "", "newer": " on the newer version"}.get(update, f" on {update}")
-            lost = " It is waiting for you: what it asked goes."
+            lost = {
+                Status.WAITING: " It is waiting for you: what it asked goes.",
+                Status.WATCHING: " It is watching: what it left running stops, and won't"
+                " start again unless you ask it to.",
+            }.get(session.status, "")
             return (
-                f"Restart {label}{on}?{lost if session.status is Status.WAITING else ''}"
+                f"Restart {label}{on}?{lost}"
                 "  y restarts it in the same conversation, any other key keeps it"
             )
-        warning = {Status.BUSY: " It is working.", Status.WAITING: " It is waiting for you."}
+        warning = {
+            Status.BUSY: " It is working.",
+            Status.WATCHING: " It is watching.",
+            Status.WAITING: " It is waiting for you.",
+        }
         return (
             f"Close {label}?{warning.get(session.status, '')}"
             "  y closes it (r brings it back), any other key keeps it"
@@ -480,6 +725,12 @@ class LiveView:
         if not self._question_shown:
             return  # typed ahead or pasted with the X: not an answer to a question unseen
         asked, self.confirming = self.confirming, None
+        if asked == CLOSE_IDLE:
+            if key == "y" and self.close is not None:
+                self._close_idle_now()
+            else:
+                self.say("kept them" if len(self._idle) != 1 else "kept it")
+            return
         session = self._session(asked or "")
         if key != "y" or session is None or self.close is None:
             self.say("kept it")
@@ -570,6 +821,7 @@ class LiveView:
     def look_at(self, key: str | None) -> None:
         """The user has seen this session, so it is no longer waiting to be looked at."""
         self.done.discard(key or "")
+        self.save_marks()
 
     # ── input ───────────────────────────────────────────────────────────────
     def handle(self, key: str, frame: Frame, page: int) -> bool:
@@ -577,8 +829,11 @@ class LiveView:
         self._dirty = True
         if key in ("focus", "blur"):  # not keys: whatever is open, coming back counts
             self.cancel_question()  # you looked away: a question left open isn't answered
+            self.blurred = key == "blur"
             if key == "focus" and self.away:
                 self.back()  # came back by tmux's own keys or the mouse
+            elif key == "focus":
+                self.tell_news()
             return True
         self.hold_until = time.time() + HOLD_SECONDS
         if self._handle_overlay(key, page):
@@ -615,6 +870,8 @@ class LiveView:
             self.filtering = True
         elif key in ("n", "r"):
             self.open_picker(key)
+        elif key == "u":
+            self.reopen_lost()
         elif key == "\x1b" and self.filter_text and self.selected not in self.expanded:
             self.filter_text = ""
             self.say("filter cleared")
@@ -667,13 +924,31 @@ class LiveView:
                 self.say("can't open that folder here")
         elif key == "X" and self.selected:
             self._ask(self.selected, "close")
+        elif key == "D":
+            self._ask_close_idle()
         elif key == "R" and self.selected:
             self._ask(self.selected, "restart")
         elif key == "x":
             n, self.done = len(self.done), set()
+            self.save_marks()
             self.say(f"cleared {n} done" if n else "nothing marked done")
+        elif key == "\t":
+            self._next_needing(order, idx)
         if self.selected != before:
             self.look_at(self.selected)  # only a key press counts as looking
+
+    def _next_needing(self, order: list[str], idx: int) -> None:
+        """Select the next session that needs you (waiting, or done and unseen), in
+        the list's order, going round."""
+        status = {s.key: s.status for s in self.sessions}
+        needing = [
+            k for k in order[idx + 1 :] + order[: idx + 1]
+            if status.get(k) is Status.WAITING or k in self.done
+        ]  # fmt: skip
+        if not needing or needing == [self.selected]:
+            self.say("no other session needs you" if needing else "no session needs you")
+            return
+        self.selected = needing[0]
 
     def _page(self, frame: Frame, page: int, *, down: bool) -> None:
         """Advance selection and scroll together so `draw()` keeps the paged position."""
@@ -813,8 +1088,15 @@ class LiveView:
     def _display_snapshot(self) -> Snapshot:
         if not self.filter_text:
             return self.snapshot
-        matched = [s for s in self.snapshot.sessions if _matches_filter(s, self.filter_text)]
+        matched = [s for s in self.snapshot.sessions if matches(s, self.filter_text)]
         return replace(self.snapshot, sessions=matched)
+
+    def _changes(self, now: float) -> dict[str, gitdiff.Changes | None]:
+        """The uncommitted changes in the folders of the sessions whose details are open."""
+        if self.git is None:
+            return {}
+        folders = {s.cwd for s in self.sessions if s.key in self.expanded and s.cwd}
+        return {f: self.git.get(f, now) for f in folders}
 
     def draw(self, tick: int) -> tuple[Frame, int]:
         cols, rows = shutil.get_terminal_size((120, 40))
@@ -836,6 +1118,7 @@ class LiveView:
             animate=self.animate,
             filter_text=self.filter_text,
             order_held=bool(held and len(self.snapshot.sessions) > 1),
+            changes=self._changes(now),
         )
         frame = build(self._display_snapshot(), ctx)
         self.order = frame.order
@@ -963,9 +1246,14 @@ class LiveView:
         panes = self.tmux.panes if self.tmux else {}
         updates = sum(
             1 for s in self.sessions
-            if s.alive and s.update and s.key in panes and s.status not in WORKING
+            if s.alive and s.update and s.key in panes and s.status is not Status.BUSY
         )  # fmt: skip
-        if updates:  # ones R could restart now, before the usual keys
+        if lost := self._lost():  # ended by a restart: offered before anything else
+            n = len(lost)
+            lost_line = f"↺ {n} session{'s' if n != 1 else ''} ended by a restart: u reopens"
+            help_line = f"{lost_line}   {narrow_help}"
+            help_line = help_line if len(help_line) <= room else lost_line
+        elif updates:  # ones R could restart now, before the usual keys
             update_line = f"↑ {updates} can update (R)   {narrow_help}"
             help_line = update_line if len(update_line) <= room else help_line
         if self.away and self.back_key and self.tmux and self.tmux.inside:
@@ -1083,7 +1371,7 @@ class LiveView:
             self.screen(on=True, fd=fd, saved=saved)
             if key is not None:
                 self.look_at(key)
-            self.back()
+            self.back(key)
             self.refresh(time.time())
 
     def screen(self, *, on: bool, fd: int, saved: list[Any] | None) -> None:
@@ -1170,6 +1458,7 @@ class LiveView:
         finally:
             with contextlib.suppress(OSError, termios.error):  # the terminal may have gone
                 self.screen(on=False, fd=fd, saved=saved)
+            self.save_marks()
             self.let_go()
             if self.tmux:
                 self.tmux.leave()

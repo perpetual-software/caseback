@@ -42,6 +42,7 @@ def session_json(s: Session) -> dict[str, Any]:
             "context_tokens": a.context_tokens,
             "peak_context_tokens": a.peak_context_tokens,
             "context_window": a.context_window or None,
+            "compacts_at": a.compacts_at or None,
             "tokens": vars(a.tokens),
             "tools": dict(a.tools.most_common()),
             "errors": a.errors,
@@ -50,16 +51,24 @@ def session_json(s: Session) -> dict[str, Any]:
             "last_prompt": a.last_prompt,
             "last_prompt_at": a.last_prompt_at,
             "last_action": a.last_action,
+            "last_written": a.last_written,
+            "compactions": a.compactions,
+            "cache_expires_at": a.cache_expires_at,
             "waiting_on": a.waiting_on,
             "agents_running": a.agents_running,
             "background_agents": a.background_agents,
+            "subagents": [vars(sub) for sub in a.subagents],
             "recap": a.recap,
         }
     return d
 
 
 def snapshot_json(snap: Snapshot) -> str:
-    data = {
+    return json.dumps(snapshot_dict(snap), indent=2)
+
+
+def snapshot_dict(snap: Snapshot) -> dict[str, Any]:
+    return {
         "schema_version": SCHEMA_VERSION,
         "generated_at": snap.taken_at,
         "watching": snap.watching,
@@ -77,4 +86,3 @@ def snapshot_json(snap: Snapshot) -> str:
         ],
         "problems": snap.problems,
     }
-    return json.dumps(data, indent=2)

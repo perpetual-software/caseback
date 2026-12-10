@@ -320,6 +320,14 @@ class Tmux:
             return None
         return Pane(parts[0], parts[1], parts[2], "")
 
+    def server_started(self) -> float | None:
+        """When the tmux server started; None if none is running."""
+        out = self.run(["display-message", "-p", "#{start_time}"])
+        try:
+            return float((out or "").strip())
+        except ValueError:
+            return None
+
     def keep_open(self, pane: str, keep: bool) -> bool:
         """Keep `pane` open when what runs in it ends (for a restart), or stop keeping it."""
         if not PANE_ID.fullmatch(pane):

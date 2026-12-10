@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import shutil
@@ -241,6 +242,101 @@ def test_a_done_session_that_starts_working_again_is_no_longer_done() -> None:
     assert view.done == set()
 
 
+def test_done_marks_are_kept_for_the_next_run(tmp_path: Path) -> None:
+    marks = tmp_path / "live" / "done.json"
+    view = finished_view()
+    view.marks = marks
+    view.save_marks()
+    assert json.loads(marks.read_text()) == {"done": [DOCS]}
+
+    again = make_view()  # caseback started again
+    again.marks, again.done = marks, live.load_marks(marks)
+    again.refresh(NOW + demo.DOCS_FINISH_AFTER + 5)
+    assert again.done == {DOCS}  # still idle, still unseen
+    busy = [_with_status(s, Status.BUSY) if s.key == DOCS else s for s in again.sessions]
+    again.load = lambda now: Snapshot(now, sessions=busy)
+    again.refresh(NOW + demo.DOCS_FINISH_AFTER + 10)
+    assert again.done == set()  # working again: no longer done, nor kept
+    assert json.loads(marks.read_text()) == {"done": []}
+
+    # clearing or looking at a done mark saves straight away, before the next poll
+    again = finished_view()
+    again.marks = marks
+    again.save_marks()
+    again.look_at(DOCS)
+    assert json.loads(marks.read_text()) == {"done": []}
+
+    again = finished_view()
+    again.marks = marks
+    again.save_marks()
+    press(again, "x")
+    assert json.loads(marks.read_text()) == {"done": []}
+
+    # an -a filtered dashboard keeps its own marks working while preserving other agents'
+    marks.write_text(json.dumps({"done": [DOCS, "codex:other-session"]}))
+    scoped = live.LiveView(
+        lambda now: Snapshot(now, sessions=demo.sessions(now, "/home/dev", started=NOW)),
+        Painter(color=False),
+        interval=2,
+        bell=False,
+        context_window=0,
+        marks=marks,
+        only_agents={"demo"},
+    )
+    assert scoped.done == {DOCS}
+    scoped.refresh(NOW + demo.DOCS_FINISH_AFTER + 5)
+    assert scoped.done == {DOCS}
+    scoped.look_at(DOCS)
+    assert json.loads(marks.read_text()) == {"done": ["codex:other-session"]}
+
+
+def test_kept_marks_that_make_no_sense_are_dropped(tmp_path: Path) -> None:
+    marks = tmp_path / "done.json"
+    for text in ("not json", "[1]", '{"done": "x"}', '{"done": [1, null, "' + "x" * 300 + '"]}'):
+        marks.write_text(text)
+        assert live.load_marks(marks) == set()
+    assert live.load_marks(tmp_path / "missing.json") == set()
+    assert live.load_marks(None) == set()
+
+
+def test_tab_goes_round_the_sessions_that_need_you(
+    terminal: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    view = finished_view()  # two waiting, then DOCS done
+    frame, page = view.draw(0)
+    status = {s.key: s.status for s in view.sessions}
+    needing = [k for k in frame.order if status[k] is Status.WAITING or k == DOCS]
+    assert len(needing) == 3
+    seen = []
+    for _ in range(4):
+        view.handle("\t", frame, page)
+        seen.append(view.selected)
+    assert seen == [*needing[1:], needing[0], needing[1]]  # from the top one, going round
+    assert view.done == set()  # going to the done one was looking at it
+
+
+def test_while_you_were_away_says_what_happened(
+    terminal: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    view = make_view()
+    view.refresh(NOW)
+    view.handle("blur", *view.draw(0))  # off to another window
+    view.refresh(NOW + demo.DOCS_FINISH_AFTER + 1)
+    view.handle("focus", *view.draw(1))
+    assert view.flash.startswith("while you were away: ")
+    assert "finished" in view.flash
+    view.flash = ""
+    view.handle("focus", *view.draw(2))
+    assert view.flash == ""  # said once
+
+
+def test_nothing_is_saved_up_while_you_watch() -> None:
+    view = make_view()
+    view.refresh(NOW)
+    view.refresh(NOW + demo.DOCS_FINISH_AFTER + 1)  # finished in front of you
+    assert view.news == {}
+
+
 def test_the_footer_never_wraps(terminal: None) -> None:
     view = make_view()
     for cols in (20, 60, 100):
@@ -404,7 +500,7 @@ def test_a_jump_from_outside_tmux_attaches_and_comes_back(
     assert any(c[0] == "bind-key" and c[-2] == "detach-client" for c in tmux.calls)
     out = capsys.readouterr().out
     assert out.index(live.SCREEN_OFF) < out.index(live.SCREEN_ON)  # handed over, then back
-    assert where(view) == (None, None)
+    assert where(view) == (None, LEDGER)  # back, with the session you were in selected
     assert view.jump_to is None
 
 
@@ -640,8 +736,28 @@ def test_cards_keep_their_order_while_you_move_around(
     frame, _ = view.draw(2)
     assert frame.order == fresh
     press(view, "j")
-    view.back()  # back from a session: whoever needs you most goes first
+    view.back()  # back from a session: sorted afresh, whoever needs you most first
     assert view.hold_until == 0.0
+
+
+def test_coming_back_keeps_the_session_you_were_in_selected(terminal: None) -> None:
+    view = make_view()
+    view.refresh(NOW)
+    frame, _ = view.draw(0)
+    last = frame.order[-1]  # not the one that needs you most
+    tmux = FakeTmux({last: "%1"})
+    view.tmux = tmux
+    view.refresh(NOW)
+    tmux.staged = "%1"  # beside caseback, and you were in it
+    view.back()
+    view.draw(1)
+    assert view.selected == last
+    tmux.staged = None
+    view.back(last)  # with --here: the one you jumped to
+    assert view.selected == last
+    view.back()  # none open: the one that needs you most
+    frame, _ = view.draw(2)
+    assert view.selected == frame.order[0] != last
 
 
 def held_build(snap: Snapshot, ctx: Context, fresh: list[str]) -> Frame:
@@ -1195,7 +1311,6 @@ def test_quitting_mid_restart_lets_its_pane_close_as_usual(tmp_path: Path) -> No
     ("change", "reason"),
     [
         ({"status": Status.BUSY}, "working"),
-        ({"status": Status.WATCHING}, "working"),
         ({"cwd": "/no/such/folder"}, "folder has gone"),
     ],
 )
@@ -1210,6 +1325,18 @@ def test_r_refuses_what_it_cant_restart(
     assert view.confirming is None
     assert reason in view.flash
     assert closed == []
+
+
+def test_r_restarts_a_watching_session_after_saying_its_watch_stops(tmp_path: Path) -> None:
+    """Some sessions always have a command running (a watch on a site, say), so they
+    never stop watching: R offers to restart them, saying what goes."""
+    view, closed, _ = restarting_view(tmp_path)
+    target = replace(idle(view), status=Status.WATCHING)
+    view.snapshot = swapped(view, target)
+    ask_restart(view, target.key)
+    assert "what it left running stops" in view.close_question()
+    press(view, "y")
+    assert closed == [target.key]
 
 
 def test_r_refuses_a_session_outside_tmux_or_with_its_agents_running(tmp_path: Path) -> None:
@@ -1268,7 +1395,7 @@ def test_the_footer_says_when_sessions_can_update(tmp_path: Path, terminal: None
     view.launcher = Launcher([], "/w", "/w")
     updated = [replace(s, update="2.1.341") for s in view.sessions]
     view.snapshot = replace(view.snapshot, sessions=updated)
-    restartable = [s for s in updated if s.status not in (Status.BUSY, Status.WATCHING)]
+    restartable = [s for s in updated if s.status is not Status.BUSY]
     assert f"↑ {len(restartable)} can update (R)" in view.footer(120, 0, 10)
     assert "q quit" in view.footer(120, 0, 10)  # the usual keys stay
 
@@ -1317,3 +1444,81 @@ def test_r_end_to_end_on_a_throwaway_tmux_server(real_tmux: Run, tmp_path: Path)
     assert pane_format(run, pane, "#{pane_dead}") == "0"
     assert pane_format(run, pane, "#{remain-on-exit}") in ("", "off")  # let go again
     assert view.flash == "restarted s1"
+
+
+def test_d_closes_every_idle_session_youve_seen_after_yes() -> None:
+    view, asked = closing_view()
+    view.memory = lambda pids: dict.fromkeys(pids, 700 * 1024**2)
+    idle = [s for s in view.sessions if s.status is Status.IDLE and s.alive]
+    assert idle  # the demo has some
+    press(view, "D")
+    assert view.confirming == live.CLOSE_IDLE
+    view.footer(100, 0, 10)
+    question = view.close_question()
+    n = len(idle)
+    assert question.startswith(f"Close {n} idle session{'s' if n > 1 else ''}, using ")
+    assert question.index("y closes") < min(question.index(s.label) for s in idle)
+    assert all(s.label in question for s in idle)
+    press(view, "n")
+    assert (asked, view.flash) == ([], "kept them" if n != 1 else "kept it")
+
+    press(view, "D")
+    view.footer(100, 0, 10)
+    press(view, "y")
+    assert sorted(asked) == sorted(s.key for s in idle)
+    assert view.flash.startswith(f"closing {n} idle")
+    press(view, "D")
+    assert view.flash == "no idle sessions you've seen"  # all closing already
+
+
+def test_d_leaves_idle_sessions_you_havent_seen() -> None:
+    view = finished_view()
+    view.close = lambda s: None
+    assert DOCS in view.done
+    assert DOCS not in {s.key for s in view.idle_to_close()}
+    view.done = set()  # looked at
+    assert DOCS in {s.key for s in view.idle_to_close()}
+
+
+def test_d_skips_a_session_that_changed_before_yes() -> None:
+    view, asked = closing_view()
+    view.memory = lambda pids: {}
+    press(view, "D")
+    view.footer(100, 0, 10)
+    assert "using" not in view.close_question()  # memory unknown: not said
+    first = view._idle[0][0]
+    changed = [_with_status(s, Status.BUSY) if s.key == first else s for s in view.sessions]
+    # adapter reports BUSY before the next periodic refresh: pressing y must still skip it
+    view.load = lambda now: Snapshot(now, sessions=changed)
+    press(view, "y")
+    assert first not in asked
+    if len(view._idle) > 1:
+        assert "kept 1 that changed meanwhile" in view.flash
+
+
+def test_d_skips_a_session_that_became_done_or_duplicated_and_uses_singular() -> None:
+    view, asked = closing_view()
+    only_idle = [s for s in view.sessions if s.status is Status.IDLE and s.alive][:1]
+    view.load = lambda now: Snapshot(now, sessions=only_idle)
+    view.refresh(NOW)
+    press(view, "D")
+    view.footer(100, 0, 10)
+    question = view.close_question()
+    assert "Close 1 idle session" in question
+    assert "y closes it (r brings it back), any other key keeps it:" in question
+    press(view, "n")
+    assert view.flash == "kept it"
+
+    press(view, "D")
+    view.footer(100, 0, 10)
+    view.done.add(only_idle[0].key)  # finished new work meanwhile
+    press(view, "y")
+    assert asked == []
+
+    view.done.clear()
+    press(view, "D")
+    view.footer(100, 0, 10)
+    dup = [only_idle[0], replace(only_idle[0], pid=9999)]
+    view.load = lambda now: Snapshot(now, sessions=dup)
+    press(view, "y")
+    assert asked == []

@@ -26,6 +26,8 @@
 │ ctx ━━━━━━━━━━━━━━━━━───────────────────────── 412k/1.0M     ········▁▂▃▄▅▂▄▆█▆▄▇▅▇▆▄ 24m        │
 │ ❯ Switch checkout over to the pricing service and keep the old discount rules behind…  6m12s ago │
 │ ↳ turn 6m12s  Agent: Check every page that still uses the old discount rules                     │
+│ ⑂ Explore  haiku-5-5  ctx 38k  ⚙ 23  4m10s  Check every page that still uses the old discount r… │
+│ ⑂ general-purpose  sonnet-5-5  ctx 61k  ⚙ 14  2m05s  Move the cart tests to the pricing service  │
 │                                                                                                  │
 │ ⑂ 2 agents in the background  ⚙ Read 88  Edit 41  Bash 33  Grep 27  Glob 9  Agent 4              │
 │ ✎ 4 files  src/…/client.ts, src/…/cart.ts, src/…/summary.tsx, src/…/cart.test.ts                 │

@@ -15,6 +15,7 @@ from caseback.model import (
     LimitWindow,
     Session,
     Status,
+    SubAgent,
     Tokens,
     UsageLimits,
     WaitReason,
@@ -180,6 +181,14 @@ def sessions(now: float, home: str, started: float | None = None, tick: int = 0)
         cache_write=880_000, busy_minutes=(7, 9, 12, 8, 11, 6, 10, 13, 9, 7, 4, 8, 6, 5, 3, 2),
     )  # fmt: skip
     background.activity.agents_running = background.activity.background_agents = 2
+    background.activity.subagents = [
+        SubAgent(kind="Explore", description="Check every page that still uses the old "
+                 "discount rules", model="haiku-5-5", background=True,
+                 started_at=t0 - 4 * 60 - 10, context_tokens=38_000, tool_calls=23),
+        SubAgent(kind="general-purpose", description="Move the cart tests to the pricing "
+                 "service", model="sonnet-5-5", background=True, started_at=t0 - 2 * 60 - 5,
+                 context_tokens=61_000, tool_calls=14),
+    ]  # fmt: skip
 
     parked = Session(
         agent=AGENT_ID, agent_name=AGENT_NAME,

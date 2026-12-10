@@ -19,7 +19,7 @@ from typing import Literal
 
 RECENT_EVENTS = 12
 
-EventKind = Literal["prompt", "tool", "said", "error"]
+EventKind = Literal["prompt", "tool", "said", "error", "compact"]
 
 
 class Status(StrEnum):
@@ -61,6 +61,23 @@ class Tokens:
 
 
 @dataclass
+class SubAgent:
+    """A sub-agent working for a session, as far as its agent records it."""
+
+    agent_id: str = ""
+    kind: str = ""  # its type, such as "Explore" or "general-purpose"
+    description: str = ""  # what it was asked to do, in a few words
+    model: str = ""
+    background: bool = False  # runs on after the session's turn ends
+    started_at: float = 0.0
+    last_active: float = 0.0
+    context_tokens: int = 0  # how full its own context is
+    output_tokens: int = 0
+    tool_calls: int = 0
+    last_action: str = ""
+
+
+@dataclass
 class Activity:
     """What a session has done so far."""
 
@@ -71,6 +88,9 @@ class Activity:
     context_tokens: int = 0  # size of the most recent request
     peak_context_tokens: int = 0
     context_window: int = 0  # the model's window if the agent knows it; 0 = guess
+    compacts_at: int = 0  # where the agent compacts the context, short of the window; 0: unknown
+    compactions: int = 0  # how often the conversation has been compacted
+    cache_expires_at: float = 0.0  # when its prompt cache goes cold, if the agent says
     tokens: Tokens = field(default_factory=Tokens)
     tools: Counter[str] = field(default_factory=Counter)
     errors: int = 0
@@ -80,18 +100,51 @@ class Activity:
     last_prompt: str = ""
     last_prompt_at: float = 0.0
     last_action: str = ""
+    last_written: float = 0.0  # when the agent last wrote anything for this session
     waiting_on: str = ""  # the call or question the session is waiting on, if known
     agents_running: int = 0  # sub-agents working for this session, including background ones
     background_agents: int = 0  # of those, how many run on after the session's turn ends
     recap: str = ""  # the agent's own summary of the session, if it writes one
+    subagents: list[SubAgent] = field(default_factory=list)  # the running ones
     recap_at: float = 0.0
     tool_calls_per_minute: Counter[int] = field(default_factory=Counter)  # epoch minute -> calls
     recent: deque[Event] = field(default_factory=lambda: deque(maxlen=RECENT_EVENTS))
+    failures: deque[tuple[float, str]] = field(default_factory=lambda: deque(maxlen=50))
+
+    def failed(self, at: float, call: str = "") -> None:
+        """Count a failed call; `call` says which ("Bash: make test"), if known."""
+        self.errors += 1
+        if call:
+            self.failures.append((at, call))
+
+    def failing_again(self, now: float) -> tuple[str, int]:
+        """The call that failed most in the last ten minutes, and how often, if that is
+        three times or more: the session may be going round in circles."""
+        recent = Counter(call for at, call in self.failures if now - at <= LOOP_SECONDS)
+        call, times = recent.most_common(1)[0] if recent else ("", 0)
+        return (call, times) if times >= LOOP_FAILURES else ("", 0)
 
     def sparkline(self, minutes: int, now: float) -> list[int]:
         """Tool calls in each of the last `minutes` minutes, oldest first."""
         current = int(now // 60)
         return [self.tool_calls_per_minute.get(current - i, 0) for i in range(minutes - 1, -1, -1)]
+
+
+LOOP_FAILURES, LOOP_SECONDS = 3, 600.0  # the same call failing this often, this soon
+QUIET_AFTER = 300.0  # seconds a busy session can write nothing before it's called quiet
+
+
+def quiet_since(s: Session, now: float) -> float:
+    """When a busy session last wrote anything, if it has written nothing for a while
+    with no tool or sub-agent running that would explain it; else 0. It may be thinking
+    hard, waiting out a rate limit, or stuck."""
+    a = s.activity
+    if s.status is not Status.BUSY or a is None or not a.last_written or a.waiting_on:
+        return 0.0
+    if a.agents_running and len(a.subagents) < a.agents_running:
+        return 0.0  # a sub-agent caseback can't see may be working
+    last = max([a.last_written, *(sub.last_active for sub in a.subagents)])
+    return last if now - last >= QUIET_AFTER else 0.0
 
 
 @dataclass
@@ -218,3 +271,30 @@ def sort_sessions(sessions: list[Session], done: Collection[str] = ()) -> list[S
         return (2 + STATUS_ORDER[s.status], -s.started_at)
 
     return sorted(sessions, key=rank)
+
+
+def matches(session: Session, query: str) -> bool:
+    """Whether every word of `query` is in the session's title, folder, agent, status,
+    branch, model, last prompt, action or what it waits on (case ignored): the live
+    view's `/` filter, and `caseback wait`'s."""
+    words = query.lower().split()
+    if not words:
+        return True
+    parts = [
+        session.label,
+        session.title,
+        session.cwd,
+        session.agent,
+        session.agent_name,
+        session.status.value,
+    ]
+    if session.activity is not None:
+        parts += [
+            session.activity.git_branch,
+            session.activity.model,
+            session.activity.last_prompt,
+            session.activity.last_action,
+            session.activity.waiting_on,
+        ]
+    haystack = " ".join(parts).lower()
+    return all(w in haystack for w in words)

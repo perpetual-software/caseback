@@ -6,8 +6,69 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-10
+
+### Added
+
+- `D` closes every idle session you've seen (not ones marked *done*, nor the one beside
+  caseback), after asking, and says how much memory they use.
+- A session's details say what its folder has changed and not committed (files, lines
+  added and removed, new files), and each edited file's lines, or that it's committed.
+  caseback runs `git` for this only while details are open, without git's optional locks
+  and without anything git settings could add to a diff, filters included.
+- Claude Code sessions that aren't working say how long their prompt cache stays warm
+  (`cache warm 42m`), from caseback's status line, and cards count compactions (`⇣2`),
+  which the details view lists with the tokens before and after. `--json` has
+  `compactions` and `cache_expires_at`.
+- A busy session that has written nothing for 5 minutes, with no tool or sub-agent running,
+  is marked *quiet*; one whose same call has failed three times in ten minutes says so.
+  `--json` has each session's `last_written`.
+- A usage limit being used faster than its window goes by says when it would run out at
+  that pace, if that is well before it resets: `⚠ runs out ~Sun 18:48`.
+- After a restart of the machine or of tmux, the live view says how many sessions it
+  ended, and `u` opens each again in a tmux window of its own, in the same conversation.
+  The live view keeps the sessions it saw running in `~/.cache/caseback/live/running.json`
+  for this. Sessions that couldn't be reopened stay available for another try.
+- Each running Claude Code sub-agent gets a row on its session's card: its kind, model,
+  how full its own context is, its tool calls, how long it has run and what it was asked.
+  `--json` has them as `subagents`.
+- `caseback --watch` prints the sessions as JSON, then one JSON line for each change
+  (started, ended, needs you, done, other status), for scripts.
+- `caseback wait` waits until a session needs you or finishes (or `--for needs-you`,
+  `done`, `idle`, `ended`), optionally only sessions some words match, prints it as a
+  JSON line and exits; 124 after `--timeout`.
+- *Done* marks are kept when caseback restarts, for sessions still idle
+  (`~/.cache/caseback/live/done.json`).
+- `Tab` goes to the next session that needs you: waiting, or done and not yet looked at.
+- Coming back to caseback, from a session or another window, it says in one line who
+  finished or started waiting while you were away.
+
+### Changed
+
+- Coming back to caseback from a session (`Ctrl-\`, a click, or `Ctrl-b d` with `--here`)
+  keeps that session selected, rather than selecting the one that needs you most. The cards
+  are still sorted afresh, whoever needs you most on top, and `g` goes there.
+- `R` restarts a *watching* session (one that has finished its turn but left a command
+  running), after saying that command stops and won't start again until you ask. A session
+  that always keeps a watch running could never be restarted before. A busy session, or
+  one whose sub-agents are working, is still refused.
+
 ### Fixed
 
+- A Claude Code background agent whose report back didn't name its call kept its session
+  *busy* for up to an hour. caseback now also reads the file Claude Code keeps for each
+  sub-agent, which says when it has finished.
+- A transcript rewritten and grown past where caseback had read, between two looks (as
+  Claude Code can when it tidies one), is read again from the start, rather than from the
+  middle of a record.
+- A Claude Code session's context gauge measures against where Claude Code compacts it
+  (400k on a 1M model by default), as `/context` and the status line do since Claude Code
+  2.1.336, rather than against the whole window: a gauge at 40% could mean compaction was
+  near. caseback works the point out from what the status line reports, once a session is
+  a fifth of the way there. `--json` has it as `compacts_at`.
+- `r` lists Codex conversations that Codex has compressed (`.jsonl.zst`, after a week
+  untouched), when caseback runs on Python 3.14 or newer. Before, they dropped out of the
+  list.
 - A model name read from an agent's own files (Codex's model list, `agy models`, the model a
   Codex session was on) goes into the command that starts or restarts a session only if it
   looks like a model name.
@@ -247,7 +308,8 @@ First release.
 - `--once` and `--json` snapshots, and a `--demo` mode with made-up sessions.
 - Keyboard navigation, a details view, and opening a session's folder.
 
-[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/perpetual-software/caseback/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/perpetual-software/caseback/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/perpetual-software/caseback/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/perpetual-software/caseback/compare/v0.3.0...v0.4.0

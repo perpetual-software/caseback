@@ -179,6 +179,39 @@ def test_starts_again_when_the_file_shrinks(tmp_path: Path) -> None:
     assert tr.activity.tools == {"Bash": 1}
 
 
+def test_starts_again_when_the_file_is_rewritten_and_grows_past_where_it_was_read(
+    tmp_path: Path,
+) -> None:
+    """Claude Code may tidy a transcript, rewriting it, and it can grow past where
+    caseback had read before caseback looks again."""
+    path = tmp_path / "t.jsonl"
+    tr = parse(path, [tool_use("t1", "Read", {}), tool_use("t2", "Read", {})])
+    tidied = [tool_use("t2", "Read", {}), *[tool_use(f"b{n}", "Bash", {}) for n in range(5)]]
+    write_jsonl(path, tidied)  # rewritten in place, and longer than before
+    tr.update(NOW)
+    assert tr.activity.tools == {"Read": 1, "Bash": 5}
+
+    other = tmp_path / "new.jsonl"  # replaced by another file, as an atomic rewrite does
+    write_jsonl(other, [*tidied[:3], tool_use("e1", "Edit", {}), *tidied[3:]])
+    other.replace(path)
+    tr.update(NOW)
+    assert tr.activity.tools == {"Read": 1, "Bash": 5, "Edit": 1}
+
+
+def test_appending_still_reads_only_what_is_new(tmp_path: Path) -> None:
+    path = tmp_path / "t.jsonl"
+    tr = parse(path, [tool_use("t1", "Read", {})])
+    with path.open("a") as fh:
+        fh.write(json.dumps(tool_use("t2", "Bash", {})) + "\n")
+        fh.write('{"type": "assistant", "mess')  # a line still being written
+    tr.update(NOW)
+    assert tr.activity.tools == {"Read": 1, "Bash": 1}
+    with path.open("a") as fh:
+        fh.write('age": {"content": []}}\n')
+    tr.update(NOW)
+    assert tr.activity.tools == {"Read": 1, "Bash": 1}  # nothing counted twice
+
+
 def test_ignores_junk(tmp_path: Path) -> None:
     path = tmp_path / "t.jsonl"
     path.write_text(
@@ -314,3 +347,40 @@ def test_a_plan_is_waited_on_by_its_first_line(tmp_path: Path) -> None:
 def test_odd_question_and_plan_inputs_fall_back_to_the_tool_name() -> None:
     assert summarize_tool("AskUserQuestion", {"questions": "?"}) == "AskUserQuestion"
     assert summarize_tool("ExitPlanMode", {"plan": 3}) == "ExitPlanMode"
+
+
+def test_the_same_call_failing_again_and_again_is_flagged(tmp_path: Path) -> None:
+    records: list[dict[str, object]] = []
+    for n, at in enumerate((NOW - 500, NOW - 300, NOW - 100)):
+        records += [
+            tool_use(f"b{n}", "Bash", {"command": "make test"}, at=at),
+            tool_result(f"b{n}", error=True, content="exit 2", at=at + 5),
+        ]
+    records += [
+        tool_use("r1", "Read", {"file_path": "/w/a.py"}, at=NOW - 90),
+        tool_result("r1", error=True, content="no such file", at=NOW - 89),
+    ]
+    a = parse(tmp_path / "t.jsonl", records).activity
+    assert a.errors == 4
+    call, times = a.failing_again(NOW)
+    assert (times, call.startswith("Bash")) == (3, True)
+    assert "make test" in call
+    assert a.failing_again(NOW + 200) == ("", 0)  # the first has gone out of the ten minutes
+
+
+def test_compactions_are_counted_and_logged(tmp_path: Path) -> None:
+    boundary: dict[str, object] = {
+        "type": "system", "subtype": "compact_boundary", "timestamp": iso(NOW - 60),
+        "compactMetadata": {"trigger": "auto", "preTokens": 412_300, "postTokens": 48_700},
+    }  # fmt: skip
+    manual: dict[str, object] = {
+        "type": "system",
+        "subtype": "compact_boundary",
+        "timestamp": iso(NOW - 30),
+    }
+    a = parse(tmp_path / "t.jsonl", [prompt("go", at=NOW - 90), boundary, manual]).activity
+    assert a.compactions == 2
+    assert [e.text for e in a.recent if e.kind == "compact"] == [
+        "compacted automatically: 412k → 49k",
+        "compacted",
+    ]

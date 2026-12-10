@@ -153,3 +153,34 @@ def test_agents_reports_unreadable_without_losing_name(
     assert "Claude Code" in out
     assert "unreadable:" in out
     assert "statusline" in out
+
+
+def test_agent_filter_scopes_shared_live_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+
+    from caseback import cli
+    from caseback.agents.claude import ClaudeCode
+    from caseback.ui import live
+
+    seen: list[dict[str, object]] = []
+
+    class StubLiveView:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            seen.append(dict(kwargs))
+
+        def run(self) -> None:
+            pass
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(live, "LiveView", StubLiveView)
+    monkeypatch.setattr(cli, "watched_agents", lambda args, home: ([ClaudeCode()], {}))
+    assert main(["--here", "-a", "claude"]) == 0
+    assert seen[0]["marks"] is not None
+    assert seen[0]["running"] is not None
+    assert seen[0]["reopen"] is not None
+    assert seen[0]["only_agents"] == frozenset({"claude"})
+    assert main(["--here"]) == 0
+    assert seen[1]["only_agents"] is None

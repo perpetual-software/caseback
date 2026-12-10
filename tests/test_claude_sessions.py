@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -109,6 +110,35 @@ def test_idle_with_background_agents_still_working_is_busy(fake_claude: FakeClau
     assert (s.status, s.raw_status, s.waiting_for) == (Status.BUSY, "idle", None)
     assert s.activity is not None
     assert s.activity.background_agents == 1
+
+
+def test_a_background_agent_whose_meta_says_it_finished_is_not_running(
+    fake_claude: FakeClaude,
+) -> None:
+    """Its report back can reach the transcript without naming its call; the meta file
+    Claude Code keeps for it still says it has finished."""
+    fake_claude.session(1, "a", "/w", status="idle")
+    launched = "Async agent launched successfully.\nagentId: a1b2c3"
+    path = fake_claude.transcript(
+        "/w", "a",
+        [tool_use("bg", "Agent", {"description": "survey"}, at=NOW - 50),
+         tool_result("bg", content=launched, at=NOW - 49)],
+    )  # fmt: skip
+    folder = path.with_suffix("") / "subagents"
+    folder.mkdir(parents=True)
+    meta = {"agentType": "general-purpose", "description": "Survey", "toolUseId": "bg"}
+    (folder / "agent-a1b2c3.meta.json").write_text(json.dumps({**meta, "finished": False}))
+    agent = source(fake_claude)
+    [s] = agent.sessions(NOW)
+    assert s.status is Status.BUSY
+    assert s.activity is not None
+    assert [x.description for x in s.activity.subagents] == ["Survey"]
+    (folder / "agent-a1b2c3.meta.json").write_text(json.dumps({**meta, "finished": True}))
+    [s] = agent.sessions(NOW + 1)
+    assert s.status is Status.IDLE
+    assert s.activity is not None
+    assert (s.activity.agents_running, s.activity.background_agents) == (0, 0)
+    assert s.activity.subagents == []
 
 
 def test_status_mapping(fake_claude: FakeClaude) -> None:

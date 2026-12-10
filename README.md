@@ -20,7 +20,7 @@ It supports Claude Code, Codex CLI and Antigravity CLI out of the box. Each agen
 adapter, so others can be added without changing the rest of caseback
 ([supported agents](#supported-agents)).
 
-![caseback in tmux with six coding-agent sessions; two need you, the longest wait first. Enter opens the one with a plan to approve beside caseback, where the plan is approved and it gets back to work. Ctrl-\\ returns to caseback, which selects the next session that needs you. n browses folders, asks which model and what name, and starts the new session beside caseback. X, then y, closes a finished session and its card goes.][demo]
+![caseback in tmux with six coding-agent sessions; two need you, the longest wait first. Enter opens the one with a plan to approve beside caseback, where the plan is approved and it gets back to work. Ctrl-\\ returns to caseback, with that session still selected. n browses folders, asks which model and what name, and starts the new session beside caseback. X, then y, closes a finished session and its card goes.][demo]
 
 <sub>The caseback pane is the real live view on `caseback --demo`'s made-up sessions; the
 session beside it and the tmux window around it are mocked up for the recording. See
@@ -41,8 +41,15 @@ and with tmux, `Enter` takes you straight to one.
 - **What finished while you were away.** In the live view, a session that finishes its work
   is marked *done* until you look at it. Selecting it or opening it counts as looking, and
   `x` clears them all. A session you're in, or that's beside caseback, isn't marked: you saw
-  it. caseback can't see you reading a session in some other terminal, and it doesn't save
-  these marks, so a restart clears them.
+  it. caseback can't see you reading a session in some other terminal. The marks are kept
+  when caseback restarts, for sessions still idle. `Tab` goes to the next session that
+  needs you, waiting or done. When you come back to caseback, from a session or another
+  window, it says in one line who finished or started waiting meanwhile.
+- **Back after a restart.** If the machine restarted, or tmux did, since the live view last
+  saw your sessions running, the footer says how many a restart ended, and `u` opens each
+  one again in a tmux window of its own, in the same conversation. A session you closed
+  yourself, with the machine and tmux carrying on, isn't offered. They are offered for
+  three days.
 
 For each session:
 
@@ -55,10 +62,23 @@ For each session:
   where caseback can find it: Codex CLI records it, and Claude Code reports it through
   caseback's [status line](#plan-usage-limits). Otherwise caseback guesses (1M for Gemini
   models or once a session is past 200k, else 200k). `--window` sets the size for every
-  session instead.
+  session instead. Claude Code compacts a conversation before its window is full (at 400k
+  on a 1M model, unless you set it otherwise); once the status line has shown where, the
+  gauge measures against that point, as Claude Code's own `/context` does. `⇣2` after
+  it: the conversation has been compacted twice.
+- **Prompt cache.** For Claude Code, with caseback's status line, a session that isn't
+  working says how long its prompt cache stays warm (`cache warm 42m`): until then, its
+  next prompt costs far less.
 - **Activity.** Tool calls per minute over the last half hour, as a sparkline.
 - **The thread.** The last prompt, what the agent is doing right now, and its recap when a
   session goes quiet (Claude Code writes one).
+- **Quiet, or going round in circles.** A busy session that has written nothing for 5
+  minutes, with no tool or sub-agent running, is marked *quiet*: it may be thinking hard,
+  waiting out a rate limit, or stuck. One whose same call (the same command, say) has
+  failed three times in ten minutes says so.
+- **Sub-agents.** For Claude Code, each running sub-agent on a row of its own: its kind,
+  model, how full its own context is, its tool calls, how long it has run, and what it was
+  asked (three at most, then how many more).
 - **Work done.** Tool calls by type, files edited, turns, and tokens. Failed commands are in
   the details (`Space`).
 - **Where.** The folder, git branch, model and permission mode.
@@ -104,6 +124,10 @@ with `r`, which resumes it by id, so caseback is sure from then on. "Resumed by 
 from the terminal's command line, so after `/new` in such a terminal, caseback still shows
 the conversation it was started on.
 
+Codex compresses a conversation it hasn't touched for a week. caseback can read those, for
+`r`, when it runs on Python 3.14 or newer (`uv tool install --python 3.14 caseback`); on
+older Pythons, `r` leaves them out. `codex resume` still finds them.
+
 Other agents that keep their state on disk can be added with an adapter. See
 [adding an agent].
 An adapter can live in caseback or ship as its own package, and `caseback agents` lists
@@ -141,6 +165,8 @@ caseback --bell       # also ring the terminal bell when a session finishes or n
 caseback --all        # include sessions that have exited
 caseback --once               # print one snapshot and exit
 caseback --json               # print one snapshot as JSON, for scripts
+caseback --watch              # the same, then a JSON line for each change
+caseback wait                 # wait until a session needs you or finishes
 caseback --compact            # start with compact 3-line cards
 caseback --no-animation       # no spinners; redraw only for changes, keys, once a minute
 caseback --no-usage-commands  # don't run agents' usage-limit commands
@@ -155,7 +181,7 @@ window of its own and takes your terminal there ([why](#work-from-one-screen-tmu
 | `↑` `↓` `j` `k` | Select a session (`←` `→` `h` `l` too)                      |
 | `Enter`         | Jump into the session ([tmux](#work-from-one-screen-tmux)); otherwise show its details |
 | `Ctrl-\`        | Come back to caseback; on caseback, widen the list or split it again |
-| `Space`         | Show details: edited files and recent activity              |
+| `Space`         | Show details: what's uncommitted, edited files, recent activity |
 | `c`             | Toggle compact 3-line cards                                 |
 | `/`             | Filter sessions by title, folder, branch, agent, model, status, or what it's doing |
 | `Esc`           | Close details, filter or help; in `n` and `r`, go back a step or cancel |
@@ -164,8 +190,11 @@ window of its own and takes your terminal there ([why](#work-from-one-screen-tmu
 | `o`             | Open the session's folder                                   |
 | `x`             | Clear every *done* mark                                     |
 | `X`             | Close the session, after asking (`r` brings it back)        |
+| `D`             | Close every idle session you've seen, after asking, saying the memory it frees |
 | `R`             | Restart the session in the same conversation, after asking: picks up an update (tmux) |
 | `g` `G`         | Go to the first or last session                             |
+| `Tab`           | Go to the next session that needs you (waiting or done)     |
+| `u`             | Reopen the sessions a restart ended, each in its own window (tmux) |
 | `PgUp` `PgDn`   | Move a screen of sessions at a time                         |
 | `?`             | Show all keyboard shortcuts                                 |
 | `q`             | Quit                                                        |
@@ -208,8 +237,8 @@ opening another. `--here` keeps caseback in the terminal you started it from.
 caseback's window, and you're in it. The next `Enter` swaps another session in, and the one
 it replaces goes back to where the new one was. To come back, press `Ctrl-\` or click
 caseback. Press `Ctrl-\` again to widen the list to the full window, and once more (or
-`Enter`) to split it again. When you come back, the session that needs you most is selected,
-so `Enter` takes you straight to the next one.
+`Enter`) to split it again. When you come back, the session you were in is still selected,
+and the cards are sorted afresh, whoever needs you most on top (`g` goes there).
 
 **New sessions.** `n` opens on the folders inside the one you started caseback in, and you
 move around them as in a file manager (see the keys above); folders you've worked in say
@@ -233,13 +262,15 @@ session to be in tmux. `R`, then `y`, restarts it in its own pane: caseback clos
 the same conversation up again (`claude --resume <id>`, `codex resume <id>`), so you keep its
 history (one with no conversation yet just starts again). It does
 the same for a session that's up to date, to pick up changed settings. caseback won't restart
-a session while it's working, and says so if it is waiting for you, because whatever it asked
-is lost. Only the conversation comes back, in the permission mode it was in (for Claude
+a session while it's working or its sub-agents are. It says so if a session is waiting for
+you, because whatever it asked is lost, and if it is *watching*: the command it left running
+stops, and doesn't start again until you ask the session to. That way, a session that is
+always watching something can still be restarted. Only the conversation comes back, in the permission mode it was in (for Claude
 Code; except bypassing permissions, which you turn on again yourself) or on the model it was
 on (for Codex): other options it was started with aren't passed again. If the pane runs your own shell rather than the
 session alone, caseback leaves it and opens the session in a new tmux window instead.
 
-**Nothing is closed** unless you close it with `X` or restart it with `R`. Sessions keep running when you leave
+**Nothing is closed** unless you close it with `X` or `D`, or restart it with `R`. Sessions keep running when you leave
 them, when caseback moves them
 out of the way (each goes to a tmux window of its own, named after it), and when you quit
 caseback (its window is then named after the session left in it).
@@ -269,7 +300,8 @@ in caseback, make caseback that command. In `~/.claude/settings.json`:
 ```
 
 Claude Code then shows a short status line (model, context used, and both limits), and
-caseback saves the limits, and each session's context window size, for the dashboard. This
+caseback saves the limits, and each session's context window size and where it compacts,
+for the dashboard. This
 replaces any status line you already have.
 
 Codex CLI writes its limits into each conversation's file with every reply, so caseback
@@ -280,12 +312,34 @@ them, in the background, while an agy session is running, and at most once every
 It saves the answer in `~/.cache/caseback/antigravity/usage.json`. Each group of models has
 its own allowances; groups you haven't used are left out, unless you haven't used any. `--no-usage-commands` turns this off.
 
+When a limit is being used faster than its window goes by, so that at that pace it would
+run out well before it resets, the header says when: `⚠ runs out ~Sun 18:48`. This comes
+only from the agent's own percentage and how much of the window had gone when it reported
+it, and says nothing until a tenth of the window has gone and half of it is used.
+
 ## JSON output
 
 `caseback --json` prints every session, from every agent, with its state and activity, plus
 usage limits and any agent that couldn't be read. The output has a
 `schema_version`, which goes up when a field is removed or changes meaning. New fields can
 appear at any time.
+
+`caseback --watch` prints the same first, then one JSON line for each change, for as long
+as it runs: a session `started` or `ended`, `needs-you`, is `done` (finished its work), or
+changed `status` otherwise. Each says when, the session's state before, and the session as
+`--json` has it.
+
+`caseback wait` blocks until a session needs you or finishes, prints that event as one
+JSON line, and exits, so a script (or another agent) can wait on one:
+
+```sh
+caseback wait invoices --for done && say "invoices is done"
+caseback wait --for needs-you --timeout 600   # exits 124 if nobody needs you in 10 minutes
+```
+
+Words narrow it to the sessions they match, as `/` does. `--for needs-you` and `--for idle`
+are met by a session already so; `done` and `ended` only by a change after `wait` starts.
+Both look every 2 seconds (`-i`), so a change that comes and goes in between isn't seen.
 
 ## How it works
 
@@ -298,7 +352,7 @@ The Claude Code adapter reads the small file Claude Code keeps for each running 
 `~/.claude/sessions/` (whether a session is busy, idle, waiting or has a command running,
 and why; in our checks it
 matched what `claude agents --json` prints), and each conversation's transcript in
-`~/.claude/projects/`. It reads
+`~/.claude/projects/`, with its sub-agents' beside it. It reads
 each transcript in full once, then reads only what has been added since, so it stays fast on
 long sessions.
 
@@ -322,7 +376,10 @@ background server), then read the conversation's own files: Codex's rollout file
   CLI's databases from a copy in a private temporary folder, removed straight after.
   `caseback claude statusline` writes only in its own cache folder:
   `~/.cache/caseback/claude/limits.json`, and one file per session in `windows/` holding its
-  context window size (removed once it hasn't changed for a month).
+  context window size, and in `prompt-cache/` holding when its cache goes cold (each removed
+  once it hasn't changed for a month). The live view keeps its
+  *done* marks in `~/.cache/caseback/live/done.json`, and the sessions it saw running
+  (agent, conversation id, folder and title, for `u`) in `running.json` beside it.
 - **No credentials.** Claude Code keeps credentials in `*.key` files next to the session
   files. caseback never opens them.
 - **Runs agents' usage commands when needed**, such as `agy usage` for Antigravity CLI's
@@ -350,7 +407,12 @@ background server), then read the conversation's own files: Codex's rollout file
   process is still the session's before ending it; `lsof`, only
   while one of those runs and not on Linux (which has `/proc`), to find each one's folder and
   the conversations whose lock files it holds open (caseback never takes those locks itself); `open` (or `xdg-open`) when you press
-  `o`; and `tmux`.
+  `o`; `ps` again when you press `D`, for the memory of the sessions it would close; `git`, only while a session's details are open, at most every 15 seconds, to read
+  what its folder has changed and not committed (`git diff --numstat HEAD` and
+  `git ls-files --others --exclude-standard`, told not to take git's optional locks or run
+  anything git settings could add: external diff tools, text conversion, a file-system
+  monitor, a pager, or a filter's clean command, such as Git LFS's; `git config` lists the
+  filters to switch off); and `tmux`.
 - **tmux, when you use it.** caseback asks tmux to move, zoom, swap and open panes; to start
   a server if none is running when you start a session; to attach your terminal and, with
   `--here` or when you quit, detach it again; to open a window for caseback itself; to name
