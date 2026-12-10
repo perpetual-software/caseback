@@ -1260,16 +1260,16 @@ def test_r_end_to_end_on_a_throwaway_tmux_server(real_tmux: Run, tmp_path: Path)
     assert view.tmux is not None
     assert view.tmux.panes == {session.key: view.tmux.layout[pane]}
     ask_restart(view, session.key)
+    asked = time.monotonic()
     press(view, "y")
 
     def started() -> bool:
         view.refresh(NOW)
         return "restarted" in pane_format(run, pane, "#{pane_start_command}")
 
-    while process.pid_alive(pid):
-        assert not started()  # never while the old process is there
-        time.sleep(0.05)
     assert wait_for(started)
+    assert not process.pid_alive(pid)  # the old process had gone
+    assert time.monotonic() - asked > 0.8  # waited for it: it took a second to exit
     assert pane_format(run, pane, "#{pane_dead}") == "0"
     assert pane_format(run, pane, "#{remain-on-exit}") in ("", "off")  # let go again
     assert view.flash == "restarted s1"
