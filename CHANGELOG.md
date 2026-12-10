@@ -14,6 +14,8 @@ All notable changes to caseback are listed here. The format follows
 - Documentation brought up to date with 0.6.0: where the context window's size comes from,
   how Codex sessions are matched when Codex's background server holds them, the `n` steps,
   and what caseback runs.
+- The `?` key list fits an 80-column terminal again: four rows were cut off. `--help` no
+  longer lists `X` under the keys that need tmux, and says `R` and `agy models` run commands.
 
 ## [0.6.0] - 2026-12-10
 

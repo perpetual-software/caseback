@@ -4,7 +4,7 @@ A plugin is any installed package that declares an entry point in the
 `caseback.agents` group pointing at an `Agent` subclass:
 
     [project.entry-points."caseback.agents"]
-    codex = "caseback_codex:CodexCLI"
+    example = "caseback_example:ExampleAgent"
 
 Adapters are imported only when used, so a broken plugin can't stop caseback
 from starting. It is reported instead.

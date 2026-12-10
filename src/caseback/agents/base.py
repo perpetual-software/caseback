@@ -79,7 +79,7 @@ class Agent(ABC):
     def recent(self, limit: int) -> list[Conversation]:
         """Past conversations, most recent first, for picking one up again.
 
-        Optional. Read as little as you can: this runs when someone asks to resume.
+        Optional. Read as little as you can: this runs when `n` or `r` opens.
         """
         return []
 
