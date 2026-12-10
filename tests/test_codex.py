@@ -471,3 +471,43 @@ def test_rollouts_reset_when_rewritten(tmp_path: Path) -> None:
     path.write_text(json.dumps(meta(A)) + "\n")
     r.update(NOW)
     assert r.activity.last_prompt == ""
+
+
+# ── found in review ─────────────────────────────────────────────────────────
+def test_an_approved_command_stops_looking_like_it_waits(codex: FakeCodex) -> None:
+    """Codex writes nothing more until you answer; once you have, the file moves on, even
+    if the script that ran the command hasn't returned yet."""
+    path = codex.rollout(A, [meta(A), turn_started(), turn_context(),
+                             script("c1", "make deploy", escalate="deploy")])  # fmt: skip
+    usage = line("token_usage_record", {"thread_id": A})
+    with path.open("a") as fh:  # what Codex writes as the call is made: still asking
+        fh.write(json.dumps(usage) + "\n" + json.dumps(tokens()) + "\n")
+    codex.run(41, A)
+    agent = codex.agent()
+    assert agent.sessions(NOW)[0].status is Status.WAITING
+    with path.open("a") as fh:  # approved: the command runs and finishes
+        fh.write(json.dumps(ran("make deploy")) + "\n")
+    [s] = agent.sessions(NOW)
+    assert s.status is Status.BUSY  # its script's output may come later
+    assert s.activity is not None
+    assert s.activity.last_action == "exec: make deploy"
+
+
+def test_a_fork_isnt_taken_for_the_conversation_it_came_from(codex: FakeCodex) -> None:
+    fork = "01a25f4b-0000-7000-8000-0000000000d1"
+    codex.rollout(A, [meta(A, cwd="/work/app")])
+    codex.rollout(fork, [meta(fork, cwd="/work/app")])
+    codex.hosts = [Process(9, NOW - 900, "/", A, ("codex", "app-server"), (A, fork))]
+    codex.run(41, argv=("codex", "fork", A), cwd="/work/app")
+    [s] = codex.agent().sessions(NOW)
+    assert s.session_id == fork
+
+
+def test_past_conversations_come_by_last_activity_not_by_start(codex: FakeCodex) -> None:
+    old = codex.rollout(A, [meta(A), asked("begun long ago")], day="2027/01/01")
+    new = codex.rollout(B, [meta(B), asked("begun today")])
+    os.utime(new, (NOW - 3600, NOW - 3600))
+    os.utime(old, (NOW - 60, NOW - 60))  # picked up again a minute ago
+    agent = codex.agent(include_exited=True)
+    assert [c.session_id for c in agent.recent(1)] == [A]
+    assert [s.session_id for s in agent.sessions(NOW)] == [A, B]

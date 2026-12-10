@@ -79,10 +79,13 @@ The Codex CLI and Antigravity CLI adapters are new, built against Codex 0.175 an
 Both keep their state in undocumented formats, so a new release can break them: sessions
 might then show as *new* or *busy* when they aren't. Please [report it][support] if they do.
 
-Codex doesn't write down that it's waiting for your approval until you answer. caseback
-shows a Codex session as needing permission while a command that asked to run outside
-Codex's sandbox has no result yet, which is when Codex asks you. A question Codex asks you
-in its reply shows as *idle*, as it does for other agents. With Codex's background server
+Codex doesn't write down that it's waiting for your approval, so for Codex *needs
+permission* is a guess. caseback shows it when Codex's last step was a command asking to run
+outside its sandbox and nothing has been written since: Codex asks you before running such a
+command, and writes nothing more until you answer. A command you've already approved that
+Codex waits on quietly can look the same for a while, and approvals Codex asks for in other
+ways (an MCP tool, say) show as *busy*. A question Codex asks you in its reply shows as
+*idle*, as it does for other agents. With Codex's background server
 (`codex app-server`), each terminal is matched to its conversation by the id it was resumed
 with, or by its folder when only one conversation there could be its own.
 

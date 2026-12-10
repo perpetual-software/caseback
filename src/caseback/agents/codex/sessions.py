@@ -72,7 +72,7 @@ def find(lock_dir: Path) -> Found:
 
 
 def rollout_files(root: Path) -> list[Path]:
-    """Every rollout, newest first (their names start with when they began)."""
+    """Every rollout, newest first by when it began (their names start with that)."""
     out: list[Path] = []
     for day in _newest_first(root / "sessions", 3):
         try:
@@ -80,6 +80,18 @@ def rollout_files(root: Path) -> list[Path]:
         except OSError:
             continue
     return out
+
+
+def by_last_activity(root: Path) -> list[tuple[float, Path]]:
+    """Every rollout with when it last changed, most recent first: a conversation begun
+    long ago and picked up again today belongs near the top."""
+    out: list[tuple[float, Path]] = []
+    for path in rollout_files(root):
+        try:
+            out.append((path.stat().st_mtime, path))
+        except OSError:
+            continue
+    return sorted(out, key=lambda found: -found[0])
 
 
 def _newest_first(folder: Path, depth: int) -> list[Path]:
@@ -206,15 +218,22 @@ class SessionReader:
         taken = {c for held in out.values() for c in held}
         free = [c for c in served if c not in taken]
         waiting = [p for p in running if not p.held]
-        for p in list(waiting):  # `codex resume <id>` / `codex fork <id>` says which
+        forked_from: dict[int, str] = {}
+        for p in list(waiting):
             named = next((a for a in p.argv[2:] if CONVERSATION_ID.fullmatch(a)), "")
-            if len(p.argv) > 2 and p.argv[1] in ("resume", "fork") and named in free:
+            verb = p.argv[1] if len(p.argv) > 2 else ""
+            if verb == "resume" and named in free:  # `codex resume <id>` says which
                 out[p.pid] = (named,)
                 free.remove(named)
                 waiting.remove(p)
+            elif verb == "fork":  # `codex fork <id>` makes a new conversation from <id>
+                forked_from[p.pid] = named
         roots = {c: m for c in free if (m := self._meta(c, now)) and not m.parent}
         for p in waiting:  # otherwise, the only one in its folder
-            here = [c for c, m in roots.items() if p.cwd and m.cwd == p.cwd]
+            here = [
+                c for c, m in roots.items()
+                if p.cwd and m.cwd == p.cwd and c != forked_from.get(p.pid)
+            ]  # fmt: skip
             if len(here) == 1 and sum(1 for q in waiting if q.cwd == p.cwd) == 1:
                 out[p.pid] = (here[0],)
         return out
@@ -270,14 +289,8 @@ class SessionReader:
 
     def _exited(self, running: set[str], used: set[str], now: float) -> list[Session]:
         out: list[Session] = []
-        for path in rollout_files(self.root):
-            if len(out) >= MAX_EXITED:
-                break
-            try:
-                modified = path.stat().st_mtime
-            except OSError:
-                continue
-            if modified < now - EXITED_WINDOW_SECONDS:
+        for modified, path in by_last_activity(self.root):
+            if len(out) >= MAX_EXITED or modified < now - EXITED_WINDOW_SECONDS:
                 break
             meta = read_meta(path)
             cid = meta.conversation_id
@@ -322,7 +335,7 @@ class SessionReader:
 
         Only the end of each file is read: Codex writes them with every reply.
         """
-        for path in rollout_files(self.root)[:LIMIT_FILES]:
+        for _, path in by_last_activity(self.root)[:LIMIT_FILES]:
             try:
                 stat = path.stat()
             except OSError:
@@ -339,7 +352,7 @@ class SessionReader:
     def recent(self, limit: int) -> list[Conversation]:
         names = self.names.get()
         out: list[Conversation] = []
-        for path in rollout_files(self.root):
+        for modified, path in by_last_activity(self.root):
             if len(out) >= limit:
                 break
             meta = read_meta(path)
@@ -349,10 +362,6 @@ class SessionReader:
                 or meta.source not in INTERACTIVE_SOURCES
                 or not meta.cwd
             ):
-                continue
-            try:
-                modified = path.stat().st_mtime
-            except OSError:
                 continue
             title = names.get(meta.conversation_id) or _first_prompt(path) or "(untitled)"
             out.append(Conversation(AGENT_ID, meta.conversation_id, title, meta.cwd, modified))

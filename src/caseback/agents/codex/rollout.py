@@ -157,9 +157,12 @@ class Rollout:
 
     @property
     def asking(self) -> str:
-        """The call that asked to run outside the sandbox and has no output yet, in one
-        line: Codex asks you before running such a call (unless told never to ask), and
-        writes nothing until it has its answer. "" if there is none."""
+        """The call that asked to run outside the sandbox, if nothing has been written since
+        but its token counts, in one line. Codex asks you before running such a call
+        (unless told never to ask) and writes nothing more until you answer; once you
+        have, the file moves on. A guess: a command you've approved that Codex waits on
+        quietly looks the same, and an approval asked for another way isn't seen.
+        "" if there is none."""
         if not self.turn_open or self.approval_policy == "never":
             return ""
         open_asks = [c for c in self._pending if c in self._asks]
@@ -179,6 +182,8 @@ class Rollout:
     def _ingest(self, d: Record) -> None:
         kind, p = d.get("type"), d["payload"]
         ts = parse_timestamp(d.get("timestamp")) if d.get("timestamp") else 0.0
+        if self._asks and not _bookkeeping(kind, p):
+            self._asks = {}  # written on: whatever it asked has been answered
         if kind == "session_meta":
             self._meta(p)
         elif kind == "turn_context":
@@ -390,6 +395,11 @@ def read_meta(path: Path) -> Meta:
     if isinstance(payload, dict):
         reader._meta(payload)  # the same parsing, without reading on
     return reader.meta
+
+
+def _bookkeeping(kind: object, p: Record) -> bool:
+    """Records Codex writes as a call is made, before any approval: token counts."""
+    return kind == "token_usage_record" or (kind == "event_msg" and p.get("type") == "token_count")
 
 
 def _unquote(quoted: str) -> str:
