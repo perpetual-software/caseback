@@ -620,10 +620,10 @@ def test_restart_wont_act_on_a_guess(codex: FakeCodex) -> None:
     assert agent.sessions(NOW)[0].session_id == A  # shown, as a good guess
     command, why = restart_of(agent)
     assert command is None
-    assert "guessed" in why
+    assert "only guess" in why
 
 
-@pytest.mark.parametrize("case", ["fork", "child first", "two roots"])
+@pytest.mark.parametrize("case", ["fork", "child first", "remote"])
 def test_restart_wont_act_when_the_conversation_isnt_known(codex: FakeCodex, case: str) -> None:
     if case == "fork":
         codex.rollout(B, [meta(B)])
@@ -632,10 +632,8 @@ def test_restart_wont_act_when_the_conversation_isnt_known(codex: FakeCodex, cas
     elif case == "child first":  # a sub-agent's file read before its parent's is written
         codex.rollout(SUB, [sub_meta()])
         codex.run(41, A, SUB)
-    else:
-        codex.rollout(A, [meta(A)])
-        codex.rollout(B, [meta(B)])
-        codex.run(41, A, B)
+    else:  # its conversations are on another machine's server
+        codex.run(41, argv=("codex", "--remote", "ws://box:8080"))
     command, why = restart_of(codex.agent())
     assert command is None
     assert "doesn't know which conversation" in why
@@ -653,7 +651,9 @@ def test_a_server_hosted_session_counts_its_sub_agents(codex: FakeCodex) -> None
 
 
 def test_a_conversation_its_server_holds_isnt_shown_as_exited(codex: FakeCodex) -> None:
-    codex.rollout(A, [meta(A), asked("in the editor")])
+    path = codex.rollout(A, [meta(A), asked("in the editor")])
+    os.utime(path, (NOW - 60, NOW - 60))
+    assert [s.session_id for s in codex.agent(include_exited=True).sessions(NOW)] == [A]
     serving(codex, A)  # held for something caseback can't see, such as an editor
     assert codex.agent(include_exited=True).sessions(NOW) == []
 
@@ -661,7 +661,8 @@ def test_a_conversation_its_server_holds_isnt_shown_as_exited(codex: FakeCodex) 
 # ── more found in review ─────────────────────────────────────────────────────
 def test_text_inside_a_command_or_patch_isnt_taken_for_asking(codex: FakeCodex) -> None:
     patch = 'tools.apply_patch("+ sandbox_permissions:\\"require_escalated\\"")'
-    for source in ('tools.exec_command({cmd:"rg require_escalated src"})', patch):
+    commented = '// don\'t ask\ntools.exec_command({cmd:"ls"}) // it\'s "require_escalated"'
+    for source in ('tools.exec_command({cmd:"rg require_escalated src"})', patch, commented):
         assert escalation(source) is None
     asking = (
         'tools.exec_command({cmd:"curl x",'
@@ -730,3 +731,40 @@ def test_a_direct_shell_call_is_counted_once(codex: FakeCodex) -> None:
     codex.run(41, A)
     a = one(codex).activity
     assert (a.tools["shell"], a.errors) == (1, 1)
+
+
+def test_more_than_one_conversation_shows_the_newest_as_a_guess(codex: FakeCodex) -> None:
+    """After /new, say, if Codex kept the old conversation's lock."""
+    old = codex.rollout(A, [meta(A), asked("the old one")])
+    new = codex.rollout(B, [meta(B), asked("the new one")])
+    os.utime(old, (NOW - 3600, NOW - 3600))
+    os.utime(new, (NOW - 60, NOW - 60))
+    codex.run(41, A, B)
+    agent = codex.agent()
+    [s] = agent.sessions(NOW)
+    assert s.activity is not None
+    assert (s.session_id, s.status, s.activity.last_prompt) == (B, Status.IDLE, "the new one")
+    command, why = restart_of(agent)
+    assert command is None
+    assert "only guess" in why
+
+
+def test_a_held_conversation_with_another_not_yet_written_is_a_guess(codex: FakeCodex) -> None:
+    codex.rollout(A, [meta(A), asked("the old one")])
+    codex.run(41, A, B)  # B: just begun, no file yet
+    agent = codex.agent()
+    assert agent.sessions(NOW)[0].session_id == A
+    assert restart_of(agent)[0] is None
+
+
+def test_no_update_mark_where_r_wont_restart(codex: FakeCodex, tmp_path: Path) -> None:
+    codex.rollout(A, [meta(A, cwd="/work/app")])
+    serving(codex, A)
+    codex.run(41, cwd="/work/app")  # matched by folder: a guess
+    agent = CodexCLI(
+        root=codex.root, find=lambda d: Found(list(codex.running), list(codex.hosts)),
+        program=lambda name: tmp_path / "Caskroom/codex/0.176.0/bin/codex",
+        was_replaced=lambda name, started_at: True,
+    )  # fmt: skip
+    [s] = agent.sessions(NOW)
+    assert (s.session_id, s.update) == (A, "")

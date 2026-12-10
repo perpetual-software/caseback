@@ -48,7 +48,8 @@ _TURN_ENDS = frozenset({"task_complete", "turn_aborted"})
 # a string (a command, a patch) is never taken for one of the script's own fields.
 _STRING = r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'|`(?:[^`\\]|\\.)*`'
 _JS_FIELD = re.compile(
-    rf'(?P<key>[A-Za-z_$][\w$]*|"[A-Za-z_]\w*")\s*:\s*(?P<value>{_STRING}|true|false)|{_STRING}',
+    rf'(?P<key>[A-Za-z_$][\w$]*|"[A-Za-z_]\w*")\s*:\s*(?P<value>{_STRING}|true|false)'
+    rf"|//[^\n]*|/\*.*?\*/|{_STRING}",  # comments and strings are skipped whole
     re.S,
 )
 _ESCALATING = frozenset(
@@ -77,7 +78,7 @@ def script_fields(script: str) -> list[tuple[str, object]]:
     out: list[tuple[str, object]] = []
     for m in _JS_FIELD.finditer(script):
         if m.group("key") is None:
-            continue  # a string on its own
+            continue  # a string or comment on its own
         key, raw = m.group("key").strip('"'), m.group("value")
         value: object = raw == "true" if raw in ("true", "false") else _js_string(raw)
         if value is not None:

@@ -92,7 +92,9 @@ With Codex's background server (`codex app-server`) holding them instead, caseba
 a terminal to the conversation it resumed by id, or guesses from its folder when only one
 conversation there could be its own. A `codex fork`, or a session caseback can't match,
 shows as *other* (*conversation not known yet*). `R` restarts a Codex session only when
-caseback is sure which conversation it's on: never on a guess.
+caseback is sure which conversation it's on: never on a guess. With the background server,
+"resumed by id" comes from the terminal's command line, so after `/new` in a terminal
+started with `codex resume <id>`, caseback still shows the conversation it was started on.
 
 Other agents that keep their state on disk can be added with an adapter. See
 [adding an agent].

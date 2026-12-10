@@ -101,7 +101,8 @@ class CodexCLI(Agent):
         for s in found:
             # a conversation's file names the Codex that wrote it, which a resume may not
             # update: only a process started before Codex was replaced runs an older one
-            older = s.alive and newer(installed, s.version or "0.0")
+            restartable = self._reader.known.get(s.key) in (Known.HELD, Known.FRESH)
+            older = restartable and s.alive and newer(installed, s.version or "0.0")
             replaced = older and self._was_replaced(COMMAND, s.started_at)
             s.update = installed if replaced else ""
         return found
@@ -139,8 +140,8 @@ class CodexCLI(Agent):
 
     def restart_refused(self, session: Session) -> str:
         known = self._reader.known.get(session.key)
-        if known is Known.FOLDER:
-            return "caseback only guessed its conversation, from its folder"
+        if known is Known.GUESSED:
+            return "caseback can only guess which conversation it's on"
         if known is Known.UNKNOWN:
             return "caseback doesn't know which conversation it's on yet"
         return ""

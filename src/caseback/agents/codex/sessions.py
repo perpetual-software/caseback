@@ -199,7 +199,7 @@ class Known(StrEnum):
     """How sure caseback is which conversation a session is on."""
 
     HELD = "held"  # it holds the conversation's lock, or resumed it by id: certain
-    FOLDER = "folder"  # its server's only conversation in its folder: a good guess
+    GUESSED = "guessed"  # shown, but not certain: never restarted
     FRESH = "fresh"  # a new `codex` that hasn't been asked anything yet
     UNKNOWN = "unknown"
 
@@ -229,6 +229,7 @@ class SessionReader:
         self._listing: tuple[float, list[tuple[float, Path]]] = (0.0, [])
         self._unclaimed: list[str] = []  # conversations a server holds for no session here
         self.known: dict[str, Known] = {}  # session key -> how its conversation is known
+        self._known: dict[str, Known] = {}
 
     # ── files ────────────────────────────────────────────────────────────────
     def rollout_path(self, cid: str, now: float) -> Path | None:
@@ -262,7 +263,7 @@ class SessionReader:
         claimed = self._claim(running, found.hosts, now)
         mine = {c for claim in claimed.values() for c in claim.conversations}
         self._unclaimed = [c for h in found.hosts for c in h.held if c not in mine]
-        self.known = {}
+        self._known = {}
         used: set[str] = set()
         out = [self._session(p, claimed.get(p.pid), used, now) for p in running]
         if self.options.include_exited:
@@ -271,6 +272,7 @@ class SessionReader:
             out += self._exited(held | {s.session_id for s in out}, used, now)
         self._rollouts = {k: v for k, v in self._rollouts.items() if k in used}
         self._since = {k: v for k, v in self._since.items() if k in {s.key for s in out}}
+        self.known = self._known  # all at once: R may ask while sessions are read
         return out
 
     def listing(self, now: float) -> list[tuple[float, Path]]:
@@ -314,7 +316,7 @@ class SessionReader:
             here = [c for c, m in free.items() if m.cwd == p.cwd]
             rivals = [q for q in waiting if q.cwd == p.cwd and q.pid not in out]
             if len(here) == 1 and len(rivals) == 1 and not unread:
-                out[p.pid] = Claim(self._family(here[0], metas), Known.FOLDER)
+                out[p.pid] = Claim(self._family(here[0], metas), Known.GUESSED)
         return out
 
     def _family(self, root: str, metas: dict[str, Meta | None]) -> tuple[str, ...]:
@@ -334,13 +336,17 @@ class SessionReader:
         rollouts = {c: r for c in ids if (r := self.rollout(c, now))}
         roots = [c for c, r in rollouts.items() if is_root(r.meta)]
         how = invocation(p.argv)
-        if claim and len(roots) == 1:
+        plain = not how.verb and not how.elsewhere  # `codex`, here, perhaps with a prompt
+        if claim and len(roots) == 1 and len(rollouts) == len(ids):
             cid, known = roots[0], claim.known
-        elif (
-            claim and claim.known is Known.HELD and len(ids) == 1 and not rollouts and not how.verb
-        ):
+        elif claim and roots:
+            # more than one conversation, or one not written yet (after /new, say): show the
+            # one written to last, but as a guess
+            cid = max(roots, key=lambda c: _modified(rollouts[c].path))
+            known = Known.GUESSED
+        elif claim and claim.known is Known.HELD and len(ids) == 1 and not rollouts and plain:
             cid, known = ids[0], Known.FRESH  # a new `codex`: its file comes with your first prompt
-        elif not claim and not how.verb and not self._unclaimed:
+        elif not claim and plain and not self._unclaimed:
             cid, known = "", Known.FRESH  # its server hasn't begun its conversation yet
         else:
             # no conversation of its own read yet (a fork, say), a sub-agent's read before
@@ -362,7 +368,7 @@ class SessionReader:
             version=root.meta.version if root else "",
             title=self.names.get().get(cid, "") or (root.title if root else ""),
         )
-        self.known[session.key] = known
+        self._known[session.key] = known
         if known is Known.UNKNOWN:
             session.status, session.raw_status = Status.OTHER, "conversation not known yet"
         if root is not None:
@@ -495,3 +501,10 @@ def _first_prompt(path: Path) -> str:
     r = Rollout(path)
     r.update(time.time())
     return r.title
+
+
+def _modified(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
