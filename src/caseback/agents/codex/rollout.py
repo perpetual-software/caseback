@@ -245,6 +245,7 @@ class Rollout:
     def _ingest(self, d: Record) -> None:
         kind, p = d.get("type"), d["payload"]
         ts = parse_timestamp(d.get("timestamp")) if d.get("timestamp") else 0.0
+        self.activity.last_written = max(self.activity.last_written, ts)
         if self._asks and not _bookkeeping(kind, p):
             self._asks = {}  # written on: whatever it asked has been answered
         if kind == "session_meta":
@@ -357,7 +358,7 @@ class Rollout:
             text = output if isinstance(output, str) else json.dumps(output)
             match = _EXIT_CODE.search(text[:2000])
             if summary and match and match.group(1) != "0":
-                self.activity.errors += 1
+                self.activity.failed(ts, summary)
                 self._event(ts, "error", f"{summary} (exit {match.group(1)})")
         elif kind == "web_search_call":
             action = p.get("action")
@@ -399,7 +400,7 @@ class Rollout:
             self._count("shell", f"shell: {command}" if isinstance(command, str) else "shell", ts)
         code = item.get("exit_code")
         if (isinstance(code, int) and code != 0) or item.get("status") == "failed":
-            self.activity.errors += 1
+            self.activity.failed(ts, f"shell: {command}")
             self._event(ts, "error", f"shell: {command} (exit {code})")
         if self._pending:  # what it is on now, not the command that just finished
             self.activity.last_action = self.waiting_call

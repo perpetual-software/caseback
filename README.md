@@ -68,6 +68,10 @@ For each session:
 - **Activity.** Tool calls per minute over the last half hour, as a sparkline.
 - **The thread.** The last prompt, what the agent is doing right now, and its recap when a
   session goes quiet (Claude Code writes one).
+- **Quiet, or going round in circles.** A busy session that has written nothing for 5
+  minutes, with no tool or sub-agent running, is marked *quiet*: it may be thinking hard,
+  waiting out a rate limit, or stuck. One whose same call (the same command, say) has
+  failed three times in ten minutes says so.
 - **Sub-agents.** For Claude Code, each running sub-agent on a row of its own: its kind,
   model, how full its own context is, its tool calls, how long it has run, and what it was
   asked (three at most, then how many more).

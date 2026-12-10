@@ -8,6 +8,9 @@ All notable changes to caseback are listed here. The format follows
 
 ### Added
 
+- A busy session that has written nothing for 5 minutes, with no tool or sub-agent running,
+  is marked *quiet*; one whose same call has failed three times in ten minutes says so.
+  `--json` has each session's `last_written`.
 - A usage limit being used faster than its window goes by says when it would run out at
   that pace, if that is well before it resets: `⚠ runs out ~Sun 18:48`.
 - After a restart of the machine or of tmux, the live view says how many sessions it

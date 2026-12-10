@@ -24,6 +24,7 @@ from caseback.model import (
     Status,
     UsageLimits,
     WaitReason,
+    quiet_since,
     sort_sessions,
 )
 from caseback.ui import theme as t
@@ -322,6 +323,19 @@ def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
             rows.append([("↳ ", colour), (turn, t.bold(colour)), (clean(a.last_action), t.TEXT)])
         else:
             rows.append([("↳ ", colour), (clean(a.last_action), t.MUTED)])
+
+    call, times = a.failing_again(ctx.now) if s.status is Status.BUSY else ("", 0)
+    if call:
+        rows.append(Flex([
+            ("✗ ", t.BAD), (f"failed {times}× in 10m", t.bold(t.BAD)), (f"  {clean(call)}", t.TEXT),
+        ], 2))  # fmt: skip
+
+    quiet = quiet_since(s, ctx.now)
+    if quiet:
+        rows.append([
+            ("… ", t.WARN), (f"quiet {duration(ctx.now - quiet)}", t.bold(t.WARN)),
+            ("  nothing written since: thinking, waiting on its API, or stuck", t.MUTED),
+        ])  # fmt: skip
 
     rows += _subagent_rows(a, ctx)
 

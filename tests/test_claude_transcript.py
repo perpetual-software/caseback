@@ -347,3 +347,22 @@ def test_a_plan_is_waited_on_by_its_first_line(tmp_path: Path) -> None:
 def test_odd_question_and_plan_inputs_fall_back_to_the_tool_name() -> None:
     assert summarize_tool("AskUserQuestion", {"questions": "?"}) == "AskUserQuestion"
     assert summarize_tool("ExitPlanMode", {"plan": 3}) == "ExitPlanMode"
+
+
+def test_the_same_call_failing_again_and_again_is_flagged(tmp_path: Path) -> None:
+    records: list[dict[str, object]] = []
+    for n, at in enumerate((NOW - 500, NOW - 300, NOW - 100)):
+        records += [
+            tool_use(f"b{n}", "Bash", {"command": "make test"}, at=at),
+            tool_result(f"b{n}", error=True, content="exit 2", at=at + 5),
+        ]
+    records += [
+        tool_use("r1", "Read", {"file_path": "/w/a.py"}, at=NOW - 90),
+        tool_result("r1", error=True, content="no such file", at=NOW - 89),
+    ]
+    a = parse(tmp_path / "t.jsonl", records).activity
+    assert a.errors == 4
+    call, times = a.failing_again(NOW)
+    assert (times, call.startswith("Bash")) == (3, True)
+    assert "make test" in call
+    assert a.failing_again(NOW + 200) == ("", 0)  # the first has gone out of the ten minutes

@@ -98,6 +98,7 @@ class Activity:
     last_prompt: str = ""
     last_prompt_at: float = 0.0
     last_action: str = ""
+    last_written: float = 0.0  # when the agent last wrote anything for this session
     waiting_on: str = ""  # the call or question the session is waiting on, if known
     agents_running: int = 0  # sub-agents working for this session, including background ones
     background_agents: int = 0  # of those, how many run on after the session's turn ends
@@ -106,11 +107,42 @@ class Activity:
     recap_at: float = 0.0
     tool_calls_per_minute: Counter[int] = field(default_factory=Counter)  # epoch minute -> calls
     recent: deque[Event] = field(default_factory=lambda: deque(maxlen=RECENT_EVENTS))
+    failures: deque[tuple[float, str]] = field(default_factory=lambda: deque(maxlen=50))
+
+    def failed(self, at: float, call: str = "") -> None:
+        """Count a failed call; `call` says which ("Bash: make test"), if known."""
+        self.errors += 1
+        if call:
+            self.failures.append((at, call))
+
+    def failing_again(self, now: float) -> tuple[str, int]:
+        """The call that failed most in the last ten minutes, and how often, if that is
+        three times or more: the session may be going round in circles."""
+        recent = Counter(call for at, call in self.failures if now - at <= LOOP_SECONDS)
+        call, times = recent.most_common(1)[0] if recent else ("", 0)
+        return (call, times) if times >= LOOP_FAILURES else ("", 0)
 
     def sparkline(self, minutes: int, now: float) -> list[int]:
         """Tool calls in each of the last `minutes` minutes, oldest first."""
         current = int(now // 60)
         return [self.tool_calls_per_minute.get(current - i, 0) for i in range(minutes - 1, -1, -1)]
+
+
+LOOP_FAILURES, LOOP_SECONDS = 3, 600.0  # the same call failing this often, this soon
+QUIET_AFTER = 300.0  # seconds a busy session can write nothing before it's called quiet
+
+
+def quiet_since(s: Session, now: float) -> float:
+    """When a busy session last wrote anything, if it has written nothing for a while
+    with no tool or sub-agent running that would explain it; else 0. It may be thinking
+    hard, waiting out a rate limit, or stuck."""
+    a = s.activity
+    if s.status is not Status.BUSY or a is None or not a.last_written or a.waiting_on:
+        return 0.0
+    if a.agents_running and len(a.subagents) < a.agents_running:
+        return 0.0  # a sub-agent caseback can't see may be working
+    last = max([a.last_written, *(sub.last_active for sub in a.subagents)])
+    return last if now - last >= QUIET_AFTER else 0.0
 
 
 @dataclass

@@ -51,6 +51,7 @@ def session_json(s: Session) -> dict[str, Any]:
             "last_prompt": a.last_prompt,
             "last_prompt_at": a.last_prompt_at,
             "last_action": a.last_action,
+            "last_written": a.last_written,
             "waiting_on": a.waiting_on,
             "agents_running": a.agents_running,
             "background_agents": a.background_agents,

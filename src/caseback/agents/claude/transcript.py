@@ -191,6 +191,7 @@ class Transcript:
         kind = d.get("type")
         ts = parse_timestamp(d["timestamp"]) if d.get("timestamp") else 0.0
         a = self.activity
+        a.last_written = max(a.last_written, ts)
         if kind == "ai-title":
             self.title = str(d.get("aiTitle") or "")
         elif kind == "custom-title":
@@ -313,7 +314,7 @@ class Transcript:
                     found = _AGENT_ID.search(result)
                     self._background[tool_id] = (ts, found.group(1) if found else "")
             if block.get("is_error"):
-                a.errors += 1
+                a.failed(ts, tool[1] if tool and not side else "")
                 if not side:
                     label = short_tool(tool[0]) if tool else "tool"
                     self._event(ts, "error", f"{label}: {_text_of(block.get('content'))}")

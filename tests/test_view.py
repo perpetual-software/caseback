@@ -9,7 +9,18 @@ import pytest
 from caseback import __version__, demo
 from caseback.collect import gather
 from caseback.demo import DemoAgent
-from caseback.model import Event, LimitWindow, Session, Snapshot, Status, UsageLimits, WaitReason
+from caseback.model import (
+    Activity,
+    Event,
+    LimitWindow,
+    Session,
+    Snapshot,
+    Status,
+    SubAgent,
+    UsageLimits,
+    WaitReason,
+    quiet_since,
+)
 from caseback.ui import theme as t
 from caseback.ui.text import Painter, width
 from caseback.ui.view import Context, build, render, runs_out_at, window_length
@@ -382,3 +393,44 @@ def test_a_limit_used_faster_than_its_window_goes_says_when_it_runs_out() -> Non
     assert runs_out_at(early, NOW, NOW) == 0
     assert runs_out_at(LimitWindow("?", 90.0, NOW + 60), NOW, NOW) == 0
     assert runs_out_at(LimitWindow("week", 100.0, started + week), NOW, NOW) == 0
+
+
+def _busy(last_written: float, **activity: object) -> Session:
+    a = Activity(last_written=last_written, last_action="Bash: make test", **activity)  # type: ignore[arg-type]
+    return Session("demo", "Demo", "s1", 1, "/w", Status.BUSY, "busy", True, NOW - 3600,
+                   NOW - 900, activity=a)  # fmt: skip
+
+
+def test_a_busy_session_that_has_written_nothing_for_a_while_is_quiet() -> None:
+    assert quiet_since(_busy(NOW - 400), NOW) == NOW - 400
+    assert quiet_since(_busy(NOW - 60), NOW) == 0  # not long enough
+    assert quiet_since(_busy(NOW - 400, waiting_on="Bash: make test"), NOW) == 0  # a tool runs
+    idle = replace(_busy(NOW - 400), status=Status.IDLE)
+    assert quiet_since(idle, NOW) == 0
+    # its sub-agents' writing counts; one caseback can't see might be working
+    working = SubAgent(last_active=NOW - 30)
+    assert quiet_since(_busy(NOW - 400, agents_running=1, subagents=[working]), NOW) == 0
+    assert quiet_since(_busy(NOW - 400, agents_running=2, subagents=[]), NOW) == 0
+    stalled = SubAgent(last_active=NOW - 350)
+    assert quiet_since(_busy(NOW - 400, agents_running=1, subagents=[stalled]), NOW) == NOW - 350
+
+
+def test_a_quiet_session_says_so_on_its_card() -> None:
+    snap = Snapshot(NOW, sessions=[_busy(NOW - 7 * 60)])
+    text = render(snap, Context(now=NOW, width=100, home="/w", painter=Painter(color=False)))
+    assert "… quiet 7m00s  nothing written since: thinking, waiting on its API, or stuck" in text
+
+
+CTX100 = Context(now=NOW, width=100, home="/w", painter=Painter(color=False))
+
+
+def test_a_busy_session_failing_the_same_call_again_and_again_says_so() -> None:
+    s = _busy(NOW - 10)
+    assert s.activity is not None
+    for at in (NOW - 400, NOW - 200, NOW - 20):
+        s.activity.failed(at, "Bash: make test")
+    text = render(Snapshot(NOW, sessions=[s]), CTX100)
+    assert "✗ failed 3× in 10m  Bash: make test" in text
+    idle = replace(s, status=Status.IDLE)
+    text = render(Snapshot(NOW, sessions=[idle]), CTX100)
+    assert "failed 3×" not in text  # over: it stopped
