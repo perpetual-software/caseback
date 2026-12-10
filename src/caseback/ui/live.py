@@ -34,7 +34,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
-from caseback import restore
+from caseback import gitdiff, restore
 from caseback.agents.io import read_json, write_json_atomic
 from caseback.agents.process import pid_alive
 from caseback.launch import Choice, Launcher
@@ -88,7 +88,7 @@ HELP_ROWS: tuple[tuple[str, str], ...] = (
     ("g / G", "go to the first or last session"),
     ("Tab", "go to the next session that needs you (waiting or done)"),
     ("Enter", "jump into session (tmux), or toggle details"),
-    ("Space", "toggle session details (edited files, recent activity)"),
+    ("Space", "toggle session details (uncommitted, edited files, recent)"),
     ("Ctrl-\\", "return from a session; on caseback, widen or split again"),
     ("n / r", "new session (folder, agent, model, name), or resume one (tmux)"),
     ("→ ← in n", "open a folder, or go up; Ctrl-R for recent folders"),
@@ -220,10 +220,12 @@ class LiveView:
         marks: Path | None = None,  # where done marks are kept between runs; None: not kept
         running: Path | None = None,  # where running sessions are kept, to reopen after a restart
         reopen: Reopener | None = None,
+        git: bool = False,  # read open sessions' uncommitted changes with git
     ) -> None:
         self.load = load
         self.marks = marks
         self.running_file, self.reopen = running, reopen
+        self.git = gitdiff.Watcher() if git else None
         self.saved = restore.load(running)  # the sessions last seen running, and any lost
         self._lost_checked = False
         self.close = close  # None: closing sessions is off (--demo)
@@ -939,6 +941,13 @@ class LiveView:
         matched = [s for s in self.snapshot.sessions if matches(s, self.filter_text)]
         return replace(self.snapshot, sessions=matched)
 
+    def _changes(self, now: float) -> dict[str, gitdiff.Changes | None]:
+        """The uncommitted changes in the folders of the sessions whose details are open."""
+        if self.git is None:
+            return {}
+        folders = {s.cwd for s in self.sessions if s.key in self.expanded and s.cwd}
+        return {f: self.git.get(f, now) for f in folders}
+
     def draw(self, tick: int) -> tuple[Frame, int]:
         cols, rows = shutil.get_terminal_size((120, 40))
         now = time.time()
@@ -959,6 +968,7 @@ class LiveView:
             animate=self.animate,
             filter_text=self.filter_text,
             order_held=bool(held and len(self.snapshot.sessions) > 1),
+            changes=self._changes(now),
         )
         frame = build(self._display_snapshot(), ctx)
         self.order = frame.order

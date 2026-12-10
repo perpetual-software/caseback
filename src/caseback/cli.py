@@ -384,5 +384,6 @@ def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
         marks=None if args.demo else cache_path("live", "done.json"),
         running=None if args.demo else cache_path("live", "running.json"),
         reopen=None if args.demo else reopen,
+        git=not args.demo,
     ).run()
     return 0

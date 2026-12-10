@@ -181,7 +181,7 @@ window of its own and takes your terminal there ([why](#work-from-one-screen-tmu
 | `↑` `↓` `j` `k` | Select a session (`←` `→` `h` `l` too)                      |
 | `Enter`         | Jump into the session ([tmux](#work-from-one-screen-tmux)); otherwise show its details |
 | `Ctrl-\`        | Come back to caseback; on caseback, widen the list or split it again |
-| `Space`         | Show details: edited files and recent activity              |
+| `Space`         | Show details: what's uncommitted, edited files, recent activity |
 | `c`             | Toggle compact 3-line cards                                 |
 | `/`             | Filter sessions by title, folder, branch, agent, model, status, or what it's doing |
 | `Esc`           | Close details, filter or help; in `n` and `r`, go back a step or cancel |
@@ -406,7 +406,11 @@ background server), then read the conversation's own files: Codex's rollout file
   process is still the session's before ending it; `lsof`, only
   while one of those runs and not on Linux (which has `/proc`), to find each one's folder and
   the conversations whose lock files it holds open (caseback never takes those locks itself); `open` (or `xdg-open`) when you press
-  `o`; and `tmux`.
+  `o`; `git`, only while a session's details are open, at most every 15 seconds, to read
+  what its folder has changed and not committed (`git diff --numstat HEAD` and
+  `git ls-files --others --exclude-standard`, told not to take git's optional locks or run
+  anything a repository's settings could add: external diff tools, text conversion, a
+  file-system monitor, a pager); and `tmux`.
 - **tmux, when you use it.** caseback asks tmux to move, zoom, swap and open panes; to start
   a server if none is running when you start a session; to attach your terminal and, with
   `--here` or when you quit, detach it again; to open a window for caseback itself; to name

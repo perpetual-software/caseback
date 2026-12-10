@@ -8,6 +8,10 @@ All notable changes to caseback are listed here. The format follows
 
 ### Added
 
+- A session's details say what its folder has changed and not committed (files, lines
+  added and removed, new files), and each edited file's lines, or that it's committed.
+  caseback runs `git` for this only while details are open, without git's optional locks
+  and without anything a repository's settings could add to a diff.
 - Claude Code sessions that aren't working say how long their prompt cache stays warm
   (`cache warm 42m`), from caseback's status line, and cards count compactions (`⇣2`),
   which the details view lists with the tokens before and after. `--json` has

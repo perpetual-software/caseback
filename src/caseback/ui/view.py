@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, tzinfo
 
 from caseback import __version__
+from caseback.gitdiff import Changes
 from caseback.model import (
     Activity,
     LimitWindow,
@@ -71,6 +72,7 @@ class Context:
     animate: bool = True  # animate busy spinners
     filter_text: str = ""  # active live filter, shown in the header
     order_held: bool = False  # subtle cue that auto-sorting is paused while browsing
+    changes: Mapping[str, Changes | None] = field(default_factory=dict)  # folder -> uncommitted
 
     def clock(self, ts: float, fmt: str) -> str:
         return datetime.fromtimestamp(ts, self.tz).strftime(fmt)
@@ -459,18 +461,50 @@ def _subagent_rows(a: Activity, ctx: Context) -> list[Row]:
     return rows
 
 
+def _changes_row(changes: Changes) -> Row:
+    """What the folder has changed and not committed, all told."""
+    if not changes.files and not changes.new:
+        return [("nothing uncommitted", t.MUTED)]
+    n = len(changes.files)
+    row: Row = [("uncommitted  ", t.bold(t.MUTED))]
+    if n:
+        row += [
+            (f"{n} file{'s' if n != 1 else ''}  ", t.TEXT),
+            (f"+{changes.added}", t.OK), (" ", ""), (f"−{changes.removed}", t.BAD),
+        ]  # fmt: skip
+    if changes.new:
+        row.append((f"{'  ·  ' if n else ''}{len(changes.new)} new", t.TEXT))
+    return row
+
+
+def _file_change(changes: Changes, path: str) -> Row:
+    """An edited file's lines added and removed since the last commit."""
+    if path in changes.new:
+        return [("  new", t.OK)]
+    found = changes.files.get(path)
+    if found is None:
+        return [("  committed", t.MUTED)]
+    return [("  ", ""), (f"+{found[0]}", t.OK), (" ", ""), (f"−{found[1]}", t.BAD)]
+
+
 def is_done(s: Session, ctx: Context) -> bool:
     return s.status is Status.IDLE and s.key in ctx.done
 
 
 def _expanded_rows(s: Session, a: Activity, ctx: Context) -> list[Row]:
     rows: list[Row] = []
+    changes = ctx.changes.get(s.cwd)
+    if changes is not None:
+        rows += [[], _changes_row(changes)]
     if a.files:
         rows += [[], [("files, most recent first", t.bold(t.MUTED))]]
         inside = s.cwd.rstrip("/") + "/" if s.cwd else None
         for f in list(reversed(a.files))[:10]:
             shown = f.removeprefix(inside) if inside else f
-            rows.append([("    ✎ ", t.FILE), (short_home(shown, ctx.home), t.TEXT)])
+            row: Row = [("    ✎ ", t.FILE), (short_home(shown, ctx.home), t.TEXT)]
+            if changes is not None:
+                row += _file_change(changes, shown)
+            rows.append(row)
     rows += [[], [("recent", t.bold(t.MUTED))]]
     for event in reversed(a.recent):
         glyph, colour = t.EVENT_STYLE.get(event.kind, ("·", t.MUTED))

@@ -9,6 +9,7 @@ import pytest
 from caseback import __version__, demo
 from caseback.collect import gather
 from caseback.demo import DemoAgent
+from caseback.gitdiff import Changes
 from caseback.model import (
     Activity,
     Event,
@@ -447,3 +448,18 @@ def test_cards_count_down_a_warm_prompt_cache_and_count_compactions() -> None:
     assert "⇣2" in text
     s.activity.cache_expires_at = NOW - 1
     assert "cache warm" not in render(Snapshot(NOW, sessions=[s]), CTX100)
+
+
+def test_details_say_what_is_uncommitted_and_each_edited_files_lines() -> None:
+    s = replace(_busy(NOW - 10), status=Status.IDLE, cwd="/w/app")
+    assert s.activity is not None
+    s.activity.files = {"/w/app/old.py": NOW - 90, "/w/app/b.py": NOW - 60, "/w/app/a.py": NOW - 30}
+    changes = Changes({"a.py": (12, 3), "c.py": (1, 1)}, ("b.py",))
+    ctx = replace(CTX100, expanded={s.key}, changes={"/w/app": changes})
+    text = render(Snapshot(NOW, sessions=[s]), ctx)
+    assert "uncommitted  2 files  +13 −4  ·  1 new" in text
+    assert "✎ a.py  +12 −3" in text
+    assert "✎ b.py  new" in text
+    assert "✎ old.py  committed" in text
+    clean = replace(ctx, changes={"/w/app": Changes()})
+    assert "nothing uncommitted" in render(Snapshot(NOW, sessions=[s]), clean)
