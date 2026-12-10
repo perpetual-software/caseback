@@ -190,6 +190,7 @@ window of its own and takes your terminal there ([why](#work-from-one-screen-tmu
 | `o`             | Open the session's folder                                   |
 | `x`             | Clear every *done* mark                                     |
 | `X`             | Close the session, after asking (`r` brings it back)        |
+| `D`             | Close every idle session you've seen, after asking, saying the memory it frees |
 | `R`             | Restart the session in the same conversation, after asking: picks up an update (tmux) |
 | `g` `G`         | Go to the first or last session                             |
 | `Tab`           | Go to the next session that needs you (waiting or done)     |
@@ -406,7 +407,7 @@ background server), then read the conversation's own files: Codex's rollout file
   process is still the session's before ending it; `lsof`, only
   while one of those runs and not on Linux (which has `/proc`), to find each one's folder and
   the conversations whose lock files it holds open (caseback never takes those locks itself); `open` (or `xdg-open`) when you press
-  `o`; `git`, only while a session's details are open, at most every 15 seconds, to read
+  `o`; `ps` again when you press `D`, for the memory of the sessions it would close; `git`, only while a session's details are open, at most every 15 seconds, to read
   what its folder has changed and not committed (`git diff --numstat HEAD` and
   `git ls-files --others --exclude-standard`, told not to take git's optional locks or run
   anything a repository's settings could add: external diff tools, text conversion, a

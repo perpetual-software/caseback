@@ -1414,3 +1414,51 @@ def test_r_end_to_end_on_a_throwaway_tmux_server(real_tmux: Run, tmp_path: Path)
     assert pane_format(run, pane, "#{pane_dead}") == "0"
     assert pane_format(run, pane, "#{remain-on-exit}") in ("", "off")  # let go again
     assert view.flash == "restarted s1"
+
+
+def test_d_closes_every_idle_session_youve_seen_after_yes() -> None:
+    view, asked = closing_view()
+    view.memory = lambda pids: dict.fromkeys(pids, 700 * 1024**2)
+    idle = [s for s in view.sessions if s.status is Status.IDLE and s.alive]
+    assert idle  # the demo has some
+    press(view, "D")
+    assert view.confirming == live.CLOSE_IDLE
+    view.footer(100, 0, 10)
+    question = view.close_question()
+    n = len(idle)
+    assert question.startswith(f"Close {n} idle session{'s' if n > 1 else ''}, using ")
+    assert all(s.label in question for s in idle)
+    press(view, "n")
+    assert (asked, view.flash) == ([], "kept them")
+
+    press(view, "D")
+    view.footer(100, 0, 10)
+    press(view, "y")
+    assert sorted(asked) == sorted(s.key for s in idle)
+    assert view.flash.startswith(f"closing {n} idle")
+    press(view, "D")
+    assert view.flash == "no idle sessions you've seen"  # all closing already
+
+
+def test_d_leaves_idle_sessions_you_havent_seen() -> None:
+    view = finished_view()
+    view.close = lambda s: None
+    assert DOCS in view.done
+    assert DOCS not in {s.key for s in view.idle_to_close()}
+    view.done = set()  # looked at
+    assert DOCS in {s.key for s in view.idle_to_close()}
+
+
+def test_d_skips_a_session_that_changed_before_yes() -> None:
+    view, asked = closing_view()
+    view.memory = lambda pids: {}
+    press(view, "D")
+    view.footer(100, 0, 10)
+    assert "using" not in view.close_question()  # memory unknown: not said
+    first = view._idle[0][0]
+    changed = [_with_status(s, Status.BUSY) if s.key == first else s for s in view.sessions]
+    view.snapshot = replace(view.snapshot, sessions=changed)
+    press(view, "y")
+    assert first not in asked
+    if len(view._idle) > 1:
+        assert "kept 1 that changed meanwhile" in view.flash

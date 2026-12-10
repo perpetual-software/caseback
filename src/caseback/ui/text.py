@@ -126,6 +126,15 @@ def tokens(n: float) -> str:
     return str(int(n))
 
 
+def size(n: float) -> str:
+    """Bytes for people: 640 MB, 1.3 GB (powers of 1024, as Activity Monitor and top)."""
+    if n >= 1024**3:
+        return f"{n / 1024**3:.1f} GB"
+    if n >= 1024**2:
+        return f"{n / 1024**2:.0f} MB"
+    return f"{n / 1024:.0f} KB"
+
+
 def short_home(path: str, home: str) -> str:
     """`/home/ana/src/app` -> `~/src/app`."""
     if home and (path == home or path.startswith(home.rstrip("/") + "/")):

@@ -80,6 +80,19 @@ def run_ps(args: Sequence[str]) -> str:
         return ""
 
 
+def memory(pids: Sequence[int]) -> dict[int, int]:
+    """Each process's resident memory in bytes, from `ps`; those it can't tell are left out."""
+    wanted = [str(p) for p in pids if p > 0]
+    if not wanted:
+        return {}
+    out: dict[int, int] = {}
+    for line in run_ps(["ps", "-o", "pid=,rss=", "-p", ",".join(wanted)]).splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            out[int(parts[0])] = int(parts[1]) * 1024  # rss is in KiB
+    return out
+
+
 def end(
     pid: int,
     *,

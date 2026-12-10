@@ -8,6 +8,8 @@ All notable changes to caseback are listed here. The format follows
 
 ### Added
 
+- `D` closes every idle session you've seen (not ones marked *done*, nor the one beside
+  caseback), after asking, and says how much memory they use.
 - A session's details say what its folder has changed and not committed (files, lines
   added and removed, new files), and each edited file's lines, or that it's committed.
   caseback runs `git` for this only while details are open, without git's optional locks

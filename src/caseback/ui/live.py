@@ -36,11 +36,11 @@ from typing import Any
 
 from caseback import gitdiff, restore
 from caseback.agents.io import read_json, write_json_atomic
-from caseback.agents.process import pid_alive
+from caseback.agents.process import memory, pid_alive
 from caseback.launch import Choice, Launcher
 from caseback.model import Session, Snapshot, Status, WaitReason, matches
 from caseback.ui import theme as t
-from caseback.ui.text import Painter, Seg, clean, short_home, width
+from caseback.ui.text import Painter, Seg, clean, short_home, size, width
 from caseback.ui.tmux import BACK_KEY_NAME, Pane, Start, Tmux, shell_line
 from caseback.ui.view import WAIT_LABELS, Context, Frame, build
 
@@ -79,6 +79,7 @@ Closer = Callable[[Session], "str | None"]  # ends a session; None once asked, e
 Restarter = Callable[[Session], "tuple[list[str], tuple[str, ...]] | str | None"]
 # how to start a session a restart ended again: (command, env names), or None
 Reopener = Callable[[restore.Kept], "tuple[list[str], tuple[str, ...]] | None"]
+CLOSE_IDLE = "\0idle"  # what D asks about, in place of a session's key
 CLOSE_WAIT_SECONDS = 8  # how long a closed session has to go before caseback says so
 Mover = Callable[[Start], bool]  # moves caseback into tmux with a session beside it
 
@@ -96,6 +97,7 @@ HELP_ROWS: tuple[tuple[str, str], ...] = (
     ("/", "filter by title, folder, branch, agent, model or status"),
     ("o", "open the selected session's folder"),
     ("x", "clear all done marks"),
+    ("D", "close every idle session you've seen, after asking"),
     ("u", "reopen the sessions a restart ended (tmux)"),
     ("X", "close the selected session (asks first; r brings it back)"),
     ("R", "restart the session, onto any newer version (tmux; asks first)"),
@@ -231,6 +233,9 @@ class LiveView:
         self.close = close  # None: closing sessions is off (--demo)
         self.restart = restart  # None: restarting sessions is off (--demo)
         self.pid_alive = pid_alive  # whether a session's process is still there
+        self.memory = memory  # each process's memory, for closing idle sessions together
+        self._idle: list[tuple[str, int, float]] = []  # D asked about: (key, pid, started)
+        self._idle_memory = 0
         self.confirming: str | None = None  # the session X or R asked about
         self.action = "close"  # what the question asks to do: "close" or "restart"
         self.restarting: dict[str, Restarting] = {}  # key -> the restart under way
@@ -361,7 +366,7 @@ class LiveView:
         self.settle_in()
         self.tell_away((finished | started_waiting) - viewed)
         self._check_closing()
-        if self.confirming is not None and not any(
+        if self.confirming not in (None, CLOSE_IDLE) and not any(
             s.key == self.confirming and s.alive for s in self.sessions
         ):
             self.cancel_question("that session ended")
@@ -522,6 +527,56 @@ class LiveView:
             self.confirming, self.action, self._question_shown = key, action, False
             self._asked = (session.pid, session.started_at)
 
+    def idle_to_close(self) -> list[Session]:
+        """Sessions D would close: idle, seen (not marked done), and not on screen beside
+        caseback, nor already closing."""
+        beside = self.beside()
+        return [
+            s for s in self.sessions
+            if s.alive and s.status is Status.IDLE and s.pid and s.key not in self.done
+            and s.key != beside and s.key not in self.closing and s.key not in self.restarting
+            and sum(o.key == s.key and o.alive for o in self.sessions) == 1
+        ]  # fmt: skip
+
+    def _ask_close_idle(self) -> None:
+        """D: ask before closing every idle session you've seen, saying how much memory
+        that frees."""
+        if self.close is None:
+            self.say("closing sessions is off here")
+            return
+        idle = self.idle_to_close()
+        if not idle:
+            unseen = sum(1 for s in self.sessions if s.alive and s.key in self.done)
+            self.say(
+                "no idle sessions you've seen" + (": look at the done ones first" if unseen else "")
+            )
+            return
+        self._idle = [(s.key, s.pid, s.started_at) for s in idle]
+        self._idle_memory = sum(self.memory([s.pid for s in idle]).values())
+        self.confirming, self.action, self._question_shown = CLOSE_IDLE, "close-idle", False
+
+    def _close_idle_now(self) -> None:
+        """Close what D asked about, skipping any that changed meanwhile."""
+        assert self.close is not None
+        closed, kept = 0, 0
+        for key, pid, started in self._idle:
+            s = self._session(key)
+            if (
+                s is None
+                or not s.alive
+                or (s.pid, s.started_at) != (pid, started)
+                or (s.status is not Status.IDLE)
+            ):
+                kept += 1
+                continue
+            if self.close(s):
+                kept += 1
+                continue
+            self.closing[key] = (clean(s.label), time.time() + CLOSE_WAIT_SECONDS)
+            closed += 1
+        changed = f"; kept {kept} that changed meanwhile or couldn't be closed" if kept else ""
+        self.say(f"closing {closed} idle session{'s' if closed != 1 else ''}…{changed}")
+
     def _cant_restart(self, session: Session) -> str:
         """Why `session` can't be restarted now, or "" if it can."""
         a = session.activity
@@ -555,6 +610,14 @@ class LiveView:
                 self.say(why)
 
     def close_question(self) -> str:
+        if self.action == "close-idle":
+            n = len(self._idle)
+            names = ", ".join(clean(s.label) for k, _, _ in self._idle if (s := self._session(k)))
+            freed = f", using {size(self._idle_memory)}" if self._idle_memory else ""
+            return (
+                f"Close {n} idle session{'s' if n != 1 else ''}{freed}: {names}?"
+                "  y closes them (r brings them back), any other key keeps them"
+            )
         session = self._session(self.confirming or "")
         if session is None:
             return ""
@@ -585,6 +648,12 @@ class LiveView:
         if not self._question_shown:
             return  # typed ahead or pasted with the X: not an answer to a question unseen
         asked, self.confirming = self.confirming, None
+        if asked == CLOSE_IDLE:
+            if key == "y" and self.close is not None:
+                self._close_idle_now()
+            else:
+                self.say("kept them")
+            return
         session = self._session(asked or "")
         if key != "y" or session is None or self.close is None:
             self.say("kept it")
@@ -777,6 +846,8 @@ class LiveView:
                 self.say("can't open that folder here")
         elif key == "X" and self.selected:
             self._ask(self.selected, "close")
+        elif key == "D":
+            self._ask_close_idle()
         elif key == "R" and self.selected:
             self._ask(self.selected, "restart")
         elif key == "x":
