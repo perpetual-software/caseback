@@ -189,7 +189,11 @@ def test_agent_filter_scopes_shared_live_cache(
 
 @pytest.fixture
 def routing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    """`route` and `ask` with every agent's program found, and a config folder of the test's."""
+    """`route` and `ask` with every agent installed and its program found, and a config
+    folder of the test's: the same on a machine with no agents (CI) as on yours."""
+    for adapter in ("claude.agent.ClaudeCode", "codex.agent.CodexCLI",
+                    "antigravity.agent.AntigravityCLI"):  # fmt: skip
+        monkeypatch.setattr(f"caseback.agents.{adapter}.available", lambda _self: True)
     monkeypatch.setattr("caseback.route.shutil.which", lambda b: f"/bin/{b}")
     monkeypatch.setattr("caseback.ask.shutil.which", lambda b: f"/bin/{b}")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
