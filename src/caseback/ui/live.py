@@ -34,6 +34,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
+from caseback import restore
 from caseback.agents.io import read_json, write_json_atomic
 from caseback.agents.process import pid_alive
 from caseback.launch import Choice, Launcher
@@ -76,6 +77,8 @@ Closer = Callable[[Session], "str | None"]  # ends a session; None once asked, e
 # the command that brings a session back, and the variables it keeps; None if none
 # how to start a session again (command, environment), why not, or None if its agent can't
 Restarter = Callable[[Session], "tuple[list[str], tuple[str, ...]] | str | None"]
+# how to start a session a restart ended again: (command, env names), or None
+Reopener = Callable[[restore.Kept], "tuple[list[str], tuple[str, ...]] | None"]
 CLOSE_WAIT_SECONDS = 8  # how long a closed session has to go before caseback says so
 Mover = Callable[[Start], bool]  # moves caseback into tmux with a session beside it
 
@@ -93,6 +96,7 @@ HELP_ROWS: tuple[tuple[str, str], ...] = (
     ("/", "filter by title, folder, branch, agent, model or status"),
     ("o", "open the selected session's folder"),
     ("x", "clear all done marks"),
+    ("u", "reopen the sessions a restart ended (tmux)"),
     ("X", "close the selected session (asks first; r brings it back)"),
     ("R", "restart the session, onto any newer version (tmux; asks first)"),
     ("Esc", "close details, filter or help; in n and r, go back or cancel"),
@@ -214,9 +218,14 @@ class LiveView:
         close: Closer | None = None,
         restart: Restarter | None = None,
         marks: Path | None = None,  # where done marks are kept between runs; None: not kept
+        running: Path | None = None,  # where running sessions are kept, to reopen after a restart
+        reopen: Reopener | None = None,
     ) -> None:
         self.load = load
         self.marks = marks
+        self.running_file, self.reopen = running, reopen
+        self.saved = restore.load(running)  # the sessions last seen running, and any lost
+        self._lost_checked = False
         self.close = close  # None: closing sessions is off (--demo)
         self.restart = restart  # None: restarting sessions is off (--demo)
         self.pid_alive = pid_alive  # whether a session's process is still there
@@ -346,6 +355,7 @@ class LiveView:
                 self.news[k] = "needs you"
         self._last_status = status
         self.save_marks()
+        self.keep_running(snap.taken_at)
         self.settle_in()
         self.tell_away((finished | started_waiting) - viewed)
         self._check_closing()
@@ -421,6 +431,56 @@ class LiveView:
             return
         more = f", +{len(told) - 2} more" if len(told) > 2 else ""
         self.say("while you were away: " + ", ".join(told[:2]) + more)
+
+    def keep_running(self, now: float) -> None:
+        """Note the sessions running now that could be started again, and on the first
+        look, which ones last seen running a restart has ended since."""
+        if self.running_file is None or self.reopen is None:
+            return
+        alive = {s.key for s in self.sessions if s.alive}
+        if not self._lost_checked:
+            self._lost_checked = True
+            tmux_started = self.tmux.server_started() if self.tmux else None
+            self.saved = restore.lost(
+                self.saved, alive, now=now, booted=restore.booted_at(), tmux_started=tmux_started
+            )
+        panes = self.tmux.panes if self.tmux else {}
+        running = tuple(
+            restore.Kept(s.agent, s.session_id, s.cwd, clean(s.label), in_tmux=s.key in panes)
+            for s in self.sessions
+            if s.alive and s.session_id and self._restartable(s)
+        )
+        lost = tuple(k for k in self.saved.lost if k.key not in alive)
+        old = self.saved
+        stale = now - old.saved_at >= restore.SAVE_EVERY_SECONDS
+        if running != old.running or lost != old.lost or stale:
+            self.saved = restore.Saved(now, running, lost, old.lost_at)
+            restore.save(self.running_file, self.saved)
+
+    def _restartable(self, session: Session) -> bool:
+        return self.restart is not None and isinstance(self.restart(session), tuple)
+
+    def reopen_lost(self) -> None:
+        """`u`: start each session a restart ended again, in a tmux window of its own."""
+        lost, tmux = self.saved.lost, self.tmux
+        if not lost:
+            self.say("no sessions to reopen")
+            return
+        if tmux is None or self.reopen is None:
+            self.say(f"reopening sessions {self.no_tmux}")
+            return
+        near = tmux.own.id if tmux.own else ""
+        opened = 0
+        for kept in lost:
+            found = self.reopen(kept)
+            line = shell_line(found[0]) if found else None
+            if found is None or line is None or not Path(kept.cwd).is_dir():
+                continue
+            opened += tmux.start_hidden(Start(line, kept.cwd, found[1]), near=near)
+        self.saved = replace(self.saved, lost=())
+        restore.save(self.running_file, self.saved)
+        missed = f"; couldn't reopen {len(lost) - opened}" if opened < len(lost) else ""
+        self.say(f"reopened {opened} session{'s' if opened != 1 else ''}{missed}")
 
     def save_marks(self) -> None:
         """Keep the done marks for the next run, when they change."""
@@ -661,6 +721,8 @@ class LiveView:
             self.filtering = True
         elif key in ("n", "r"):
             self.open_picker(key)
+        elif key == "u":
+            self.reopen_lost()
         elif key == "\x1b" and self.filter_text and self.selected not in self.expanded:
             self.filter_text = ""
             self.say("filter cleared")
@@ -1026,7 +1088,12 @@ class LiveView:
             1 for s in self.sessions
             if s.alive and s.update and s.key in panes and s.status is not Status.BUSY
         )  # fmt: skip
-        if updates:  # ones R could restart now, before the usual keys
+        if self.saved.lost:  # ended by a restart: offered before anything else
+            n = len(self.saved.lost)
+            lost_line = f"↺ {n} session{'s' if n != 1 else ''} ended by a restart: u reopens"
+            help_line = f"{lost_line}   {narrow_help}"
+            help_line = help_line if len(help_line) <= room else lost_line
+        elif updates:  # ones R could restart now, before the usual keys
             update_line = f"↑ {updates} can update (R)   {narrow_help}"
             help_line = update_line if len(update_line) <= room else help_line
         if self.away and self.back_key and self.tmux and self.tmux.inside:

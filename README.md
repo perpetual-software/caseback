@@ -45,6 +45,11 @@ and with tmux, `Enter` takes you straight to one.
   when caseback restarts, for sessions still idle. `Tab` goes to the next session that
   needs you, waiting or done. When you come back to caseback, from a session or another
   window, it says in one line who finished or started waiting meanwhile.
+- **Back after a restart.** If the machine restarted, or tmux did, since the live view last
+  saw your sessions running, the footer says how many a restart ended, and `u` opens each
+  one again in a tmux window of its own, in the same conversation. A session you closed
+  yourself, with the machine and tmux carrying on, isn't offered. They are offered for
+  three days.
 
 For each session:
 
@@ -180,6 +185,7 @@ window of its own and takes your terminal there ([why](#work-from-one-screen-tmu
 | `R`             | Restart the session in the same conversation, after asking: picks up an update (tmux) |
 | `g` `G`         | Go to the first or last session                             |
 | `Tab`           | Go to the next session that needs you (waiting or done)     |
+| `u`             | Reopen the sessions a restart ended, each in its own window (tmux) |
 | `PgUp` `PgDn`   | Move a screen of sessions at a time                         |
 | `?`             | Show all keyboard shortcuts                                 |
 | `q`             | Quit                                                        |
@@ -357,7 +363,8 @@ background server), then read the conversation's own files: Codex's rollout file
   `caseback claude statusline` writes only in its own cache folder:
   `~/.cache/caseback/claude/limits.json`, and one file per session in `windows/` holding its
   context window size (removed once it hasn't changed for a month). The live view keeps its
-  *done* marks in `~/.cache/caseback/live/done.json`.
+  *done* marks in `~/.cache/caseback/live/done.json`, and the sessions it saw running
+  (agent, conversation id, folder and title, for `u`) in `running.json` beside it.
 - **No credentials.** Claude Code keeps credentials in `*.key` files next to the session
   files. caseback never opens them.
 - **Runs agents' usage commands when needed**, such as `agy usage` for Antigravity CLI's

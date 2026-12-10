@@ -17,13 +17,13 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
-from caseback import __version__, events
+from caseback import __version__, events, restore
 from caseback.agents import registry
 from caseback.agents.base import Agent, AgentOptions
 from caseback.agents.io import cache_path
 from caseback.collect import gather
 from caseback.export import snapshot_json
-from caseback.model import Session, Snapshot
+from caseback.model import Conversation, Session, Snapshot
 from caseback.ui.text import Painter
 from caseback.ui.view import Context, render
 
@@ -355,6 +355,18 @@ def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
         except Exception:  # a plugin's bug mustn't end the dashboard
             return None
 
+    def reopen(kept: restore.Kept) -> tuple[list[str], tuple[str, ...]] | None:
+        """How to pick up a session a restart ended: its agent's resume command."""
+        agent = by_id.get(kept.agent)
+        if agent is None:
+            return None
+        conversation = Conversation(kept.agent, kept.session_id, kept.title, kept.cwd, 0.0)
+        try:
+            command = agent.resume_command(conversation)
+        except Exception:  # a plugin's bug mustn't end the dashboard
+            return None
+        return (command, agent.env) if command else None
+
     LiveView(
         load,
         painter,
@@ -370,5 +382,7 @@ def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
         close=None if args.demo else close,  # demo sessions' pids aren't theirs
         restart=None if args.demo else restart,
         marks=None if args.demo else cache_path("live", "done.json"),
+        running=None if args.demo else cache_path("live", "running.json"),
+        reopen=None if args.demo else reopen,
     ).run()
     return 0
