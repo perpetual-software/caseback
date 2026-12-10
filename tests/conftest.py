@@ -187,6 +187,15 @@ def no_real_antigravity(
     monkeypatch.setattr("caseback.agents.antigravity.usage.run_usage", lambda: "")
 
 
+@pytest.fixture(autouse=True)
+def no_real_codex(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Never read the developer's own Codex CLI sessions (`~/.codex`), nor its processes."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path_factory.mktemp("codex") / "missing"))
+    monkeypatch.setattr("caseback.agents.locked.run_command", lambda args: "")
+
+
 @pytest.fixture
 def fake_claude(tmp_path: Path) -> FakeClaude:
     return FakeClaude(tmp_path / "claude")

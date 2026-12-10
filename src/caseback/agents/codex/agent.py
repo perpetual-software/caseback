@@ -1,0 +1,132 @@
+"""The Codex CLI adapter."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from caseback.agents import process
+from caseback.agents.base import Agent, AgentOptions
+from caseback.agents.codex.sessions import (
+    AGENT_ID,
+    AGENT_NAME,
+    COMMAND,
+    CONVERSATION_ID,
+    Finder,
+    SessionReader,
+)
+from caseback.model import Conversation, Session, UsageLimits
+
+VERSION = re.compile(r"^\d+(\.\d+)+$")
+INSTALLED_CHECK_SECONDS = 30
+
+
+def default_root() -> Path:
+    home = os.environ.get("CODEX_HOME")
+    return Path(home).expanduser() if home else Path.home() / ".codex"
+
+
+def installed_version(path: Path | None) -> str:
+    """The version of Codex at `path` (the `codex` on PATH, links followed), or "".
+
+    Homebrew keeps it in `Caskroom/codex/<version>/`, Codex's own installer in
+    `releases/<version>-<platform>/`, and npm beside the package.json of `@openai/codex`.
+    """
+    if path is None:
+        return ""
+    parts = path.parts
+    for i, part in enumerate(parts[:-1]):
+        if part == "Caskroom" and i + 2 < len(parts) and parts[i + 1] == "codex":
+            return parts[i + 2] if VERSION.fullmatch(parts[i + 2]) else ""
+        if part == "releases" and i + 1 < len(parts):
+            release = parts[i + 1].split("-", 1)[0]
+            return release if VERSION.fullmatch(release) else ""
+    for folder in list(path.parents)[:8]:
+        try:
+            package = json.loads((folder / "package.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(package, dict) and package.get("name") == "@openai/codex":
+            found = package.get("version")
+            return found if isinstance(found, str) and VERSION.fullmatch(found) else ""
+    return ""
+
+
+def newer(installed: str, running: str) -> bool:
+    if not (VERSION.fullmatch(installed) and VERSION.fullmatch(running)):
+        return False
+    return tuple(map(int, installed.split("."))) > tuple(map(int, running.split(".")))
+
+
+class CodexCLI(Agent):
+    """OpenAI's Codex CLI, read from `~/.codex` (or `$CODEX_HOME`)."""
+
+    id = AGENT_ID
+    name = AGENT_NAME
+    env = ("CODEX_HOME",)
+
+    def __init__(
+        self,
+        options: AgentOptions | None = None,
+        *,
+        root: Path | None = None,
+        find: Finder | None = None,
+        end: Callable[..., str | None] | None = None,
+        program: Callable[[str], Path | None] | None = None,
+    ) -> None:
+        super().__init__(options)
+        self.root = root or default_root()
+        kwargs = {"find": find} if find else {}
+        self._reader = SessionReader(self.root, options=self.options, **kwargs)
+        self._end = end or process.end
+        self._program = program or process.program_path
+        self._installed = ("", 0.0)
+
+    def available(self) -> bool:
+        try:
+            return (self.root / "sessions").is_dir() or (self.root / "thread-writer-locks").is_dir()
+        except OSError:
+            return False
+
+    def sessions(self, now: float) -> list[Session]:
+        found = self._reader.sessions(now)
+        installed = self.installed()
+        for s in found:
+            s.update = installed if s.alive and newer(installed, s.version) else ""
+        return found
+
+    def installed(self) -> str:
+        version, checked = self._installed
+        if not checked or time.monotonic() - checked >= INSTALLED_CHECK_SECONDS:
+            version = installed_version(self._program(COMMAND))
+            self._installed = (version, time.monotonic())
+        return version
+
+    def usage_limits(self, now: float) -> UsageLimits | None:
+        """The plan's limits, as Codex last heard them with a reply."""
+        windows, at = self._reader.limits
+        if not windows:
+            windows, at = self._reader.newest_limits(now)
+        if not windows:
+            return None
+        return UsageLimits(self.id, self.name, at, windows)
+
+    def recent(self, limit: int) -> list[Conversation]:
+        return self._reader.recent(limit)
+
+    def start_command(self, cwd: str) -> list[str] | None:
+        return [COMMAND]
+
+    def resume_command(self, conversation: Conversation) -> list[str] | None:
+        if not CONVERSATION_ID.fullmatch(conversation.session_id):
+            return None
+        return [COMMAND, "resume", conversation.session_id]
+
+    def close(self, session: Session) -> str | None:
+        if not session.alive:
+            return "it has already ended"
+        return self._end(session.pid, program=COMMAND, started_at=session.started_at)

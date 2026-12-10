@@ -1,0 +1,450 @@
+"""The Codex CLI adapter, against rollout files written by hand.
+
+Shapes follow what Codex CLI 0.175 writes; texts and ids are made up.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from caseback.agents import locked
+from caseback.agents.base import AgentOptions
+from caseback.agents.codex import CodexCLI
+from caseback.agents.codex import sessions as codex_sessions
+from caseback.agents.codex.agent import installed_version
+from caseback.agents.codex.rollout import Rollout, scripted_commands, summarize
+from caseback.agents.contract import check_agent
+from caseback.agents.locked import Found, Process
+from caseback.model import Conversation, Status, WaitReason
+
+from conftest import NOW, iso
+
+A = "01a25f4b-0000-7000-8000-00000000000a"
+B = "01a25f4b-0000-7000-8000-00000000000b"
+SUB = "01a25f4b-0000-7000-8000-0000000000c1"
+
+
+def line(kind: str, payload: dict[str, Any], at: float = NOW - 60) -> dict[str, Any]:
+    return {"timestamp": iso(at), "type": kind, "payload": payload}
+
+
+def meta(cid: str, cwd: str = "/work/app", **extra: Any) -> dict[str, Any]:
+    payload = {
+        "id": cid, "session_id": cid, "timestamp": iso(NOW - 600), "cwd": cwd,
+        "originator": "codex-tui", "cli_version": "0.175.0", "source": "cli",
+        "git": {"branch": "main"}, **extra,
+    }  # fmt: skip
+    return line("session_meta", payload, NOW - 600)
+
+
+def turn_started(at: float = NOW - 50) -> dict[str, Any]:
+    return line("event_msg", {"type": "task_started", "started_at": int(at),
+                              "model_context_window": 475000}, at)  # fmt: skip
+
+
+def turn_context(policy: str = "on-request") -> dict[str, Any]:
+    return line("turn_context", {"model": "gpt-6.2-sol", "approval_policy": policy})
+
+
+def asked(text: str, at: float = NOW - 50) -> dict[str, Any]:
+    item = {"type": "UserMessage", "content": [{"type": "text", "text": text}]}
+    return line("event_msg", {"type": "item_completed", "item": item}, at)
+
+
+def said(text: str, at: float = NOW - 40) -> dict[str, Any]:
+    item = {"type": "AgentMessage", "content": [{"type": "Text", "text": text}]}
+    return line("event_msg", {"type": "item_completed", "item": item}, at)
+
+
+def script(
+    call_id: str, *commands: str, escalate: str = "", at: float = NOW - 30
+) -> dict[str, Any]:
+    calls = []
+    for c in commands:
+        extra = f',sandbox_permissions:"require_escalated",justification:{json.dumps(escalate)}'
+        calls.append(f"tools.exec_command({{cmd:{json.dumps(c)}{extra if escalate else ''}}})")
+    source = f"text(await Promise.allSettled([{','.join(calls)}]))"
+    payload = {"type": "custom_tool_call", "call_id": call_id, "name": "exec", "input": source}
+    return line("response_item", payload, at)
+
+
+def output(call_id: str, at: float = NOW - 20) -> dict[str, Any]:
+    payload = {"type": "custom_tool_call_output", "call_id": call_id, "output": "Script completed"}
+    return line("response_item", payload, at)
+
+
+def ran(command: str, code: int = 0, at: float = NOW - 25) -> dict[str, Any]:
+    item = {"type": "CommandExecution", "command": ["/bin/zsh", "-lc", command],
+            "status": "completed" if code == 0 else "failed", "exit_code": code}  # fmt: skip
+    return line("event_msg", {"type": "item_completed", "item": item}, at)
+
+
+def tokens(at: float = NOW - 15, used: float = 12.0) -> dict[str, Any]:
+    info = {
+        "total_token_usage": {"input_tokens": 9000, "cached_input_tokens": 6000,
+                              "output_tokens": 300},
+        "last_token_usage": {"input_tokens": 4000, "cached_input_tokens": 3000,
+                             "output_tokens": 100},
+        "model_context_window": 475000,
+    }  # fmt: skip
+    limits = {
+        "primary": {"used_percent": used, "window_minutes": 300, "resets_at": int(NOW + 3600)},
+        "secondary": {"used_percent": 3.0, "window_minutes": 10080, "resets_at": int(NOW + 86400)},
+        "plan_type": "plus",
+    }
+    return line("event_msg", {"type": "token_count", "info": info, "rate_limits": limits}, at)
+
+
+def turn_done(at: float = NOW - 10) -> dict[str, Any]:
+    return line("event_msg", {"type": "task_complete", "duration_ms": 40000,
+                              "completed_at": int(at)}, at)  # fmt: skip
+
+
+class FakeCodex:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        (root / "sessions" / "2027" / "01" / "15").mkdir(parents=True)
+        (root / "thread-writer-locks").mkdir()
+        self.running: list[Process] = []
+        self.hosts: list[Process] = []
+
+    def rollout(self, cid: str, records: list[dict[str, Any]], day: str = "2027/01/15") -> Path:
+        folder = self.root / "sessions" / day
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"rollout-2027-01-15T08-00-00-{cid}.jsonl"
+        with path.open("a") as fh:
+            for r in records:
+                fh.write(json.dumps(r) + "\n")
+        return path
+
+    def name(self, cid: str, name: str) -> None:
+        with (self.root / "session_index.jsonl").open("a") as fh:
+            fh.write(json.dumps({"id": cid, "thread_name": name, "updated_at": "x"}) + "\n")
+
+    def run(
+        self, pid: int, *held: str, cwd: str = "/work/app", argv: Sequence[str] = ("codex",)
+    ) -> None:
+        self.running.append(
+            Process(pid, NOW - 600, cwd, held[0] if held else "", tuple(argv), tuple(held))
+        )
+
+    def agent(self, **options: bool) -> CodexCLI:
+        return CodexCLI(
+            AgentOptions(**options), root=self.root,
+            find=lambda lock_dir: Found(list(self.running), list(self.hosts)),
+        )  # fmt: skip
+
+
+@pytest.fixture
+def codex(tmp_path: Path) -> FakeCodex:
+    return FakeCodex(tmp_path / "codex")
+
+
+def one(codex: FakeCodex) -> Any:
+    [s] = codex.agent().sessions(NOW)
+    return s
+
+
+# ── sessions ────────────────────────────────────────────────────────────────
+def test_an_idle_session_and_what_it_did(codex: FakeCodex) -> None:
+    codex.rollout(A, [meta(A), turn_started(), turn_context(), asked("fix the parser"),
+                      script("c1", "pytest -q"), ran("pytest -q"), output("c1"),
+                      said("All green."), tokens(), turn_done()])  # fmt: skip
+    codex.name(A, "Fix parser")
+    codex.run(41, A)
+    s = one(codex)
+    assert (s.agent, s.session_id, s.pid, s.cwd) == ("codex", A, 41, "/work/app")
+    assert (s.status, s.title, s.version) == (Status.IDLE, "Fix parser", "0.175.0")
+    a = s.activity
+    assert (a.model, a.git_branch, a.context_window) == ("gpt-6.2-sol", "main", 475000)
+    assert (a.tokens.input, a.tokens.cache_read, a.tokens.output) == (3000, 6000, 300)
+    assert a.context_tokens == 4000
+    assert a.tools["shell"] == 1
+    assert a.last_prompt == "fix the parser"
+    assert a.last_action == "said: All green."
+    assert a.turn_durations_ms == [40000]
+    assert a.permission_mode == ""  # Codex's default: ask before leaving the sandbox
+
+
+def test_a_turn_under_way_is_busy_with_the_call_it_is_on(codex: FakeCodex) -> None:
+    codex.rollout(A, [meta(A), turn_started(), turn_context(), asked("run the tests"),
+                      script("c1", "npm test", "npm run lint")])  # fmt: skip
+    codex.run(41, A)
+    s = one(codex)
+    assert s.status is Status.BUSY
+    assert s.activity.last_action == "exec: npm test · npm run lint"
+    assert s.title == "run the tests"  # until Codex names it
+
+
+def test_a_call_asking_to_leave_the_sandbox_waits_for_your_approval(codex: FakeCodex) -> None:
+    path = codex.rollout(A, [meta(A), turn_started(), turn_context(), asked("ping it"),
+                             script("c1", "curl -sI https://example.com",
+                                    escalate="Network access to check the site")])  # fmt: skip
+    codex.run(41, A)
+    agent = codex.agent()
+    [s] = agent.sessions(NOW)
+    assert (s.status, s.waiting_for) == (Status.WAITING, WaitReason.PERMISSION)
+    assert s.activity is not None
+    assert s.activity.waiting_on == "exec: curl -sI https://example.com"
+    with path.open("a") as fh:  # approved: its output follows within a second
+        fh.write(json.dumps(output("c1")) + "\n")
+    [s] = agent.sessions(NOW)
+    assert s.status is Status.BUSY
+
+
+def test_when_codex_never_asks_an_escalating_call_is_just_running(codex: FakeCodex) -> None:
+    codex.rollout(A, [meta(A), turn_started(), turn_context("never"),
+                      script("c1", "make deploy", escalate="deploy")])  # fmt: skip
+    codex.run(41, A)
+    assert one(codex).status is Status.BUSY
+
+
+def test_failed_commands_and_patched_files(codex: FakeCodex) -> None:
+    patch = (
+        "*** Begin Patch\n*** Update File: src/app.py\n@@\n-a\n+b\n"
+        "*** Add File: new.py\n+x\n*** End Patch"
+    )
+    call = {"type": "custom_tool_call", "call_id": "p1", "name": "apply_patch", "input": patch}
+    codex.rollout(A, [meta(A), turn_started(), ran("rg TODO src", code=1),
+                      line("response_item", call)])  # fmt: skip
+    codex.run(41, A)
+    a = one(codex).activity
+    assert a.errors == 1
+    assert list(a.files) == ["src/app.py", "new.py"]
+    assert a.tools["apply_patch"] == 1
+
+
+def test_older_rollouts_with_plain_messages_still_read(codex: FakeCodex) -> None:
+    codex.rollout(A, [meta(A), turn_started(),
+                      line("event_msg", {"type": "user_message", "message": "hello"}),
+                      line("event_msg", {"type": "agent_message", "message": "hi"}),
+                      line("event_msg", {"type": "turn_aborted"})])  # fmt: skip
+    codex.run(41, A)
+    s = one(codex)
+    assert (s.status, s.activity.last_prompt) == (Status.IDLE, "hello")
+    assert s.activity.last_action == "stopped"
+
+
+def test_odd_lines_are_skipped(codex: FakeCodex) -> None:
+    path = codex.rollout(A, [meta(A), turn_started()])
+    with path.open("a") as fh:
+        fh.write("not json\n[1, 2]\n" + json.dumps({"type": "event_msg", "payload": 3}) + "\n")
+        fh.write(json.dumps(line("event_msg", {"type": "item_completed", "item": "x"})) + "\n")
+    codex.run(41, A)
+    assert one(codex).status is Status.BUSY
+
+
+def test_a_session_with_no_conversation_yet_is_new(codex: FakeCodex) -> None:
+    codex.run(41, A)  # holds its lock, but has written nothing yet
+    codex.run(42)  # no lock at all
+    sessions = codex.agent().sessions(NOW)
+    assert [s.status for s in sessions] == [Status.NEW, Status.NEW]
+    assert [s.session_id for s in sessions] == [A, ""]
+
+
+# ── sub-agents ──────────────────────────────────────────────────────────────
+def sub_meta() -> dict[str, Any]:
+    spawn = {"thread_spawn": {"parent_thread_id": A, "depth": 1, "agent_nickname": "scout"}}
+    return meta(SUB, source={"subagent": spawn}, thread_source="subagent")
+
+
+def test_a_sub_agent_still_working_keeps_its_session_busy(codex: FakeCodex) -> None:
+    codex.rollout(A, [meta(A), turn_started(), turn_done()])
+    codex.rollout(SUB, [sub_meta(), turn_started(), script("s1", "rg parser")])
+    codex.run(41, SUB, A)  # the process holds both locks, the sub-agent's first
+    s = one(codex)
+    assert s.session_id == A  # the session is the parent
+    assert s.status is Status.BUSY
+    assert (s.activity.agents_running, s.activity.background_agents) == (1, 1)
+
+
+def test_a_sub_agent_waiting_for_approval_makes_its_session_wait(codex: FakeCodex) -> None:
+    codex.rollout(A, [meta(A), turn_started(), turn_context()])
+    codex.rollout(SUB, [sub_meta(), turn_started(), turn_context(),
+                        script("s1", "curl x", escalate="network")])  # fmt: skip
+    codex.run(41, A, SUB)
+    s = one(codex)
+    assert s.status is Status.WAITING
+    assert s.activity.waiting_on == "sub-agent · exec: curl x"
+
+
+# ── Codex's background server ───────────────────────────────────────────────
+def test_sessions_hosted_by_codexs_server_are_matched_to_their_terminals(
+    codex: FakeCodex,
+) -> None:
+    codex.rollout(A, [meta(A, cwd="/work/app"), turn_started()])
+    codex.rollout(B, [meta(B, cwd="/work/other")])
+    codex.hosts = [Process(9, NOW - 900, "/", A, ("codex", "app-server"), (A, B))]
+    codex.run(41, argv=("codex", "resume", B), cwd="/somewhere")  # says which
+    codex.run(42, cwd="/work/app")  # the only conversation in its folder
+    by_pid = {s.pid: (s.session_id, s.status) for s in codex.agent().sessions(NOW)}
+    assert by_pid == {41: (B, Status.IDLE), 42: (A, Status.BUSY)}
+
+
+def test_two_terminals_in_one_folder_arent_guessed(codex: FakeCodex) -> None:
+    codex.rollout(A, [meta(A, cwd="/work/app")])
+    codex.hosts = [Process(9, NOW - 900, "/", A, ("codex", "app-server"), (A,))]
+    codex.run(41, cwd="/work/app")
+    codex.run(42, cwd="/work/app")
+    assert {s.session_id for s in codex.agent().sessions(NOW)} == {""}
+
+
+# ── limits, history, exited ─────────────────────────────────────────────────
+def test_plan_limits_come_from_the_newest_token_count(codex: FakeCodex) -> None:
+    codex.rollout(A, [meta(A), turn_started(), tokens(used=40.0), turn_done()])
+    agent = codex.agent()
+    limits = agent.usage_limits(NOW)  # no session running: read from the newest rollout
+    assert limits is not None
+    assert [(w.label, w.used_percent) for w in limits.windows] == [("5h", 40.0), ("week", 3.0)]
+    assert limits.windows[0].resets_at == int(NOW + 3600)
+    codex.run(41, A)
+    agent.sessions(NOW)
+    assert agent.usage_limits(NOW) is not None
+
+
+def test_no_limits_without_any_rollout(codex: FakeCodex) -> None:
+    assert codex.agent().usage_limits(NOW) is None
+
+
+def test_recent_conversations_leave_out_sub_agents_and_exec_runs(codex: FakeCodex) -> None:
+    codex.rollout(A, [meta(A), asked("first ask")], day="2027/01/14")
+    codex.rollout(B, [meta(B, cwd="/work/b")])
+    codex.rollout(SUB, [sub_meta()])
+    codex.rollout("01a25f4b-0000-7000-8000-0000000000e1",
+                  [meta("01a25f4b-0000-7000-8000-0000000000e1", source="exec")])  # fmt: skip
+    codex.name(B, "Tidy up")
+    agent = codex.agent()
+    found = agent.recent(10)
+    assert {(c.session_id, c.title) for c in found} == {(A, "first ask"), (B, "Tidy up")}
+    assert agent.resume_command(found[0]) == ["codex", "resume", found[0].session_id]
+    assert agent.resume_command(Conversation("codex", "--last", "", "/", 0)) is None
+    assert agent.start_command("/w") == ["codex"]
+
+
+def test_exited_sessions_are_listed_when_asked(codex: FakeCodex) -> None:
+    path = codex.rollout(A, [meta(A), asked("old one"), turn_done()])
+    os.utime(path, (NOW - 60, NOW - 60))
+    stale = codex.rollout(B, [meta(B)], day="2027/01/10")
+    os.utime(stale, (NOW - 5 * 86400, NOW - 5 * 86400))  # over a day ago: left out
+    [s] = codex.agent(include_exited=True).sessions(NOW)
+    assert (s.status, s.alive, s.title) == (Status.EXITED, False, "old one")
+
+
+def test_the_adapter_passes_the_contract_check(codex: FakeCodex) -> None:
+    codex.rollout(A, [meta(A), turn_started(), tokens()])
+    codex.run(41, A)
+    assert check_agent(codex.agent(), NOW) == []
+
+
+def test_closing_ends_the_codex_process(codex: FakeCodex) -> None:
+    codex.run(41, A)
+    asked_to: list[tuple[int, str]] = []
+    agent = CodexCLI(
+        root=codex.root, find=lambda d: Found(list(codex.running), []),
+        end=lambda pid, program, started_at: asked_to.append((pid, program)),
+    )  # fmt: skip
+    [s] = agent.sessions(NOW)
+    assert agent.close(s) is None
+    assert asked_to == [(41, "codex")]
+
+
+# ── pieces ──────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize(
+    ("argv", "session"),
+    [(["codex"], True), (["codex", "resume", A], True), (["codex", "fork", "--last"], True),
+     (["codex", "fix the bug"], True), (["codex", "-m", "x"], True),
+     (["codex", "exec", "hi"], False), (["codex", "app-server", "--listen", "unix://"], False),
+     (["codex", "--version"], False), (["codex", "login"], False)],
+)  # fmt: skip
+def test_which_codex_processes_are_sessions(argv: list[str], session: bool) -> None:
+    assert codex_sessions.is_session(argv) is session
+
+
+def test_commands_are_read_from_codexs_exec_scripts() -> None:
+    source = 'const jobs=[1]; await tools.exec_command({cmd:"git status --short", yield_time_ms:9})'
+    assert scripted_commands(source) == ["git status --short"]
+    assert scripted_commands('tools.exec_command({cmd:"say \\"hi\\""})') == ['say "hi"']
+    assert summarize("exec", "console.log(1)\nmore") == "exec: console.log(1)"
+    assert summarize("shell", {"command": ["bash", "-lc", "ls  -a"]}) == "shell: ls -a"
+    assert summarize("view_image", {"path": "a.png"}) == "view_image: a.png"
+    assert summarize("x", 3) == "x"
+
+
+@pytest.mark.parametrize(
+    ("layout", "found"),
+    [
+        ("Caskroom/codex/0.175.0/bin/codex", "0.175.0"),
+        ("Caskroom/codex/latest/bin/codex", ""),
+        ("packages/standalone/releases/0.176.1-aarch64-apple-darwin/bin/codex", "0.176.1"),
+        ("lib/node_modules/@openai/codex/vendor/aarch64/bin/codex", "0.170.0"),
+        ("bin/codex", ""),
+    ],
+)
+def test_the_installed_version_is_read_from_how_codex_was_installed(
+    tmp_path: Path, layout: str, found: str
+) -> None:
+    program = tmp_path / layout
+    program.parent.mkdir(parents=True)
+    program.write_text("")
+    package = tmp_path / "lib/node_modules/@openai/codex/package.json"
+    package.parent.mkdir(parents=True, exist_ok=True)
+    package.write_text(json.dumps({"name": "@openai/codex", "version": "0.170.0"}))
+    assert installed_version(program) == found
+    assert installed_version(None) == ""
+
+
+def test_a_session_on_an_older_codex_says_which_is_installed(
+    codex: FakeCodex, tmp_path: Path
+) -> None:
+    codex.rollout(A, [meta(A)])
+    codex.run(41, A)
+    program = tmp_path / "Caskroom/codex/0.176.0/bin/codex"
+    agent = CodexCLI(
+        root=codex.root, find=lambda d: Found(list(codex.running), []),
+        program=lambda name: program,
+    )  # fmt: skip
+    [s] = agent.sessions(NOW)
+    assert s.update == "0.176.0"
+
+
+def test_lock_holders_are_found_with_lsof(tmp_path: Path) -> None:
+    locks = tmp_path / "thread-writer-locks"
+    ps = (
+        "  41     1 ttys003 05:00 /opt/homebrew/bin/codex\n"
+        "  42    41 ttys003 04:59 /opt/homebrew/bin/codex sandbox helper\n"
+        "   9     1 ??      10:00 codex app-server --listen unix://\n"
+        "  50     1 ttys004 01:00 codex exec hi\n"
+    )
+    lsof = (
+        f"p41\nfcwd\nn/work/app\nf12\nn{locks}/{A}.lock\nf13\nn{locks}/{SUB}.lock\n"
+        f"f14\nn/elsewhere/{B}.lock\n"
+        f"p9\nfcwd\nn/\nf20\nn{locks}/{B}.lock\n"
+    )
+
+    def run(args: Sequence[str]) -> str:
+        return ps if args[0] == "ps" else lsof
+
+    found = locked.find(
+        locks, command="codex", is_session=codex_sessions.is_session, run=run,
+        proc=tmp_path / "no-proc", hosts=codex_sessions.is_server,
+    )  # fmt: skip
+    [session] = found.sessions
+    assert (session.pid, session.cwd, session.held) == (41, "/work/app", (A, SUB))
+    [host] = found.hosts
+    assert (host.pid, host.held) == (9, (B,))
+
+
+def test_rollouts_reset_when_rewritten(tmp_path: Path) -> None:
+    path = tmp_path / "r.jsonl"
+    path.write_text(json.dumps(meta(A)) + "\n" + json.dumps(asked("one")) + "\n")
+    r = Rollout(path)
+    r.update(NOW)
+    path.write_text(json.dumps(meta(A)) + "\n")
+    r.update(NOW)
+    assert r.activity.last_prompt == ""

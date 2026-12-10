@@ -1,0 +1,414 @@
+"""Incremental reader for a Codex CLI rollout file.
+
+Codex writes each conversation to
+`sessions/YYYY/MM/DD/rollout-<local time>-<conversation id>.jsonl`, one JSON
+record per line, each `{"timestamp", "type", "payload"}`:
+
+- `session_meta` first: the conversation id, folder, Codex version, git branch,
+  and, for a sub-agent, the conversation that started it;
+- `turn_context` at each turn: the model and approval policy;
+- `event_msg`: a turn starting (`task_started`) and ending (`task_complete`,
+  `turn_aborted`), your messages and its replies (`item_completed`, or
+  `user_message` and `agent_message` in older files), and token counts with the
+  plan's usage limits (`token_count`);
+- `response_item`: what went to and came from the model, including tool calls
+  (`function_call`, `custom_tool_call`, `local_shell_call`) and their outputs.
+
+A call waiting for your approval isn't written until it is answered. The format is
+Codex's own and undocumented (seen in Codex CLI 0.175); fields that aren't there are
+skipped, and odd lines are ignored.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from caseback.agents.io import (
+    SPARK_HISTORY_MINUTES,
+    JsonlTail,
+    parse_timestamp,
+    prune_sparkline,
+)
+from caseback.model import Activity, Event, EventKind, LimitWindow
+
+Record = dict[str, Any]
+
+_SHELL_TOOLS = frozenset({"shell", "exec_command", "container.exec", "local_shell", "unified_exec"})
+_PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", re.M)
+_MOVE_TO = re.compile(r"^\*\*\* Move to: (.+)$", re.M)
+_EXIT_CODE = re.compile(r"(?:Exit code|exit_code|Process exited with code)\W+(-?\d+)", re.I)
+_TURN_ENDS = frozenset({"task_complete", "turn_aborted"})
+# Codex's `exec` tool runs a script calling its other tools: `tools.exec_command({cmd: "…"})`
+_SCRIPTED_CMD = re.compile(r'\bcmd\s*:\s*("(?:[^"\\]|\\.)*")')
+# a command that asks to run outside the sandbox, which Codex asks you about first
+_ESCALATES = re.compile(r'require_escalated|with_escalated_permissions["\s:]+true')
+_JUSTIFICATION = re.compile(r'\bjustification\s*:\s*("(?:[^"\\]|\\.)*")')
+
+
+@dataclass(frozen=True)
+class Meta:
+    """What `session_meta` says about the conversation."""
+
+    conversation_id: str = ""
+    cwd: str = ""
+    version: str = ""
+    branch: str = ""
+    parent: str = ""  # for a sub-agent, the conversation that started it
+    source: str = ""  # "cli", "exec", "subagent", …
+    started_at: float = 0.0
+
+
+def scripted_commands(script: str) -> list[str]:
+    """The shell commands an `exec` script runs, as far as can be read from it."""
+    out = []
+    for quoted in _SCRIPTED_CMD.findall(script):
+        try:
+            command = json.loads(quoted)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(command, str) and command.strip():
+            out.append(" ".join(command.split()))
+    return out
+
+
+def summarize(name: str, args: object) -> str:
+    """One line for a tool call: its name and the argument that says most."""
+    detail = _detail(name, args)
+    return f"{name}: {detail}" if detail else name
+
+
+def _detail(name: str, args: object) -> str:
+    if isinstance(args, str):  # a custom tool's input: a script, a patch
+        return _script_detail(name, args)
+    if not isinstance(args, dict):
+        return ""
+    command = args.get("cmd", args.get("command"))
+    if isinstance(command, list) and all(isinstance(c, str) for c in command):
+        # ["bash", "-lc", "npm test"] says "npm test"
+        wrapped = len(command) >= 3 and command[1] in ("-lc", "-c")
+        command = command[-1] if wrapped else " ".join(command)
+    if isinstance(command, str) and command:
+        return " ".join(command.split())
+    for key in ("path", "file_path", "query", "url", "pattern", "message", "task"):
+        value = args.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return ""
+
+
+def _script_detail(name: str, text: str) -> str:
+    if name == "apply_patch":
+        return ", ".join(_PATCH_FILE.findall(text))
+    if name == "exec" and (commands := scripted_commands(text)):
+        return " · ".join(commands)
+    return text.strip().splitlines()[0] if text.strip() else ""
+
+
+def limit_window(raw: object) -> LimitWindow | None:
+    """One of the plan's usage windows, from `token_count`'s `rate_limits`."""
+    if not isinstance(raw, dict):
+        return None
+    used, minutes = raw.get("used_percent"), raw.get("window_minutes")
+    if not isinstance(used, int | float) or isinstance(used, bool):
+        return None
+    if not isinstance(minutes, int) or minutes <= 0:
+        label = "?"
+    elif minutes % 10080 == 0:
+        label = "week" if minutes == 10080 else f"{minutes // 10080}w"
+    elif minutes % 1440 == 0:
+        label = f"{minutes // 1440}d"
+    elif minutes % 60 == 0:
+        label = f"{minutes // 60}h"
+    else:
+        label = f"{minutes}m"
+    return LimitWindow(label, float(used), _num(raw.get("resets_at")))
+
+
+class Rollout:
+    """Parser state for one rollout file, and the `Activity` it has built."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._tail = JsonlTail(path, on_reset=self._reset_state)
+        self._reset_state()
+
+    def _reset_state(self) -> None:
+        self.activity = Activity()
+        self.meta = Meta()
+        self.title = ""  # the first thing you asked, until Codex names the conversation
+        self.turn_open = False
+        self.turn_started = 0.0
+        self.turn_ended = 0.0
+        self.approval_policy = ""
+        self.limits: tuple[LimitWindow, ...] = ()
+        self.limits_at = 0.0
+        self._pending: dict[str, str] = {}  # call id -> the call in one line
+        self._asks: dict[str, str] = {}  # call id -> why, for calls that need your approval
+
+    @property
+    def waiting_call(self) -> str:
+        """The newest call with no output yet, in one line: running, or waiting for you."""
+        return next(reversed(self._pending.values()), "") if self._pending else ""
+
+    @property
+    def asking(self) -> str:
+        """The call that asked to run outside the sandbox and has no output yet, in one
+        line: Codex asks you before running such a call (unless told never to ask), and
+        writes nothing until it has its answer. "" if there is none."""
+        if not self.turn_open or self.approval_policy == "never":
+            return ""
+        open_asks = [c for c in self._pending if c in self._asks]
+        return self._pending[open_asks[-1]] if open_asks else ""
+
+    def update(self, now: float) -> None:
+        for raw in self._tail.read_lines():
+            try:
+                record = json.loads(raw)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                continue
+            if isinstance(record, dict) and isinstance(record.get("payload"), dict):
+                self._ingest(record)
+        self.activity.waiting_on = self.waiting_call if self.turn_open else ""
+        prune_sparkline(self.activity.tool_calls_per_minute, now, SPARK_HISTORY_MINUTES)
+
+    def _ingest(self, d: Record) -> None:
+        kind, p = d.get("type"), d["payload"]
+        ts = parse_timestamp(d.get("timestamp")) if d.get("timestamp") else 0.0
+        if kind == "session_meta":
+            self._meta(p)
+        elif kind == "turn_context":
+            model = p.get("model")
+            if isinstance(model, str) and model:
+                self.activity.model = self.activity.model_id = model
+            policy = p.get("approval_policy")
+            if isinstance(policy, str):
+                self.approval_policy = policy
+                # Codex asks before acting outside its sandbox by default ("on-request")
+                self.activity.permission_mode = "" if policy == "on-request" else policy
+        elif kind == "event_msg":
+            self._event_msg(p, ts)
+        elif kind == "response_item":
+            self._response_item(p, ts)
+
+    def _meta(self, p: Record) -> None:
+        source = p.get("source")
+        parent = p.get("parent_thread_id")
+        if isinstance(source, dict):  # {"subagent": {...}}, {"other": "..."}
+            kind = next(iter(source), "")
+            spawn = source.get("subagent")
+            if isinstance(spawn, dict) and isinstance(spawn.get("thread_spawn"), dict):
+                parent = parent or spawn["thread_spawn"].get("parent_thread_id")
+            source = kind
+        git = p["git"] if isinstance(p.get("git"), dict) else {}
+        self.meta = Meta(
+            conversation_id=_str(p.get("id")) or _str(p.get("session_id")),
+            cwd=_str(p.get("cwd")),
+            version=_str(p.get("cli_version")),
+            branch=_str(git.get("branch")),
+            parent=_str(parent),
+            source=_str(source),
+            started_at=parse_timestamp(p.get("timestamp")) if p.get("timestamp") else 0.0,
+        )
+        self.activity.git_branch = self.meta.branch
+
+    def _event_msg(self, p: Record, ts: float) -> None:
+        kind = p.get("type")
+        a = self.activity
+        if kind == "task_started":
+            self.turn_open, self._pending, self._asks = True, {}, {}
+            self.turn_started = _num(p.get("started_at")) or ts
+            window = p.get("model_context_window")
+            if isinstance(window, int) and window > 0:
+                a.context_window = window
+        elif kind in _TURN_ENDS:
+            self.turn_open, self._pending, self._asks = False, {}, {}
+            end = _num(p.get("completed_at")) or ts
+            took = p.get("duration_ms")
+            if isinstance(took, int) and took >= 0:
+                a.turn_durations_ms.append(took)
+            elif self.turn_started and end >= self.turn_started:
+                a.turn_durations_ms.append(int((end - self.turn_started) * 1000))
+            self.turn_ended = a.last_turn_end = end
+            if kind == "turn_aborted":
+                a.last_action = "stopped"
+        elif kind == "item_completed" and isinstance(p.get("item"), dict):
+            item = p["item"]
+            text = _text(item.get("content"))
+            if item.get("type") == "UserMessage":
+                self._prompt(text, ts)
+            elif item.get("type") == "AgentMessage":
+                self._said(text, ts)
+            elif item.get("type") == "CommandExecution":
+                self._ran(item, ts)
+        elif kind == "user_message":
+            self._prompt(_str(p.get("message")), ts)
+        elif kind == "agent_message":
+            self._said(_str(p.get("message")), ts)
+        elif kind == "token_count":
+            self._tokens(p.get("info"), ts)
+            self._limits(p.get("rate_limits"), ts)
+
+    def _response_item(self, p: Record, ts: float) -> None:
+        kind = p.get("type")
+        if kind in ("function_call", "custom_tool_call", "local_shell_call"):
+            name = _str(p.get("name")) or ("shell" if kind == "local_shell_call" else "tool")
+            args: object = p.get("input") if kind == "custom_tool_call" else p.get("arguments")
+            if kind == "local_shell_call" and isinstance(p.get("action"), dict):
+                args = p["action"]
+            if isinstance(args, str) and kind == "function_call":
+                with contextlib.suppress(json.JSONDecodeError):
+                    args = json.loads(args)
+            self._call(_str(p.get("call_id")) or _str(p.get("id")), name, args, ts)
+        elif kind in ("function_call_output", "custom_tool_call_output"):
+            self._asks.pop(_str(p.get("call_id")), None)
+            summary = self._pending.pop(_str(p.get("call_id")), "")
+            output = p.get("output")
+            text = output if isinstance(output, str) else json.dumps(output)
+            match = _EXIT_CODE.search(text[:2000])
+            if summary and match and match.group(1) != "0":
+                self.activity.errors += 1
+                self._event(ts, "error", f"{summary} (exit {match.group(1)})")
+        elif kind == "web_search_call":
+            action = p.get("action")
+            query = action.get("query") if isinstance(action, dict) else None
+            self._count("web_search", f"web_search: {query}" if query else "web_search", ts)
+
+    def _call(self, call_id: str, name: str, args: object, ts: float) -> None:
+        summary = summarize(name, args)
+        if name == "exec" and isinstance(args, str):
+            self.activity.last_action = summary  # its commands are counted as they finish
+            self._event(ts, "tool", summary)
+        else:
+            self._count(name, summary, ts)
+        text = args if isinstance(args, str) else json.dumps(args)
+        if call_id:
+            self._pending[call_id] = summary
+            if _ESCALATES.search(text):
+                why = _JUSTIFICATION.search(text)
+                self._asks[call_id] = _unquote(why.group(1)) if why else ""
+        if "*** Begin Patch" in text and name != "apply_patch":
+            args = text  # a patch applied from a script: its files were edited too
+            name = "apply_patch"
+        if name == "apply_patch" and isinstance(args, str):
+            moved = _MOVE_TO.findall(args)
+            for path in [*_PATCH_FILE.findall(args), *moved]:
+                self.activity.files.pop(path.strip(), None)  # newest last
+                self.activity.files[path.strip()] = ts
+
+    def _ran(self, item: Record, ts: float) -> None:
+        """A shell command that has finished, run directly or from an `exec` script."""
+        command = item.get("command")
+        if isinstance(command, list) and command and all(isinstance(c, str) for c in command):
+            command = _detail("shell", {"command": command})
+        self._count("shell", f"shell: {command}" if isinstance(command, str) else "shell", ts)
+        code = item.get("exit_code")
+        if (isinstance(code, int) and code != 0) or item.get("status") == "failed":
+            self.activity.errors += 1
+            self._event(ts, "error", f"shell: {command} (exit {code})")
+        if self._pending:  # what it is on now, not the command that just finished
+            self.activity.last_action = self.waiting_call
+
+    def _count(self, name: str, summary: str, ts: float) -> None:
+        a = self.activity
+        a.tools["shell" if name in _SHELL_TOOLS else name] += 1
+        if ts:
+            a.tool_calls_per_minute[int(ts // 60)] += 1
+        a.last_action = summary
+        self._event(ts, "tool", summary)
+
+    def _prompt(self, text: str, ts: float) -> None:
+        text = text.strip()
+        if not text:
+            return
+        a = self.activity
+        a.last_prompt, a.last_prompt_at = text, ts
+        self.title = self.title or " ".join(text.split())[:120]
+        self._event(ts, "prompt", text)
+
+    def _said(self, text: str, ts: float) -> None:
+        text = text.strip()
+        if text:
+            self.activity.last_action = "said: " + " ".join(text.split())
+            self._event(ts, "said", text)
+
+    def _tokens(self, info: object, ts: float) -> None:
+        if not isinstance(info, dict):
+            return
+        a = self.activity
+        total, last = info.get("total_token_usage"), info.get("last_token_usage")
+        if isinstance(total, dict):  # running totals for the conversation
+            cached = _int(total.get("cached_input_tokens"))
+            a.tokens.input = max(_int(total.get("input_tokens")) - cached, 0)
+            a.tokens.cache_read = cached
+            a.tokens.cache_write = _int(total.get("cache_write_input_tokens"))
+            a.tokens.output = _int(total.get("output_tokens"))
+        if isinstance(last, dict):  # the latest request: what's in context now
+            a.context_tokens = _int(last.get("input_tokens"))
+            a.peak_context_tokens = max(a.peak_context_tokens, a.context_tokens)
+        window = info.get("model_context_window")
+        if isinstance(window, int) and window > 0:
+            a.context_window = window
+
+    def _limits(self, raw: object, ts: float) -> None:
+        if not isinstance(raw, dict):
+            return
+        windows = [w for k in ("primary", "secondary") if (w := limit_window(raw.get(k)))]
+        if windows:
+            self.limits, self.limits_at = tuple(windows), ts
+
+    def _event(self, ts: float, kind: EventKind, text: str) -> None:
+        self.activity.recent.append(Event(ts, kind, text))
+
+
+def read_meta(path: Path) -> Meta:
+    """Just the `session_meta` at the top of a rollout, for listing past conversations."""
+    try:
+        with path.open("rb") as fh:
+            first = fh.readline(4 * 1024 * 1024)
+        record = json.loads(first)
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return Meta()
+    if not isinstance(record, dict) or record.get("type") != "session_meta":
+        return Meta()
+    reader = Rollout(path)
+    payload = record.get("payload")
+    if isinstance(payload, dict):
+        reader._meta(payload)  # the same parsing, without reading on
+    return reader.meta
+
+
+def _unquote(quoted: str) -> str:
+    try:
+        text = json.loads(quoted)
+    except json.JSONDecodeError:
+        return ""
+    return " ".join(text.split()) if isinstance(text, str) else ""
+
+
+def _text(content: object) -> str:
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    return "\n".join(
+        c["text"] for c in content if isinstance(c, dict) and isinstance(c.get("text"), str)
+    )
+
+
+def _str(value: object) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _num(value: object) -> float:
+    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else 0.0
+
+
+def _int(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return max(value, 0)

@@ -23,6 +23,7 @@ ENTRY_POINT_GROUP = "caseback.agents"
 BUILT_IN = {
     "antigravity": "caseback.agents.antigravity:AntigravityCLI",
     "claude": "caseback.agents.claude:ClaudeCode",
+    "codex": "caseback.agents.codex:CodexCLI",
 }
 
 
