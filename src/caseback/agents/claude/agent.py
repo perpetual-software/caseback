@@ -13,9 +13,17 @@ from caseback.agents.base import Agent, AgentOptions, Command
 from caseback.agents.claude import history, limits, statusline
 from caseback.agents.claude.sessions import AGENT_ID, AGENT_NAME, SessionReader, config_dir
 from caseback.agents.process import pid_alive
-from caseback.model import Conversation, Session, UsageLimits
+from caseback.model import Conversation, ModelOption, Session, UsageLimits
 
 TERMINAL_ENTRYPOINTS = frozenset({"cli", ""})  # "": older versions, all terminal ones
+# Claude Code's aliases for its latest models (`claude --model`); a full model name can
+# be typed in instead
+MODEL_ALIASES = (
+    ModelOption("fable", detail="the latest Fable"),
+    ModelOption("opus", detail="the latest Opus"),
+    ModelOption("sonnet", detail="the latest Sonnet"),
+    ModelOption("haiku", detail="the latest Haiku"),
+)
 # modes a restart carries over; bypassing permissions is left for you to turn on again
 KEPT_MODES = frozenset({"acceptEdits", "auto", "plan", "dontAsk"})
 VERSION = re.compile(r"^\d+(\.\d+)+$")
@@ -55,6 +63,8 @@ class ClaudeCode(Agent):
     id = AGENT_ID
     name = AGENT_NAME
     env = ("CLAUDE_CONFIG_DIR",)
+    chooses_model = True
+    names_sessions = True  # --name: Claude Code shows it, and keeps it on resume
 
     def __init__(
         self,
@@ -106,6 +116,17 @@ class ClaudeCode(Agent):
 
     def start_command(self, cwd: str) -> list[str] | None:
         return ["claude"]
+
+    def start_with(self, cwd: str, *, model: str = "", name: str = "") -> list[str] | None:
+        command = ["claude"]
+        if model:
+            command.append(f"--model={model}")
+        if name:
+            command.append(f"--name={name}")
+        return command
+
+    def models(self) -> list[ModelOption]:
+        return list(MODEL_ALIASES)
 
     def resume_command(self, conversation: Conversation) -> list[str] | None:
         if not history.SESSION_ID.fullmatch(conversation.session_id):

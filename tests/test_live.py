@@ -15,6 +15,7 @@ import pytest
 
 from caseback import demo
 from caseback.agents import process
+from caseback.agents.claude.agent import ClaudeCode
 from caseback.collect import gather
 from caseback.demo import DemoAgent
 from caseback.launch import Choice, Launcher
@@ -740,6 +741,39 @@ def test_n_asks_which_agent_when_several_can_start_there() -> None:
     press(view, "\r")
     assert view.start_with is not None
     assert view.start_with.command == ("agy",)
+
+
+def test_n_asks_the_model_and_name_then_starts(tmp_path: Path) -> None:
+    view = launch_view()
+    launcher = Launcher(
+        [ClaudeCode(root=tmp_path / "none")], home=str(tmp_path), here=str(tmp_path)
+    )
+    view.launcher = launcher
+    folder = replace(launcher.agents_in(Choice("~", "", str(tmp_path), ("claude",)))[0])
+    view.picker = Picker("Start a new session in", [folder], then=lambda chosen: [chosen])
+    press(view, "\r")
+    picker = view.picker
+    assert picker is not None
+    assert picker.title.endswith(", on")
+    assert view.footer(100, 0, 10).strip().startswith("↑↓ select, or type a model")
+    for key in "son":  # narrows to sonnet; what you typed is offered too
+        press(view, key)
+    assert [c.label for c in picker.shown] == ["sonnet", "son"]
+    press(view, "\r")
+    assert view.picker is not None
+    assert view.picker.title.endswith(", named")
+    for key in "docs pass":
+        press(view, key)
+    assert [c.label for c in view.picker.shown] == ["docs pass"]
+    press(view, "\x1b")  # back to the model
+    assert view.picker is picker
+    press(view, "\r")
+    for key in "docs":
+        press(view, key)
+    press(view, "\r")
+    assert view.picker is None
+    assert view.start_with is not None
+    assert view.start_with.command == ("claude", "--model=sonnet", "--name=docs")
 
 
 def test_n_starts_straight_away_with_one_agent() -> None:

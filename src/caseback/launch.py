@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -18,6 +18,7 @@ from caseback.ui.text import clean, duration, short_home
 RECENT = 40  # conversations to look back through
 RECENT_FOLDERS = 200  # conversations to find folders in
 SUBFOLDERS = 100  # most folders listed inside any one folder
+MAX_NAME = 80  # characters in a session's name
 
 
 @dataclass(frozen=True)
@@ -28,6 +29,19 @@ class Choice:
     command: tuple[str, ...]
     env: tuple[str, ...] = ()  # variable names to keep
     agent: str = ""  # the agent's id
+    fresh: bool = False  # a new session, which can be asked about before it starts
+    model: str | None = None  # for a new session: None until asked, "" for the default
+    name: str | None = None  # likewise its name
+
+
+@dataclass(frozen=True)
+class Question:
+    """One more thing to ask about a new session before starting it."""
+
+    title: str
+    options: Callable[[], list[Choice]]  # asked again while open: some arrive late
+    typed: Callable[[str], Choice]  # what you typed, as a choice
+    typed_first: bool = False  # offer what you typed before the options
 
 
 class Launcher:
@@ -117,7 +131,7 @@ class Launcher:
                 continue
             seen.add(cwd)
             shown = label or short_home(cwd, self.home)
-            out.append(Choice(shown, note, cwd, tuple(command), agent.env, agent.id))
+            out.append(Choice(shown, note, cwd, tuple(command), agent.env, agent.id, fresh=True))
         return out
 
     def agents_in(self, folder: Choice) -> list[Choice]:
@@ -128,10 +142,52 @@ class Launcher:
             if command is not None:
                 out.append(
                     Choice(
-                        agent.name, folder.label, folder.cwd, tuple(command), agent.env, agent.id
+                        agent.name, folder.label, folder.cwd, tuple(command), agent.env, agent.id,
+                        fresh=True,
                     )
-                )
+                )  # fmt: skip
         return out
+
+    def question(self, choice: Choice) -> Question | None:
+        """What to ask next about a new session: its model, then its name, where its agent
+        can take them. None once there's nothing more to ask."""
+        agent = next((a for a in self.agents if a.id == choice.agent), None)
+        if not choice.fresh or agent is None:
+            return None
+        where = short_home(choice.cwd, self.home)
+        if choice.model is None and agent.chooses_model:
+
+            def models() -> list[Choice]:
+                default = replace(choice, model="", label="default", detail=f"{agent.name}'s own")
+                listed = [
+                    replace(
+                        choice, model=m.id, label=clean(m.label or m.id), detail=clean(m.detail)
+                    )
+                    for m in agent.models()
+                ]
+                return [default, *listed]
+
+            def model_typed(text: str) -> Choice:
+                return replace(choice, model=text, label=clean(text), detail="as typed")
+
+            return Question(f"{agent.name} in {where}, on", models, model_typed)
+        if choice.name is None and agent.names_sessions:
+            nameless = replace(choice, name="", label="no name", detail="")
+
+            def named(text: str) -> Choice:
+                text = " ".join(clean(text).split())[:MAX_NAME]
+                return replace(choice, name=text, label=text, detail="⏎ to start")
+
+            return Question(f"{agent.name} in {where}, named", lambda: [nameless], named, True)
+        return None
+
+    def ready(self, choice: Choice) -> Choice | None:
+        """`choice` with the command that starts it as asked; None if its agent can't."""
+        agent = next((a for a in self.agents if a.id == choice.agent), None)
+        if not choice.fresh or agent is None:
+            return choice
+        command = agent.start_with(choice.cwd, model=choice.model or "", name=choice.name or "")
+        return replace(choice, command=tuple(command)) if command else None
 
     def resume(self, running: Collection[str]) -> list[Choice]:
         """Past conversations that aren't running, most recent first.

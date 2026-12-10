@@ -17,7 +17,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from caseback.model import Conversation, Session, Status, UsageLimits
+from caseback.model import Conversation, ModelOption, Session, Status, UsageLimits
 
 AGENT_ID = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
 
@@ -40,6 +40,8 @@ class Agent(ABC):
     id: str = ""  # short, lowercase, stable: used on the command line and in JSON
     name: str = ""  # for people: "Claude Code"
     env: tuple[str, ...] = ()  # environment variables a session started by caseback keeps
+    chooses_model: bool = False  # `start_with` starts a new session on the model asked for
+    names_sessions: bool = False  # `start_with` gives a new session the name asked for
 
     def __init__(self, options: AgentOptions | None = None) -> None:
         self.options = options or AgentOptions()
@@ -78,6 +80,18 @@ class Agent(ABC):
         `env` copied from its own environment, and never types into it after.
         """
         return None
+
+    def start_with(self, cwd: str, *, model: str = "", name: str = "") -> list[str] | None:
+        """`start_command`, on `model` and named `name` where given ("" for the agent's
+        own choice). Optional: set `chooses_model` and `names_sessions` to say which
+        you honour, and `n` asks for them. Only offer a name the agent keeps itself."""
+        return self.start_command(cwd)
+
+    def models(self) -> list[ModelOption]:
+        """Models to offer when starting a session, best first (the agent's default is
+        always offered too, and any typed in). Called while `n` is open, so return at
+        once: what's found so far, finding the rest in the background."""
+        return []
 
     def resume_command(self, conversation: Conversation) -> list[str] | None:
         """The command that picks `conversation` up again, run in its folder."""

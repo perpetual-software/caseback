@@ -136,6 +136,15 @@ class Session:
 
 
 @dataclass(frozen=True)
+class ModelOption:
+    """A model a new session can be started on."""
+
+    id: str  # what the agent is given: "opus", "gpt-6.2-sol"
+    label: str = ""  # for people, if not the id
+    detail: str = ""  # a few words about it
+
+
+@dataclass(frozen=True)
 class Conversation:
     """A past session that can be picked up again."""
 

@@ -18,7 +18,7 @@ from caseback.agents import locked
 from caseback.agents.base import AgentOptions
 from caseback.agents.codex import CodexCLI
 from caseback.agents.codex import sessions as codex_sessions
-from caseback.agents.codex.agent import installed_version
+from caseback.agents.codex.agent import installed_version, listed_models
 from caseback.agents.codex.rollout import Rollout, escalation, scripted_commands, summarize
 from caseback.agents.contract import check_agent
 from caseback.agents.locked import Found, Process
@@ -791,3 +791,29 @@ def test_no_update_mark_where_r_wont_restart(codex: FakeCodex, tmp_path: Path) -
     )  # fmt: skip
     [s] = agent.sessions(NOW)
     assert (s.session_id, s.update) == (A, "")
+
+
+# ── starting on a model ─────────────────────────────────────────────────────
+def test_the_models_codex_lists_are_offered_best_first(tmp_path: Path) -> None:
+    cache = tmp_path / "models_cache.json"
+    cache.write_text(json.dumps({"models": [
+        {"slug": "model-b", "priority": 2, "visibility": "list", "description": "Deep."},
+        {"slug": "hidden", "priority": 0, "visibility": "hide"},
+        {"slug": "model-a", "priority": 1, "visibility": "list", "description": "Fast."},
+        {"priority": 3, "visibility": "list"},
+    ]}))  # fmt: skip
+    assert [(m.id, m.detail) for m in listed_models(cache)] == [
+        ("model-a", "Fast."),
+        ("model-b", "Deep."),
+    ]
+    cache.write_text("not json")
+    assert listed_models(cache) == []
+    assert listed_models(tmp_path / "missing.json") == []
+
+
+def test_a_new_codex_session_starts_on_the_model_asked(codex: FakeCodex) -> None:
+    agent = codex.agent()
+    assert agent.chooses_model
+    assert not agent.names_sessions
+    assert agent.start_with("/w", model="gpt-6.2-sol") == ["codex", "--model=gpt-6.2-sol"]
+    assert agent.start_with("/w") == ["codex"]

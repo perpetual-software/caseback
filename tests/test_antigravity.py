@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 from pathlib import Path
 
 import pytest
 
-from caseback.agents.antigravity import AntigravityCLI, processes, store, usage
+from caseback.agents.antigravity import AntigravityCLI, models, processes, store, usage
 from caseback.agents.antigravity.processes import Process
 from caseback.agents.antigravity.sessions import transcript_path
 from caseback.agents.antigravity.transcript import Transcript
@@ -551,3 +552,36 @@ def test_a_session_started_before_agy_updated_itself_is_marked(agy: FakeAgy) -> 
     assert s.update == "newer"
     agent.sessions(NOW)
     assert asked == [NOW - 600]  # looked up once, not every refresh
+
+
+# ── starting on a model ─────────────────────────────────────────────────────
+def test_agys_models_are_found_in_the_background(tmp_path: Path) -> None:
+    printed = "Fetching available models...\nmodel-x-high\tModel X (High)\nmodel-y\tModel Y\n"
+    asked: list[int] = []
+    answer = threading.Event()
+
+    def run() -> str:
+        asked.append(1)
+        answer.wait(5)  # agy takes a while
+        return printed
+
+    agent = AntigravityCLI(root=tmp_path, run_models=run)
+    assert agent.models() == []  # not found yet: asked in the background
+    answer.set()
+    agent._models.wait()
+    assert [(m.id, m.label) for m in agent.models()] == [
+        ("model-x-high", "Model X (High)"),
+        ("model-y", "Model Y"),
+    ]
+    agent._models.wait()
+    assert asked == [1]  # kept, not asked again
+    assert agent.start_with("/w", model="model-y") == ["agy", "--model=model-y"]
+    assert agent.start_with("/w", name="ignored") == ["agy"]
+
+
+def test_a_failed_agy_models_keeps_what_it_had() -> None:
+    found = models.ModelList(run=lambda: "")
+    found.get()
+    found.wait()
+    assert found.get() == []
+    assert models.parse("error: not signed in\n") == []

@@ -204,7 +204,11 @@ so `Enter` takes you straight to the next one.
 
 **New sessions.** `n` opens on the folders inside the one you started caseback in, and you
 move around them as in a file manager (see the keys above); folders you've worked in say
-when. `Ctrl-R` lists just the folders you've worked in, most recent first. `r` offers your recent conversations by title, newest first, leaving out
+when. `Ctrl-R` lists just the folders you've worked in, most recent first. Once you've
+picked a folder (and an agent, if you use more than one), `n` asks which model to start on:
+the agent's default, the ones it offers, or any you type. Claude Code sessions can then be
+given a name, which Claude Code shows and keeps; `Enter` skips either question. `r` offers
+your recent conversations by title, newest first, leaving out
 any already running; for Claude Code it runs `claude --resume <id>` in the folder the
 conversation began in. The session opens on caseback's right, and you're in it. If the agent
 exits with an error or crashes, its pane stays open until you press `Enter`, so you can read
@@ -304,6 +308,9 @@ long sessions.
 - **Runs agents' usage commands when needed**, such as `agy usage` for Antigravity CLI's
   limits: only while that agent is running, at most once every 5 minutes, and never with
   `--no-usage-commands`. It writes its answer to `~/.cache/caseback/antigravity/usage.json`.
+  When you pick Antigravity CLI in `n`, it runs `agy models` once (in the background, kept
+  for 15 minutes) to list the models you can start on. Codex's list is read from its own
+  `models_cache.json`.
 - **Never types into a session.** caseback starts a session only when you press `n` or `r`,
   by running the agent's own command (such as `claude`, or `claude --resume <id>`) in a new
   tmux pane.

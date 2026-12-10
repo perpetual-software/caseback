@@ -52,6 +52,8 @@ HELP_TMUX_WIDE = (
 )
 HELP_TMUX_NARROW = "⏎ jump in  n new  r resume  c compact  / filter  ? help  q quit"
 HELP_PICK = "type to filter   ↑↓/^N^P select   ⏎ start   esc back/cancel"
+HELP_MODEL = "↑↓ select, or type a model's name   ⏎ choose   esc back"
+HELP_NAME = "type a name, or leave it empty   ⏎ start   esc back"
 HELP_FOLDERS = "⏎ start in it   → open   ← up   type to filter   ^R recent folders   esc cancel"
 HELP_RECENT = "⏎ start in it   → open   type to filter   ^R browse folders   esc cancel"
 HELP_FILTER = "type to filter sessions   ⏎ keep   esc clear"
@@ -83,7 +85,7 @@ HELP_ROWS: tuple[tuple[str, str], ...] = (
     ("Enter", "jump into session (tmux), or toggle details"),
     ("Space", "toggle session details (edited files, recent activity)"),
     ("Ctrl-\\", "return from a session; on caseback, widen or split again"),
-    ("n / r", "start a new session or resume a past conversation (tmux)"),
+    ("n / r", "start a new session (folder, agent, model, name) or resume one (tmux)"),
     ("→ ← in n", "open a folder, or go up; Ctrl-R for recent folders"),
     ("c", "toggle compact 3-line cards"),
     ("/", "filter sessions by title, folder, branch, agent or status"),
@@ -120,6 +122,9 @@ class Picker:
     browse: Callable[[str], list[Choice]] | None = None  # folders for a typed path
     then: Callable[[Choice], list[Choice]] | None = None  # what to choose next, if more than one
     parent: Picker | None = None  # step back to this picker on Esc
+    load: Callable[[], list[Choice]] | None = None  # choices that can change while open
+    typed_choice: Callable[[str], Choice] | None = None  # what you typed can be chosen too
+    typed_first: bool = False
 
     @property
     def browsing(self) -> bool:
@@ -130,7 +135,15 @@ class Picker:
         if self.browse is not None and self.browsing:
             return self.browse(self.typed)
         words = self.typed.lower().split()
-        return [c for c in self.choices if all(w in f"{c.label} {c.detail}".lower() for w in words)]
+        choices = self.load() if self.load is not None else self.choices
+        shown = [c for c in choices if all(w in f"{c.label} {c.detail}".lower() for w in words)]
+        typed = self.typed.strip()
+        if self.typed_choice is None or not typed:
+            return shown
+        own = self.typed_choice(typed)
+        if any((c.model, c.name) == (own.model, own.name) for c in shown):
+            return shown  # already there
+        return [own, *shown] if self.typed_first else [*shown, own]
 
 
 def read_keys(fd: int) -> list[str]:
@@ -738,7 +751,7 @@ class LiveView:
                 where = short_home(chosen.cwd, home)
                 self.picker = Picker(f"Start in {where} with", following, parent=picker)
             else:
-                self.start_with, self.picker = (following or [chosen])[0], None
+                self._ask_or_start((following or [chosen])[0], picker)
         elif key in ("down", "up", "pgdn", "pgup", "\x0e", "\x10"):
             step = {
                 "down": 1, "\x0e": 1, "up": -1, "\x10": -1, "pgdn": page, "pgup": -page
@@ -758,6 +771,23 @@ class LiveView:
             picker.typed, picker.index, picker.top = _trim_word(picker.typed), 0, 0
         elif len(key) == 1 and key.isprintable():
             picker.typed, picker.index, picker.top = picker.typed + key, 0, 0
+
+    def _ask_or_start(self, choice: Choice, picker: Picker) -> None:
+        """Ask what's left to ask about a new session (its model, its name), then start it."""
+        launcher = self.launcher
+        question = launcher.question(choice) if launcher else None
+        if question is not None:
+            self.picker = Picker(
+                question.title, [], parent=picker, load=question.options,
+                typed_choice=question.typed, typed_first=question.typed_first,
+            )  # fmt: skip
+            return
+        ready = launcher.ready(choice) if launcher else choice
+        self.picker = None
+        if ready is None:
+            self.say("its agent couldn't start it as asked")
+            return
+        self.start_with = ready
 
     def _browse_key(self, picker: Picker, key: str, shown: list[Choice]) -> bool:
         """Moving between folders in `n`: True if the key did."""
@@ -942,7 +972,9 @@ class LiveView:
             help_line = f"you're in a session beside caseback: {self.back_key} comes back"
         if self.picker is not None:
             folders = HELP_FOLDERS if self.picker.browsing else HELP_RECENT
-            help_line, where = (folders if self.picker.browse else HELP_PICK), ""
+            asking = HELP_NAME if self.picker.typed_first else HELP_MODEL
+            plain = asking if self.picker.typed_choice else HELP_PICK
+            help_line, where = (folders if self.picker.browse else plain), ""
         message = (self.flash, t.fg(222)) if flashing else (help_line, t.MUTED)
         text = " " + p.fit([message], room)  # cut to fit, never wrapped
         if where:

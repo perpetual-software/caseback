@@ -10,6 +10,11 @@ All notable changes to caseback are listed here. The format follows
 
 ### Added
 
+- `n` asks which model to start a new session on (the agent's default, the ones it offers,
+  or one you type), and, for Claude Code, what to name it (`--name`, which Claude Code shows
+  and keeps). `Enter` skips both. Codex's models come from its own list, and Antigravity
+  CLI's from `agy models`. Adapters opt in with `start_with()`, `models()`,
+  `chooses_model` and `names_sessions`.
 - Codex CLI support. caseback finds running `codex` sessions by the lock file each holds
   open and reads Codex's own files (`~/.codex`, or `$CODEX_HOME`): title, model, context
   window, tokens, the commands it ran, edited files, sub-agents, and your plan's 5-hour and

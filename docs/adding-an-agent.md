@@ -131,6 +131,12 @@ and those keys simply don't offer your agent.
 
 - **`start_command(cwd)`** returns the command that starts a new session, such as
   `["codex"]`. caseback runs it in a new tmux pane in `cwd`, and never types into it.
+- **`start_with(cwd, model=..., name=...)`** (optional) starts a session on a model, with a
+  name. Set `chooses_model` and `names_sessions` on your class to say which you honour, and
+  `n` asks for them. **`models()`** lists the models to offer (`ModelOption`s), best first;
+  the agent's default and anything typed are always offered too. It's called while `n` is
+  open, so return at once, finding a slow list in the background. Only ask for a name your
+  agent keeps itself: caseback doesn't keep names of its own.
 - **`recent(limit)`** returns past conversations as `Conversation`s (from `caseback.model`),
   most recent first.
   Read as little as you can: the Claude Code adapter reads only the start and end of each

@@ -20,7 +20,7 @@ from caseback.agents.codex.sessions import (
     Known,
     SessionReader,
 )
-from caseback.model import Conversation, Session, Status, UsageLimits
+from caseback.model import Conversation, ModelOption, Session, Status, UsageLimits
 
 VERSION = re.compile(r"^\d+(\.\d+)+$")
 INSTALLED_CHECK_SECONDS = 30
@@ -69,6 +69,7 @@ class CodexCLI(Agent):
     id = AGENT_ID
     name = AGENT_NAME
     env = ("CODEX_HOME",)
+    chooses_model = True
 
     def __init__(
         self,
@@ -128,6 +129,13 @@ class CodexCLI(Agent):
     def start_command(self, cwd: str) -> list[str] | None:
         return [COMMAND]
 
+    def start_with(self, cwd: str, *, model: str = "", name: str = "") -> list[str] | None:
+        return [COMMAND, f"--model={model}"] if model else [COMMAND]
+
+    def models(self) -> list[ModelOption]:
+        """The models Codex lists for you, from the list it keeps (`models_cache.json`)."""
+        return listed_models(self.root / "models_cache.json")
+
     def restart_command(self, session: Session) -> list[str] | None:
         """Only for a session whose conversation caseback is sure of: a guess could close
         one conversation and open another in its place."""
@@ -155,3 +163,29 @@ class CodexCLI(Agent):
         if not session.alive:
             return "it has already ended"
         return self._end(session.pid, program=COMMAND, started_at=session.started_at)
+
+
+def listed_models(path: Path) -> list[ModelOption]:
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return []
+    found = data.get("models") if isinstance(data, dict) else None
+    listed = [
+        m for m in found if isinstance(m, dict)
+        and isinstance(m.get("slug"), str) and m["slug"]
+        and m.get("visibility") == "list"
+    ] if isinstance(found, list) else []  # fmt: skip
+    listed.sort(key=_priority)
+    return [
+        ModelOption(
+            m["slug"],
+            detail=m["description"] if isinstance(m.get("description"), str) else "",
+        )
+        for m in listed
+    ]
+
+
+def _priority(model: dict[str, object]) -> int:
+    priority = model.get("priority")
+    return priority if isinstance(priority, int) else 999
