@@ -17,7 +17,7 @@ Security fixes go into the latest release.
 
 caseback reads coding agents' local session files and transcripts. Those contain your prompts,
 file paths and tool output. With tmux, it also moves panes, binds one key and starts agents'
-own commands, and ends a session's process when you ask it to. We treat these as security
+own commands, and ends or restarts a session's process when you ask it to. We treat these as security
 bugs:
 
 - caseback opening, copying or sending anything it shouldn't, for example the `*.key`
@@ -31,9 +31,10 @@ bugs:
 - text from a transcript reaching the terminal as an escape sequence;
 - an agent command, such as `caseback claude statusline`, writing anywhere other than its
   own cache folder (`~/.cache/caseback/<agent>/`);
-- caseback running any command other than an adapter's own start, resume or usage command
-  (`agy usage --json`), or
-  building one from unchecked text such as a conversation id, title or folder name;
+- caseback running any command other than an adapter's own start, resume, restart, usage
+  or model-list command (such as `agy usage --json` or `agy models`), the system tools the
+  README lists (`ps`, `lsof`, `open` or `xdg-open`, `tmux`), or building one from unchecked
+  text in an agent's files, such as a conversation id, title, folder or model name;
 - caseback taking a lock an agent uses to mark a running conversation (Codex CLI's
   `thread-writer-locks`, Antigravity CLI's `presence`), which it may only see is held;
 - caseback typing into a session;

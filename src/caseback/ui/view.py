@@ -131,8 +131,8 @@ def brand(text: str, painter: Painter) -> str:
 
 def window_for(activity: Activity, configured: int) -> int:
     """The context window to measure against: the user's (--window), the agent's own
-    if it reports one (Claude Code does, through caseback's status line), else a guess:
-    Gemini models and anything past 200k get 1M, the rest 200k."""
+    if it reports one (Codex CLI records it; Claude Code reports it through caseback's
+    status line), else a guess: Gemini models and anything past 200k get 1M, the rest 200k."""
     if configured > 0:
         return configured
     if activity.context_window > 0:

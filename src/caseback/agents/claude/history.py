@@ -2,7 +2,8 @@
 
 Claude Code re-writes a conversation's title (`custom-title` when you named it,
 `ai-title` otherwise) and its last prompt every so often, so the end of each
-transcript is enough. Only the tail of each file is read.
+transcript is enough for those; the start gives the folder and the app it ran in. Only
+the start and end of each file are read.
 """
 
 from __future__ import annotations

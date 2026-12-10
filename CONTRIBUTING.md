@@ -73,8 +73,9 @@ A few rules keep it maintainable:
   agent's files or knows its formats. Views, the CLI and the JSON output see only the types
   in `model.py`. To support another agent, add an adapter
   ([adding an agent](docs/adding-an-agent.md)). Don't add special cases elsewhere.
-- **Never touch a real tmux server in tests.** The tests use fake ones, and the test setup
-  points `TMUX_TMPDIR` at an empty folder. To try tmux behaviour by hand, start a throwaway
+- **Never touch your real tmux server in tests.** Most tests use a fake one. The few that
+  need real tmux start a throwaway server of their own (the `real_tmux` fixture, in a short
+  temporary folder), and the test setup points `TMUX_TMPDIR` at an empty folder. To try tmux behaviour by hand, start a throwaway
   server: `env -u TMUX TMUX_TMPDIR=$(mktemp -d) tmux`, and run caseback inside it.
 - **Never fail on odd input.** Agents' files are undocumented and change. Skip what you
   don't recognise.

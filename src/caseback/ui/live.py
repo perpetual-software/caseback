@@ -2,7 +2,7 @@
 
 Besides drawing, it keeps the one piece of state a snapshot can't: which
 sessions finished while you were watching and haven't been looked at since.
-A session is marked done when it goes from busy to idle, and stops being done
+A session is marked done when it goes from working (busy or watching) to idle, and stops being done
 when you select it, open it, press `x`, or it starts working again. A session
 you are in through tmux is being looked at, so it is never marked done.
 Nothing is saved, so a restart forgets them.
@@ -85,15 +85,15 @@ HELP_ROWS: tuple[tuple[str, str], ...] = (
     ("Enter", "jump into session (tmux), or toggle details"),
     ("Space", "toggle session details (edited files, recent activity)"),
     ("Ctrl-\\", "return from a session; on caseback, widen or split again"),
-    ("n / r", "start a new session (folder, agent, model, name) or resume one (tmux)"),
+    ("n / r", "new session (folder, agent, model, name), or resume one (tmux)"),
     ("→ ← in n", "open a folder, or go up; Ctrl-R for recent folders"),
     ("c", "toggle compact 3-line cards"),
-    ("/", "filter sessions by title, folder, branch, agent or status"),
+    ("/", "filter by title, folder, branch, agent, model or status"),
     ("o", "open the selected session's folder"),
     ("x", "clear all done marks"),
     ("X", "close the selected session (asks first; r brings it back)"),
-    ("R", "restart the selected session, on a newer version if installed (asks first)"),
-    ("Esc", "close details, filter, help, or picker"),
+    ("R", "restart the session, onto any newer version (tmux; asks first)"),
+    ("Esc", "close details, filter or help; in n and r, go back or cancel"),
     ("?", "show or hide this key reference"),
     ("q", "quit caseback"),
 )

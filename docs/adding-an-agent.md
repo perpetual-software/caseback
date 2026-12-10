@@ -6,12 +6,14 @@ how to start or resume a session, so `n` and `r` in caseback can offer your agen
 dashboard, the JSON output and the tests know nothing about any particular agent, so a new
 agent needs only a new adapter.
 
-Two adapters ship with caseback to learn from: `caseback/agents/claude` reads JSON files, and
-`caseback/agents/antigravity` finds running processes and reads SQLite databases (from a
+Three adapters ship with caseback to learn from: `caseback/agents/claude` reads the file
+Claude Code keeps per running session, and JSONL transcripts; `caseback/agents/codex` finds
+running sessions by the lock files their conversations hold, and reads JSONL rollouts; and
+`caseback/agents/antigravity` finds sessions the same way and reads SQLite databases (from a
 copy, so the agent's folder is never touched). Shared helpers for incremental JSONL tailing,
-ISO timestamps, sparkline pruning and atomic XDG caches live in `caseback.agents.io`. Good
-candidates for new adapters are agents that keep their conversations on disk, such as OpenAI's
-Codex CLI (`~/.codex/sessions/`).
+ISO timestamps, sparkline pruning and atomic XDG caches live in `caseback.agents.io`, and
+the lock-holder finder in `caseback.agents.locked`. Good candidates for new adapters are
+agents that keep their conversations on disk.
 
 > **The adapter interface is new and may change before caseback 1.0.** If you are writing
 > an adapter, please open an issue so we can keep it working through any changes.
@@ -29,7 +31,8 @@ Codex CLI (`~/.codex/sessions/`).
 ```
 
 - **`caseback.model`** holds the agent-neutral types: `Session`, `Activity`, `Status`,
-  `UsageLimits`, `Snapshot`, and `Conversation` for past conversations.
+  `UsageLimits`, `Snapshot`, `Conversation` for past conversations, and `ModelOption` for
+  models a session can start on.
 - **`caseback.agents.base.Agent`** is the interface.
 - **`caseback.agents.registry`** finds adapters: the built-in ones, and plugins declared
   through Python entry points.
@@ -95,8 +98,10 @@ class ExampleAgent(Agent):
 
 caseback calls `sessions()` and `usage_limits()` from a background thread, one call at a
 time, and draws from a copy of what they return, so you can keep updating the objects you
-hand out. `recent()`, `start_command()` and `resume_command()` run on the main thread and
-can overlap with those calls, so keep them free of shared state you change.
+hand out. The methods for starting, resuming, restarting and closing sessions (`recent()`,
+`start_command()`, `start_with()`, `models()`, `resume_command()`, `restart_command()`,
+`restart_refused()`, `close()`) run on the main thread and can overlap with those calls, so
+keep them free of shared state you change, or guard it.
 
 Fill in as much of `Activity` as the agent records: last prompt, current action, tool
 calls, edited files, tokens, context size. Anything you leave at its default is left off
@@ -117,7 +122,11 @@ only write the conversation. For those, the adapter decides what counts as live:
 
 - **Running or not.** Look for the agent's processes (the pid and working folder can tie
   a process to a conversation), or treat a conversation updated in the last few minutes
-  as live. Leave `pid` at 0 if you can't find it, but report it if you can: caseback finds
+  as live. If the agent holds a lock file open per running conversation, as Codex CLI and
+  Antigravity CLI do, `caseback.agents.locked.find()` lists its interactive processes (by
+  program name, leaving out one-off commands you name) with their folder, parent and the
+  locks they hold, using `/proc` on Linux and one `lsof` call elsewhere. Never take such a
+  lock yourself: the agent would think its conversation was open elsewhere. Leave `pid` at 0 if you can't find it, but report it if you can: caseback finds
   a session's tmux pane through its process, so without a pid `Enter` can't jump to it.
 - **State.** Infer it from the conversation's end. A pending tool call means `WAITING`, a
   reply still streaming means `BUSY`, and a finished reply means `IDLE`. Put a short note
@@ -127,17 +136,18 @@ only write the conversation. For those, the adapter decides what counts as live:
 
 ### Starting and resuming sessions (optional)
 
-Three methods let people start your agent from caseback with `n` and `r`. Leave them out
+These methods let people start your agent from caseback with `n` and `r`. Leave them out
 and those keys simply don't offer your agent.
 
 - **`start_command(cwd)`** returns the command that starts a new session, such as
-  `["codex"]`. caseback runs it in a new tmux pane in `cwd`, and never types into it.
+  `["example-agent"]`. caseback runs it in a new tmux pane in `cwd`, and never types into it.
 - **`start_with(cwd, model=..., name=...)`** (optional) starts a session on a model, with a
   name. Set `chooses_model` and `names_sessions` on your class to say which you honour, and
   `n` asks for them. **`models()`** lists the models to offer (`ModelOption`s), best first;
   the agent's default and anything typed are always offered too. It's called while `n` is
-  open, so return at once, finding a slow list in the background. Only ask for a name your
-  agent keeps itself: caseback doesn't keep names of its own.
+  open, so return at once, finding a slow list in the background. caseback leaves out any
+  model id that doesn't look like one, since it goes into a command. Only ask for a name
+  your agent keeps itself: caseback doesn't keep names of its own.
 - **`recent(limit)`** returns past conversations as `Conversation`s (from `caseback.model`),
   most recent first.
   Read as little as you can: the Claude Code adapter reads only the start and end of each
@@ -177,15 +187,6 @@ tell that the program changed. The card shows it, and `R` offers to restart onto
 `PATH` was replaced after the session started. Find out cheaply and cache it: never run the
 agent to ask its version.
 
-### Agents that record no process per session
-
-If your agent writes only conversation files, find out which are running another way.
-Codex CLI and Antigravity CLI each hold a lock file open, named after the conversation,
-while it runs. `caseback.agents.locked.find()` lists your agent's interactive processes
-(by program name, leaving out one-off commands you name) with their folder and the locks
-they hold, using `/proc` on Linux and one `lsof` call elsewhere. Never take such a lock
-yourself: the agent would think its conversation was open elsewhere.
-
 ### Rules that keep the dashboard reliable
 
 - **Never raise for bad input.** Agents change their file formats without warning. Skip
@@ -211,7 +212,8 @@ from caseback.agents.contract import check_agent
 assert check_agent(ExampleAgent(root=Path("/tmp/nothing-here"))) == []
 ```
 
-Also write tests from hand-made fixture files, as `tests/test_claude_*.py` does. Never copy
+Also write tests from hand-made fixture files, as `tests/test_claude_*.py` and
+`tests/test_codex.py` do. Never copy
 real session files into a repository: they hold prompts, paths and account ids.
 
 ## Ship it

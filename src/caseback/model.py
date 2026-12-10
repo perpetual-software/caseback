@@ -1,6 +1,6 @@
 """The agent-neutral data every view draws from.
 
-Agents (Claude Code today) are adapters in `caseback.agents`. Each one turns
+Agents (Claude Code, Codex CLI, Antigravity CLI) are adapters in `caseback.agents`. Each one turns
 whatever its agent leaves on disk into these types. Views and the CLI only
 ever see these types, so they never need to know which agent a session
 belongs to.
@@ -100,8 +100,9 @@ class Session:
 
     Some agents record which sessions are running and in what state (Claude Code
     keeps a file per process). Others only write conversation files; their
-    adapters infer `alive` and `status`, for example from how recently the file
-    changed, and leave `pid` at 0.
+    adapters infer `alive` and `status`, for example from the lock files running
+    conversations hold or how recently a file changed, and leave `pid` at 0 if they
+    can't find the process.
     """
 
     agent: str  # the adapter's id, e.g. "claude"

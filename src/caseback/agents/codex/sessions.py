@@ -1,17 +1,21 @@
 """Turns running `codex` processes and Codex's own files into `Session`s.
 
 - A running conversation holds `thread-writer-locks/<conversation id>.lock` open
-  (`caseback.agents.locked`). Usually the `codex` you run holds it; with Codex's
-  background server (`codex app-server`) that server does, and the terminal's
-  `codex` is matched to its conversation by the id it was resumed with, or by
-  folder when only one conversation there could be it.
+  (`caseback.agents.locked`). Either the `codex` you run holds it, or Codex's
+  background server (`codex app-server`) does. A server the session started itself,
+  holding one conversation, holds that session's; otherwise the terminal's `codex` is
+  matched by the id it was resumed with, or guessed from its folder when only one
+  conversation there could be it. How sure caseback is (`Known`) decides whether R
+  may restart it.
 - The rollout file says what the conversation has done, and whether a turn is under
   way (busy) or over (idle). Sub-agents have rollouts of their own, naming their
   parent; the process running a session holds their locks too.
 - `session_index.jsonl` has the names Codex gives conversations.
 
-A call waiting for your approval isn't written down until you answer, so a session
-waiting for you shows as busy, with the call it is on.
+A call waiting for your approval isn't written down until you answer. A call asking to
+leave the sandbox, with nothing written after it but token counts, is taken to be
+waiting for you (`Rollout.asking`): a guess, which an approved call Codex waits on
+quietly can look like too.
 """
 
 from __future__ import annotations

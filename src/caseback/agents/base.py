@@ -34,6 +34,16 @@ class AgentOptions:
     usage_commands: bool = True  # may run an agent's own command to read its usage limits
 
 
+# what a model id from an agent's own files may look like before it goes into a command
+MODEL_ID = re.compile(r"[A-Za-z0-9][\w.:/@+\[\]-]{0,127}")
+
+
+def plain_model_id(text: str) -> bool:
+    """True if `text` reads as a model id ("gpt-6.2-sol", "claude-opus-5-5[1m]"), not
+    something else written where one was expected."""
+    return bool(MODEL_ID.fullmatch(text))
+
+
 class Agent(ABC):
     """Base class for agent adapters."""
 
@@ -69,7 +79,7 @@ class Agent(ABC):
     def recent(self, limit: int) -> list[Conversation]:
         """Past conversations, most recent first, for picking one up again.
 
-        Optional. Read as little as you can: this runs when someone asks to resume.
+        Optional. Read as little as you can: this runs when `n` or `r` opens.
         """
         return []
 

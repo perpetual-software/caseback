@@ -8,7 +8,8 @@ credentials and are never opened.
 
 The session file matched what `claude agents --json` prints when we compared
 them (Claude Code 2.1.340), which Claude Code documents as the way to read
-session state from outside: `status` is busy, idle or waiting, and
+session state from outside: `status` is busy, idle, waiting, or shell (its turn is
+over but a command it started still runs: caseback's watching), and
 `waitingFor` says why. While a permission prompt or a question is open, the
 transcript doesn't have the call yet; a plan to approve is already there.
 """
