@@ -614,5 +614,11 @@ def test_a_folder_with_a_hash_in_its_name_is_started_in_as_itself(
     tmux = Tmux(run=run)
     pane = tmux.start_hidden_pane(tmux_module.Start("sleep 40", str(folder)))
     assert pane is not None
-    where = pane_format(run, pane.id, "#{pane_current_path}")
-    assert Path(where).resolve() == folder.resolve()
+
+    # on Linux tmux reads it from the pane's process, which may not have started yet: until
+    # then it says tmux's own folder
+    def where() -> Path:
+        return Path(pane_format(run, pane.id, "#{pane_current_path}")).resolve()
+
+    wait_for(lambda: where() == folder.resolve())
+    assert where() == folder.resolve()
