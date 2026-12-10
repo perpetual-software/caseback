@@ -23,7 +23,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from caseback.agents.base import AgentOptions
-from caseback.agents.claude import windows
+from caseback.agents.claude import promptcache, windows
 from caseback.agents.claude.subagents import SubAgents
 from caseback.agents.claude.transcript import PLAN_TOOL, QUESTION_TOOL, Transcript
 from caseback.agents.process import pid_alive
@@ -149,6 +149,7 @@ class SessionReader:
             session.activity = activity = transcript.activity
             activity.context_window = windows.load(session.session_id)  # 0: not told
             activity.compacts_at = windows.compacts_at(session.session_id)
+            activity.cache_expires_at = promptcache.expires_at(session.session_id)
             subagents = self._subagents_of(transcript)
             activity.subagents = subagents.running(
                 transcript.running_agents, transcript.background_calls

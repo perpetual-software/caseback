@@ -8,6 +8,10 @@ All notable changes to caseback are listed here. The format follows
 
 ### Added
 
+- Claude Code sessions that aren't working say how long their prompt cache stays warm
+  (`cache warm 42m`), from caseback's status line, and cards count compactions (`⇣2`),
+  which the details view lists with the tokens before and after. `--json` has
+  `compactions` and `cache_expires_at`.
 - A busy session that has written nothing for 5 minutes, with no tool or sub-agent running,
   is marked *quiet*; one whose same call has failed three times in ten minutes says so.
   `--json` has each session's `last_written`.

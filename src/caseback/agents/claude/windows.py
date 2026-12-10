@@ -100,7 +100,7 @@ def save(data: dict[str, Any], now: float | None = None) -> None:
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")  # status lines run side by side
     tmp.write_text(f"{size} {point} {percent:g}" if point else str(size))
     tmp.replace(path)
-    _prune(path.parent, time.time() if now is None else now)
+    prune(path.parent, time.time() if now is None else now)
 
 
 def _read(path: Path) -> tuple[int, int, float]:
@@ -133,7 +133,7 @@ def compacts_at(session_id: str) -> int:
     return point if point and point < size else 0
 
 
-def _prune(where: Path, now: float) -> None:
+def prune(where: Path, now: float) -> None:
     """Remove files of sessions not heard from in a month: only ones named as ours."""
     for path in where.iterdir():
         if SESSION_ID.fullmatch(path.name):

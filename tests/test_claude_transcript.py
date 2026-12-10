@@ -366,3 +366,21 @@ def test_the_same_call_failing_again_and_again_is_flagged(tmp_path: Path) -> Non
     assert (times, call.startswith("Bash")) == (3, True)
     assert "make test" in call
     assert a.failing_again(NOW + 200) == ("", 0)  # the first has gone out of the ten minutes
+
+
+def test_compactions_are_counted_and_logged(tmp_path: Path) -> None:
+    boundary: dict[str, object] = {
+        "type": "system", "subtype": "compact_boundary", "timestamp": iso(NOW - 60),
+        "compactMetadata": {"trigger": "auto", "preTokens": 368_926, "postTokens": 56_396},
+    }  # fmt: skip
+    manual: dict[str, object] = {
+        "type": "system",
+        "subtype": "compact_boundary",
+        "timestamp": iso(NOW - 30),
+    }
+    a = parse(tmp_path / "t.jsonl", [prompt("go", at=NOW - 90), boundary, manual]).activity
+    assert a.compactions == 2
+    assert [e.text for e in a.recent if e.kind == "compact"] == [
+        "compacted automatically: 369k → 56k",
+        "compacted",
+    ]

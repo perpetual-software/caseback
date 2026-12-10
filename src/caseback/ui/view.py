@@ -257,6 +257,9 @@ def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
     if s.started_at:
         meta += [("  up ", t.MUTED), (duration(ctx.now - s.started_at), t.TEXT)]
     meta += _update_segs(s)
+    if a and s.status is not Status.BUSY and a.cache_expires_at > ctx.now:
+        left = a.cache_expires_at - ctx.now
+        meta += [("  cache warm ", t.MUTED), (duration(left), t.WARN if left < 300 else t.OK)]
     rows: list[Row] = [meta]
 
     if a is None:
@@ -284,6 +287,8 @@ def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
                 *gauge(a.context_tokens / window, gauge_cells),
                 (f" {tokens(a.context_tokens)}/{tokens(window)}".ljust(12), t.TEXT),
             ]
+            if a.compactions:
+                ctx_row.append((f"⇣{a.compactions} ", t.MUTED))
             if spark:
                 ctx_row += [("   ", ""), *spark]
             rows.append(ctx_row)

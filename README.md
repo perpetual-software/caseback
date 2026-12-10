@@ -64,7 +64,11 @@ For each session:
   models or once a session is past 200k, else 200k). `--window` sets the size for every
   session instead. Claude Code compacts a conversation before its window is full (at 400k
   on a 1M model, unless you set it otherwise); once the status line has shown where, the
-  gauge measures against that point, as Claude Code's own `/context` does.
+  gauge measures against that point, as Claude Code's own `/context` does. `⇣2` after
+  it: the conversation has been compacted twice.
+- **Prompt cache.** For Claude Code, with caseback's status line, a session that isn't
+  working says how long its prompt cache stays warm (`cache warm 42m`): until then, its
+  next prompt costs far less.
 - **Activity.** Tool calls per minute over the last half hour, as a sparkline.
 - **The thread.** The last prompt, what the agent is doing right now, and its recap when a
   session goes quiet (Claude Code writes one).
@@ -371,7 +375,8 @@ background server), then read the conversation's own files: Codex's rollout file
   CLI's databases from a copy in a private temporary folder, removed straight after.
   `caseback claude statusline` writes only in its own cache folder:
   `~/.cache/caseback/claude/limits.json`, and one file per session in `windows/` holding its
-  context window size (removed once it hasn't changed for a month). The live view keeps its
+  context window size, and in `prompt-cache/` holding when its cache goes cold (each removed
+  once it hasn't changed for a month). The live view keeps its
   *done* marks in `~/.cache/caseback/live/done.json`, and the sessions it saw running
   (agent, conversation id, folder and title, for `u`) in `running.json` beside it.
 - **No credentials.** Claude Code keeps credentials in `*.key` files next to the session

@@ -20,7 +20,7 @@ import time
 from collections.abc import Sequence
 from typing import Any, TextIO
 
-from caseback.agents.claude import limits, windows
+from caseback.agents.claude import limits, promptcache, windows
 from caseback.ui.text import clean, duration
 
 GREEN, YELLOW, RED, DIM, RESET = "\033[32m", "\033[33m", "\033[31m", "\033[2m", "\033[0m"
@@ -70,5 +70,7 @@ def main(
         limits.save(limits.raw_windows(data), now=now)
     with contextlib.suppress(OSError):
         windows.save(data, now=now)
+    with contextlib.suppress(OSError):
+        promptcache.save(data, now=now)
     print(line(data, now), file=stdout)
     return 0

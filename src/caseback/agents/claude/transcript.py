@@ -30,6 +30,7 @@ from caseback.agents.io import (
     prune_sparkline,
 )
 from caseback.model import Activity, Event, EventKind, Tokens
+from caseback.ui.text import tokens
 
 AGENT_TOOLS = frozenset({"Task", "Agent"})
 EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
@@ -221,6 +222,15 @@ class Transcript:
         if subtype == "turn_duration" and isinstance(d.get("durationMs"), int | float):
             a.turn_durations_ms.append(int(d["durationMs"]))
             a.last_turn_end = ts
+        elif subtype == "compact_boundary":
+            a.compactions += 1
+            meta = d.get("compactMetadata")
+            meta = meta if isinstance(meta, dict) else {}
+            before, after = meta.get("preTokens"), meta.get("postTokens")
+            how = "compacted" if meta.get("trigger") != "auto" else "compacted automatically"
+            if isinstance(before, int) and isinstance(after, int) and before > after > 0:
+                how += f": {tokens(before)} → {tokens(after)}"
+            self._event(ts, "compact", how)
         elif subtype == "away_summary" and d.get("content"):
             a.recap = _RECAP_SUFFIX.sub("", str(d["content"]))
             a.recap_at = ts

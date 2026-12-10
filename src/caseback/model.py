@@ -19,7 +19,7 @@ from typing import Literal
 
 RECENT_EVENTS = 12
 
-EventKind = Literal["prompt", "tool", "said", "error"]
+EventKind = Literal["prompt", "tool", "said", "error", "compact"]
 
 
 class Status(StrEnum):
@@ -89,6 +89,8 @@ class Activity:
     peak_context_tokens: int = 0
     context_window: int = 0  # the model's window if the agent knows it; 0 = guess
     compacts_at: int = 0  # where the agent compacts the context, short of the window; 0: unknown
+    compactions: int = 0  # how often the conversation has been compacted
+    cache_expires_at: float = 0.0  # when its prompt cache goes cold, if the agent says
     tokens: Tokens = field(default_factory=Tokens)
     tools: Counter[str] = field(default_factory=Counter)
     errors: int = 0

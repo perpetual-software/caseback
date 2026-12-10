@@ -434,3 +434,16 @@ def test_a_busy_session_failing_the_same_call_again_and_again_says_so() -> None:
     idle = replace(s, status=Status.IDLE)
     text = render(Snapshot(NOW, sessions=[idle]), CTX100)
     assert "failed 3×" not in text  # over: it stopped
+
+
+def test_cards_count_down_a_warm_prompt_cache_and_count_compactions() -> None:
+    s = replace(_busy(NOW - 10), status=Status.IDLE)
+    assert s.activity is not None
+    s.activity.cache_expires_at = NOW + 42 * 60
+    s.activity.compactions = 2
+    s.activity.context_tokens = s.activity.peak_context_tokens = 74_000
+    text = render(Snapshot(NOW, sessions=[s]), CTX100)
+    assert "cache warm 42m00s" in text
+    assert "⇣2" in text
+    s.activity.cache_expires_at = NOW - 1
+    assert "cache warm" not in render(Snapshot(NOW, sessions=[s]), CTX100)
