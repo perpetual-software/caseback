@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import shutil
@@ -239,6 +240,71 @@ def test_a_done_session_that_starts_working_again_is_no_longer_done() -> None:
     view.load = lambda now: Snapshot(now, sessions=busy)
     view.refresh(NOW + 20)
     assert view.done == set()
+
+
+def test_done_marks_are_kept_for_the_next_run(tmp_path: Path) -> None:
+    marks = tmp_path / "live" / "done.json"
+    view = finished_view()
+    view.marks = marks
+    view.save_marks()
+    assert json.loads(marks.read_text()) == {"done": [DOCS]}
+
+    again = make_view()  # caseback started again
+    again.marks, again.done = marks, live.load_marks(marks)
+    again.refresh(NOW + demo.DOCS_FINISH_AFTER + 5)
+    assert again.done == {DOCS}  # still idle, still unseen
+    busy = [_with_status(s, Status.BUSY) if s.key == DOCS else s for s in again.sessions]
+    again.load = lambda now: Snapshot(now, sessions=busy)
+    again.refresh(NOW + demo.DOCS_FINISH_AFTER + 10)
+    assert again.done == set()  # working again: no longer done, nor kept
+    assert json.loads(marks.read_text()) == {"done": []}
+
+
+def test_kept_marks_that_make_no_sense_are_dropped(tmp_path: Path) -> None:
+    marks = tmp_path / "done.json"
+    for text in ("not json", "[1]", '{"done": "x"}', '{"done": [1, null, "' + "x" * 300 + '"]}'):
+        marks.write_text(text)
+        assert live.load_marks(marks) == set()
+    assert live.load_marks(tmp_path / "missing.json") == set()
+    assert live.load_marks(None) == set()
+
+
+def test_tab_goes_round_the_sessions_that_need_you(
+    terminal: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    view = finished_view()  # two waiting, then DOCS done
+    frame, page = view.draw(0)
+    status = {s.key: s.status for s in view.sessions}
+    needing = [k for k in frame.order if status[k] is Status.WAITING or k == DOCS]
+    assert len(needing) == 3
+    seen = []
+    for _ in range(4):
+        view.handle("\t", frame, page)
+        seen.append(view.selected)
+    assert seen == [*needing[1:], needing[0], needing[1]]  # from the top one, going round
+    assert view.done == set()  # going to the done one was looking at it
+
+
+def test_while_you_were_away_says_what_happened(
+    terminal: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    view = make_view()
+    view.refresh(NOW)
+    view.handle("blur", *view.draw(0))  # off to another window
+    view.refresh(NOW + demo.DOCS_FINISH_AFTER + 1)
+    view.handle("focus", *view.draw(1))
+    assert view.flash.startswith("while you were away: ")
+    assert "finished" in view.flash
+    view.flash = ""
+    view.handle("focus", *view.draw(2))
+    assert view.flash == ""  # said once
+
+
+def test_nothing_is_saved_up_while_you_watch() -> None:
+    view = make_view()
+    view.refresh(NOW)
+    view.refresh(NOW + demo.DOCS_FINISH_AFTER + 1)  # finished in front of you
+    assert view.news == {}
 
 
 def test_the_footer_never_wraps(terminal: None) -> None:

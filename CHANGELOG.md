@@ -6,6 +6,14 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- *Done* marks are kept when caseback restarts, for sessions still idle
+  (`~/.cache/caseback/live/done.json`).
+- `Tab` goes to the next session that needs you: waiting, or done and not yet looked at.
+- Coming back to caseback, from a session or another window, it says in one line who
+  finished or started waiting while you were away.
+
 ### Changed
 
 - Coming back to caseback from a session (`Ctrl-\`, a click, or `Ctrl-b d` with `--here`)

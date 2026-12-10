@@ -18,6 +18,7 @@ from pathlib import Path
 from caseback import __version__
 from caseback.agents import registry
 from caseback.agents.base import Agent, AgentOptions
+from caseback.agents.io import cache_path
 from caseback.collect import gather
 from caseback.export import snapshot_json
 from caseback.model import Session, Snapshot
@@ -306,5 +307,6 @@ def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
         animate=animate,
         close=None if args.demo else close,  # demo sessions' pids aren't theirs
         restart=None if args.demo else restart,
+        marks=None if args.demo else cache_path("live", "done.json"),
     ).run()
     return 0

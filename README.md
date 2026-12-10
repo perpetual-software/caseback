@@ -41,8 +41,10 @@ and with tmux, `Enter` takes you straight to one.
 - **What finished while you were away.** In the live view, a session that finishes its work
   is marked *done* until you look at it. Selecting it or opening it counts as looking, and
   `x` clears them all. A session you're in, or that's beside caseback, isn't marked: you saw
-  it. caseback can't see you reading a session in some other terminal, and it doesn't save
-  these marks, so a restart clears them.
+  it. caseback can't see you reading a session in some other terminal. The marks are kept
+  when caseback restarts, for sessions still idle. `Tab` goes to the next session that
+  needs you, waiting or done. When you come back to caseback, from a session or another
+  window, it says in one line who finished or started waiting meanwhile.
 
 For each session:
 
@@ -172,6 +174,7 @@ window of its own and takes your terminal there ([why](#work-from-one-screen-tmu
 | `X`             | Close the session, after asking (`r` brings it back)        |
 | `R`             | Restart the session in the same conversation, after asking: picks up an update (tmux) |
 | `g` `G`         | Go to the first or last session                             |
+| `Tab`           | Go to the next session that needs you (waiting or done)     |
 | `PgUp` `PgDn`   | Move a screen of sessions at a time                         |
 | `?`             | Show all keyboard shortcuts                                 |
 | `q`             | Quit                                                        |
@@ -331,7 +334,8 @@ background server), then read the conversation's own files: Codex's rollout file
   CLI's databases from a copy in a private temporary folder, removed straight after.
   `caseback claude statusline` writes only in its own cache folder:
   `~/.cache/caseback/claude/limits.json`, and one file per session in `windows/` holding its
-  context window size (removed once it hasn't changed for a month).
+  context window size (removed once it hasn't changed for a month). The live view keeps its
+  *done* marks in `~/.cache/caseback/live/done.json`.
 - **No credentials.** Claude Code keeps credentials in `*.key` files next to the session
   files. caseback never opens them.
 - **Runs agents' usage commands when needed**, such as `agy usage` for Antigravity CLI's

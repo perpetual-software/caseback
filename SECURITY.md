@@ -30,7 +30,8 @@ bugs:
   agy session, are the agent's own requests);
 - text from a transcript reaching the terminal as an escape sequence;
 - an agent command, such as `caseback claude statusline`, writing anywhere other than its
-  own cache folder (`~/.cache/caseback/<agent>/`);
+  own cache folder (`~/.cache/caseback/<agent>/`), or the live view writing anywhere other
+  than `~/.cache/caseback/live/`;
 - caseback running any command other than an adapter's own start, resume, restart, usage
   or model-list command (such as `agy usage --json` or `agy models`), the system tools the
   README lists (`ps`, `lsof`, `open` or `xdg-open`, `tmux`), or building one from unchecked

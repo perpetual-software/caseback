@@ -34,6 +34,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
+from caseback.agents.io import read_json, write_json_atomic
 from caseback.agents.process import pid_alive
 from caseback.launch import Choice, Launcher
 from caseback.model import Session, Snapshot, Status, WaitReason
@@ -82,6 +83,7 @@ HELP_ROWS: tuple[tuple[str, str], ...] = (
     ("↑ ↓ / j k", "select session (← → / h l in 2-column view)"),
     ("PgUp / PgDn", "jump one screen of sessions up or down"),
     ("g / G", "go to the first or last session"),
+    ("Tab", "go to the next session that needs you (waiting or done)"),
     ("Enter", "jump into session (tmux), or toggle details"),
     ("Space", "toggle session details (edited files, recent activity)"),
     ("Ctrl-\\", "return from a session; on caseback, widen or split again"),
@@ -208,6 +210,16 @@ def _matches_filter(session: Session, query: str) -> bool:
     return all(w in haystack for w in words)
 
 
+def load_marks(path: Path | None) -> set[str]:
+    """The done marks kept from the last run (each checked against the sessions on the
+    first look: only ones still idle stay marked)."""
+    data = read_json(path) if path is not None else None
+    marks = data.get("done") if isinstance(data, dict) else None
+    if not isinstance(marks, list):
+        return set()
+    return {m for m in marks if isinstance(m, str) and len(m) < 256}
+
+
 class LiveView:
     def __init__(
         self,
@@ -225,8 +237,10 @@ class LiveView:
         animate: bool = True,
         close: Closer | None = None,
         restart: Restarter | None = None,
+        marks: Path | None = None,  # where done marks are kept between runs; None: not kept
     ) -> None:
         self.load = load
+        self.marks = marks
         self.close = close  # None: closing sessions is off (--demo)
         self.restart = restart  # None: restarting sessions is off (--demo)
         self.pid_alive = pid_alive  # whether a session's process is still there
@@ -246,7 +260,10 @@ class LiveView:
         self.flash = ""
         self.flash_until = 0.0
         self.snapshot = Snapshot(taken_at=0.0)
-        self.done: set[str] = set()  # finished while watched, not looked at since
+        self.done: set[str] = load_marks(marks)  # finished while watched, not looked at since
+        self._saved_marks = frozenset(self.done)
+        self.blurred = False  # the terminal says you've looked elsewhere
+        self.news: dict[str, str] = {}  # what happened while you weren't looking: key -> what
         self._last_status: dict[str, Status] = {}
         self.tmux = tmux
         self.jump_to: str | None = None  # set by a key, carried out by the main loop
@@ -346,7 +363,13 @@ class LiveView:
         self.done |= finished
         # a session you are in through tmux is being looked at
         self.done = {k for k in self.done if status.get(k) is Status.IDLE} - viewed
+        if not self.looking():
+            for k in finished - viewed:
+                self.news[k] = "finished"
+            for k in started_waiting - viewed:
+                self.news[k] = "needs you"
         self._last_status = status
+        self.save_marks()
         self.settle_in()
         self.tell_away((finished | started_waiting) - viewed)
         self._check_closing()
@@ -404,6 +427,33 @@ class LiveView:
         self.selected, self.scroll = key or self.beside(), 0  # gone: the top one
         self.hold_until = 0.0
         self._dirty = True
+        self.tell_news()
+
+    def looking(self) -> bool:
+        """Whether you can see caseback: not in another session or window, unless
+        caseback is on screen beside it."""
+        if self.tmux is not None and self.away and self.tmux.caseback_on_screen:
+            return True
+        return not self.away and not self.blurred
+
+    def tell_news(self) -> None:
+        """Back from elsewhere: say what happened meanwhile, in one line."""
+        news, self.news = self.news, {}
+        labels = {s.key: clean(s.label) for s in self.sessions}
+        told = [f"{labels[k]} {what}" for k, what in news.items() if k in labels]
+        if not told:
+            return
+        more = f", +{len(told) - 2} more" if len(told) > 2 else ""
+        self.say("while you were away: " + ", ".join(told[:2]) + more)
+
+    def save_marks(self) -> None:
+        """Keep the done marks for the next run, when they change."""
+        marks = frozenset(self.done)
+        if self.marks is None or marks == self._saved_marks:
+            return
+        self._saved_marks = marks
+        with contextlib.suppress(OSError):
+            write_json_atomic(self.marks, {"done": sorted(marks)})
 
     def beside(self) -> str | None:
         """The session whose pane caseback put beside itself, if any."""
@@ -594,8 +644,11 @@ class LiveView:
         self._dirty = True
         if key in ("focus", "blur"):  # not keys: whatever is open, coming back counts
             self.cancel_question()  # you looked away: a question left open isn't answered
+            self.blurred = key == "blur"
             if key == "focus" and self.away:
                 self.back()  # came back by tmux's own keys or the mouse
+            elif key == "focus":
+                self.tell_news()
             return True
         self.hold_until = time.time() + HOLD_SECONDS
         if self._handle_overlay(key, page):
@@ -689,8 +742,23 @@ class LiveView:
         elif key == "x":
             n, self.done = len(self.done), set()
             self.say(f"cleared {n} done" if n else "nothing marked done")
+        elif key == "\t":
+            self._next_needing(order, idx)
         if self.selected != before:
             self.look_at(self.selected)  # only a key press counts as looking
+
+    def _next_needing(self, order: list[str], idx: int) -> None:
+        """Select the next session that needs you (waiting, or done and unseen), in
+        the list's order, going round."""
+        status = {s.key: s.status for s in self.sessions}
+        needing = [
+            k for k in order[idx + 1 :] + order[: idx + 1]
+            if status.get(k) is Status.WAITING or k in self.done
+        ]  # fmt: skip
+        if not needing or needing == [self.selected]:
+            self.say("no other session needs you" if needing else "no session needs you")
+            return
+        self.selected = needing[0]
 
     def _page(self, frame: Frame, page: int, *, down: bool) -> None:
         """Advance selection and scroll together so `draw()` keeps the paged position."""
