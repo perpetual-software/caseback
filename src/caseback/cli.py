@@ -40,16 +40,18 @@ other commands:
 keys:
   c / / / ?   toggle compact cards, filter sessions, or show all keys
   X           close the selected session (asks first)
+  D           close idle sessions you've reviewed (asks first)
 with tmux:
   Enter       jump into the selected session; it opens beside caseback
   Ctrl-\\      come back to caseback; press again to widen the list
   n / r       start a new session, or pick up a past conversation
   R           restart the selected session in its pane (asks first)
+  u           reopen sessions ended by a machine or tmux restart
 
 Started outside tmux while tmux is running, caseback opens in a tmux window of
 its own (--here keeps it where it is). caseback reads the agents' local files and
-never writes to them. It runs an agent's own command when you press n, r or R, ends
-a session only when you press X or R and confirm, runs an agent's usage command
+never writes to them. It runs an agent's own command when you press n, r, R or u,
+ends sessions when you confirm X, D or R, runs an agent's usage command
 (agy usage) while it runs (--no-usage-commands stops it), and lists agy's models
 (agy models) when you pick agy in n.
 caseback itself sends nothing over the network.

@@ -40,6 +40,7 @@ def test_uncommitted_changes_are_read_from_the_folder_down(repo: Path) -> None:
 
 
 def test_git_doesnt_lock_or_rewrite_the_index(repo: Path) -> None:
+    git(repo, "config", "diff.autoRefreshIndex", "true")
     index = repo / ".git" / "index"
     (repo / "src" / "a.py").touch()  # a stat change git would otherwise note in the index
     before = index.stat().st_mtime_ns

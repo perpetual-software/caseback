@@ -25,6 +25,7 @@ TIMEOUT = 3.0
 SAFE = [
     "git", "--no-pager", "--no-optional-locks",
     "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
+    "-c", "diff.autoRefreshIndex=false",
 ]  # fmt: skip
 
 
