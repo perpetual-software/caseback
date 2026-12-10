@@ -218,22 +218,20 @@ class SessionReader:
         taken = {c for held in out.values() for c in held}
         free = [c for c in served if c not in taken]
         waiting = [p for p in running if not p.held]
-        forked_from: dict[int, str] = {}
         for p in list(waiting):
+            verb = p.argv[1] if len(p.argv) > 1 else ""
             named = next((a for a in p.argv[2:] if CONVERSATION_ID.fullmatch(a)), "")
-            verb = p.argv[1] if len(p.argv) > 2 else ""
             if verb == "resume" and named in free:  # `codex resume <id>` says which
                 out[p.pid] = (named,)
                 free.remove(named)
                 waiting.remove(p)
-            elif verb == "fork":  # `codex fork <id>` makes a new conversation from <id>
-                forked_from[p.pid] = named
+            elif verb == "fork":
+                # a new conversation, made from another: nothing on disk says which is
+                # its own, so it isn't guessed (and R can't pick up the wrong one)
+                waiting.remove(p)
         roots = {c: m for c in free if (m := self._meta(c, now)) and not m.parent}
         for p in waiting:  # otherwise, the only one in its folder
-            here = [
-                c for c, m in roots.items()
-                if p.cwd and m.cwd == p.cwd and c != forked_from.get(p.pid)
-            ]  # fmt: skip
+            here = [c for c, m in roots.items() if p.cwd and m.cwd == p.cwd]
             if len(here) == 1 and sum(1 for q in waiting if q.cwd == p.cwd) == 1:
                 out[p.pid] = (here[0],)
         return out

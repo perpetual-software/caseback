@@ -500,7 +500,18 @@ def test_a_fork_isnt_taken_for_the_conversation_it_came_from(codex: FakeCodex) -
     codex.hosts = [Process(9, NOW - 900, "/", A, ("codex", "app-server"), (A, fork))]
     codex.run(41, argv=("codex", "fork", A), cwd="/work/app")
     [s] = codex.agent().sessions(NOW)
-    assert s.session_id == fork
+    assert s.session_id == ""  # not its source, nor a guess: R can't resume the wrong one
+    assert s.status is Status.NEW
+
+
+def test_a_fork_isnt_matched_to_another_conversation_in_its_folder(codex: FakeCodex) -> None:
+    other = "01a25f4b-0000-7000-8000-0000000000d2"
+    codex.rollout(A, [meta(A, cwd="/work/app")])
+    codex.rollout(other, [meta(other, cwd="/work/app")])  # unrelated; the fork's isn't seen yet
+    codex.hosts = [Process(9, NOW - 900, "/", A, ("codex", "app-server"), (A, other))]
+    codex.run(41, argv=("codex", "fork", A), cwd="/work/app")
+    [s] = codex.agent().sessions(NOW)
+    assert s.session_id == ""
 
 
 def test_past_conversations_come_by_last_activity_not_by_start(codex: FakeCodex) -> None:
