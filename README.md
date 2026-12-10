@@ -104,6 +104,10 @@ with `r`, which resumes it by id, so caseback is sure from then on. "Resumed by 
 from the terminal's command line, so after `/new` in such a terminal, caseback still shows
 the conversation it was started on.
 
+Codex compresses a conversation it hasn't touched for a week. caseback can read those, for
+`r`, when it runs on Python 3.14 or newer (`uv tool install --python 3.14 caseback`); on
+older Pythons, `r` leaves them out. `codex resume` still finds them.
+
 Other agents that keep their state on disk can be added with an adapter. See
 [adding an agent].
 An adapter can live in caseback or ship as its own package, and `caseback agents` lists

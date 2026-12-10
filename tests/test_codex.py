@@ -525,6 +525,50 @@ def test_past_conversations_come_by_last_activity_not_by_start(codex: FakeCodex)
     assert [s.session_id for s in agent.sessions(NOW)] == [A, B]
 
 
+def compress(path: Path) -> Path:
+    """As Codex does to a rollout left alone for a week: `.jsonl.zst`, the original gone,
+    its times kept."""
+    zstd = pytest.importorskip("compression.zstd")  # Python 3.14+
+    packed = path.with_name(path.name + ".zst")
+    packed.write_bytes(zstd.compress(path.read_bytes()))
+    st = path.stat()
+    os.utime(packed, (st.st_atime, st.st_mtime))
+    path.unlink()
+    return packed
+
+
+def test_past_conversations_codex_has_compressed_are_listed(codex: FakeCodex) -> None:
+    old = codex.rollout(A, [meta(A, cwd="/work/old"), asked("tidy the release notes")])
+    os.utime(old, (NOW - 9 * 86400, NOW - 9 * 86400))
+    compress(old)
+    codex.rollout(B, [meta(B), asked("begun today")])
+    found = {c.session_id: c for c in codex.agent().recent(10)}
+    assert set(found) == {A, B}
+    assert (found[A].title, found[A].cwd) == ("tidy the release notes", "/work/old")
+    assert found[A].last_active == pytest.approx(NOW - 9 * 86400)
+
+
+def test_a_rollout_both_compressed_and_not_is_listed_once(codex: FakeCodex) -> None:
+    plain = codex.rollout(A, [meta(A), asked("tidy the release notes")])
+    kept = plain.read_bytes()
+    compress(plain)
+    plain.write_bytes(kept)  # being resumed: Codex writes it back before removing the other
+    assert [c.session_id for c in codex.agent().recent(10)] == [A]
+
+
+def test_without_zstd_compressed_rollouts_are_left_out(
+    codex: FakeCodex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from caseback.agents.codex import rollout
+
+    monkeypatch.setattr(rollout, "_zstd", None)
+    path = codex.rollout(A, [meta(A), asked("tidy the release notes")])
+    path.rename(path.with_name(path.name + ".zst"))  # unreadable here, whatever it holds
+    codex.rollout(B, [meta(B), asked("begun today")])
+    assert [c.session_id for c in codex.agent().recent(10)] == [B]
+    assert rollout.read_meta(path.with_name(path.name + ".zst")) == rollout.Meta()
+
+
 # ── which conversation a session is on, and restarting it ───────────────────
 SERVER = Process(9, NOW - 900, "/", "", ("codex", "app-server", "--listen", "unix://"), ())
 

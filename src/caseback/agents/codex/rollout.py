@@ -22,11 +22,13 @@ skipped, and odd lines are ignored.
 from __future__ import annotations
 
 import contextlib
+import importlib
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from caseback.agents.io import (
     SPARK_HISTORY_MINUTES,
@@ -224,7 +226,13 @@ class Rollout:
         return self._pending[open_asks[-1]] if open_asks else ""
 
     def update(self, now: float) -> None:
-        for raw in self._tail.read_lines():
+        self.feed(self._tail.read_lines())
+        self.activity.waiting_on = self.waiting_call if self.turn_open else ""
+        prune_sparkline(self.activity.tool_calls_per_minute, now, SPARK_HISTORY_MINUTES)
+
+    def feed(self, lines: Iterable[bytes]) -> None:
+        """Read these records, in order."""
+        for raw in lines:
             try:
                 record = json.loads(raw)
             except (json.JSONDecodeError, UnicodeDecodeError):
@@ -233,8 +241,6 @@ class Rollout:
                 # a record of a shape not seen before is skipped, not the ones after it
                 with contextlib.suppress(TypeError, ValueError, AttributeError, KeyError):
                     self._ingest(record)
-        self.activity.waiting_on = self.waiting_call if self.turn_open else ""
-        prune_sparkline(self.activity.tool_calls_per_minute, now, SPARK_HISTORY_MINUTES)
 
     def _ingest(self, d: Record) -> None:
         kind, p = d.get("type"), d["payload"]
@@ -452,13 +458,44 @@ class Rollout:
         self.activity.recent.append(Event(ts, kind, text))
 
 
+# Codex compresses a rollout left alone for a week (`rollout-….jsonl.zst`), and back again
+# when it is resumed. Python reads zstd from 3.14 (`compression.zstd`); before that, those
+# conversations are left out of the past ones caseback lists.
+COMPRESSED = ".zst"
+try:
+    _zstd: Any = importlib.import_module("compression.zstd")
+    _ZSTD_ERRORS: tuple[type[Exception], ...] = (_zstd.ZstdError, EOFError)
+except ImportError:
+    _zstd, _ZSTD_ERRORS = None, ()
+# what reading a rollout may raise (JSON and Unicode errors are ValueErrors)
+READ_ERRORS: tuple[type[Exception], ...] = (OSError, ValueError, *_ZSTD_ERRORS)
+
+
+def reads_compressed() -> bool:
+    return _zstd is not None
+
+
+def is_compressed(path: Path) -> bool:
+    return path.name.endswith(COMPRESSED)
+
+
+def open_rollout(path: Path) -> IO[bytes]:
+    """A rollout to read from the start, compressed or not."""
+    if not is_compressed(path):
+        return path.open("rb")
+    if _zstd is None:
+        raise OSError(f"can't read {path.name} before Python 3.14")
+    stream: IO[bytes] = _zstd.open(path, "rb")
+    return stream
+
+
 def read_meta(path: Path) -> Meta:
     """Just the `session_meta` at the top of a rollout, for listing past conversations."""
     try:
-        with path.open("rb") as fh:
+        with open_rollout(path) as fh:
             first = fh.readline(4 * 1024 * 1024)
         record = json.loads(first)
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+    except READ_ERRORS:
         return Meta()
     if not isinstance(record, dict) or record.get("type") != "session_meta":
         return Meta()
