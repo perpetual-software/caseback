@@ -410,8 +410,9 @@ background server), then read the conversation's own files: Codex's rollout file
   `o`; `ps` again when you press `D`, for the memory of the sessions it would close; `git`, only while a session's details are open, at most every 15 seconds, to read
   what its folder has changed and not committed (`git diff --numstat HEAD` and
   `git ls-files --others --exclude-standard`, told not to take git's optional locks or run
-  anything a repository's settings could add: external diff tools, text conversion, a
-  file-system monitor, a pager); and `tmux`.
+  anything git settings could add: external diff tools, text conversion, a file-system
+  monitor, a pager, or a filter's clean command, such as Git LFS's; `git config` lists the
+  filters to switch off); and `tmux`.
 - **tmux, when you use it.** caseback asks tmux to move, zoom, swap and open panes; to start
   a server if none is running when you start a session; to attach your terminal and, with
   `--here` or when you quit, detach it again; to open a window for caseback itself; to name

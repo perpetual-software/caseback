@@ -1427,6 +1427,7 @@ def test_d_closes_every_idle_session_youve_seen_after_yes() -> None:
     question = view.close_question()
     n = len(idle)
     assert question.startswith(f"Close {n} idle session{'s' if n > 1 else ''}, using ")
+    assert question.index("y closes") < min(question.index(s.label) for s in idle)
     assert all(s.label in question for s in idle)
     press(view, "n")
     assert (asked, view.flash) == ([], "kept them")

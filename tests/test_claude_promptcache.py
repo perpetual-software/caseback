@@ -10,7 +10,7 @@ from caseback.agents.claude.statusline import main
 
 from conftest import NOW
 
-SID = "10363031-bbc1-4304-a752-577f5e7bf13f"
+SID = "0d3c2b1a-5e4f-4a6b-8c7d-9e0f1a2b3c4d"
 
 
 def payload(**cache: Any) -> dict[str, Any]:

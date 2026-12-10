@@ -482,8 +482,8 @@ def _file_change(changes: Changes, path: str) -> Row:
     if path in changes.new:
         return [("  new", t.OK)]
     found = changes.files.get(path)
-    if found is None:
-        return [("  committed", t.MUTED)]
+    if found is None:  # committed, ignored, or outside the folder: git can't say here
+        return []
     return [("  ", ""), (f"+{found[0]}", t.OK), (" ", ""), (f"−{found[1]}", t.BAD)]
 
 
@@ -528,6 +528,7 @@ def _segs_width(segs: list[Seg]) -> int:
 WINDOW_LENGTH = re.compile(r"(?:^|\s)(\d*)(m|h|d|w|week)$")
 UNIT_SECONDS = {"m": 60, "h": 3600, "d": 86400, "w": 7 * 86400, "week": 7 * 86400}
 PACE_FROM = 0.1  # how much of a window must have gone before its pace says anything
+PACE_USED = 50.0  # how much must be used before a forecast is worth showing
 PACE_MARGIN = 0.1  # how far before the reset, as part of the window, running out must be
 
 
@@ -541,15 +542,16 @@ def window_length(label: str) -> float:
 
 
 def runs_out_at(w: LimitWindow, captured_at: float, now: float) -> float:
-    """When the window runs out if use goes on at its pace so far, if that is well before
-    it resets; else 0. Only from the agent's own percentage: how much of the window it has
-    used, against how much of the window had gone when it said so."""
+    """When the window runs out if use goes on at its average pace since the window began,
+    if that is well before it resets and half of it is used; else 0. Only from the agent's
+    own percentage: how much of the window it has used, against how much of the window had
+    gone when it said so."""
     length = window_length(w.label)
     if not length or not w.resets_at or w.resets_at <= now or not 0 < w.used_percent < 100:
         return 0.0
     started = w.resets_at - length
     gone = captured_at - started
-    if gone < PACE_FROM * length:
+    if gone < PACE_FROM * length or w.used_percent < PACE_USED:
         return 0.0
     at = started + gone * 100 / w.used_percent
     return at if now < at < w.resets_at - PACE_MARGIN * length else 0.0
@@ -630,7 +632,7 @@ def _limits_rows(
         for i in range(max_cols)
     ]
 
-    def build_mode(mode: str) -> list[list[Seg]]:
+    def build_mode(mode: str, forecast: bool) -> list[list[Seg]]:
         gap = "   " if mode == "full" else "  "
         # First build every window cell so we know each column's width across all rows
         grid: list[list[list[Seg]]] = []
@@ -644,7 +646,7 @@ def _limits_rows(
                     mode=mode,
                     label_w=label_ws[i],
                     pct_w=pct_ws[i],
-                    runs_out=runs_out_at(w, lim.captured_at, ctx.now),
+                    runs_out=runs_out_at(w, lim.captured_at, ctx.now) if forecast else 0.0,
                 )
                 for i, w in enumerate(lim.windows)
             ]
@@ -690,8 +692,10 @@ def _limits_rows(
             rows.append(segs)
         return rows
 
-    for mode in ("full", "medium", "tight"):
-        built = build_mode(mode)
+    # the forecast gives way before the gauges and reset times do
+    for mode, forecast in (("full", True), ("full", False), ("medium", True), ("medium", False),
+                           ("tight", False)):  # fmt: skip
+        built = build_mode(mode, forecast)
         if max(_segs_width(r) for r in built) <= max_cells or mode == "tight":
             return built
     return []

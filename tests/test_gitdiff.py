@@ -54,8 +54,12 @@ def test_a_repositorys_settings_cant_make_it_run_anything(repo: Path, tmp_path: 
     git(repo, "config", "diff.external", hook)
     git(repo, "config", "core.fsmonitor", hook)
     git(repo, "config", "core.pager", hook)
-    (repo / ".gitattributes").write_text("*.py diff=conv\n")
+    (repo / ".gitattributes").write_text("*.py diff=conv filter=lfsish\n*.txt filter=other\n")
     git(repo, "config", "diff.conv.textconv", hook)
+    git(repo, "config", "filter.lfsish.clean", f"sh -c '{hook}; cat'")
+    git(repo, "config", "filter.lfsish.required", "true")
+    git(repo, "config", "filter.other.process", hook)
+    (repo / "notes.txt").write_text("new\n")
     (repo / "src" / "a.py").write_text("changed\n")
     assert gitdiff.read(str(repo)) is not None
     assert not ran.exists()
@@ -65,9 +69,22 @@ def test_outside_a_repository_there_is_nothing(tmp_path: Path) -> None:
     assert gitdiff.read(str(tmp_path)) is None
 
 
-def test_numstat_lines() -> None:
-    text = "3\t1\tsrc/a.py\n-\t-\timg.png\nnot a line\n"
-    assert gitdiff.parse_numstat(text) == {"src/a.py": (3, 1), "img.png": (0, 0)}
+def test_numstat_records() -> None:
+    text = "3\t1\tsrc/a.py\0-\t-\timg.png\0not a record\0" + '2\t0\tcafé "x".py\0'
+    assert gitdiff.parse_numstat(text) == {
+        "src/a.py": (3, 1), "img.png": (0, 0), 'café "x".py': (2, 0),
+    }  # fmt: skip
+
+
+def test_odd_file_names_come_through_as_they_are(repo: Path) -> None:
+    (repo / "src" / "café.py").write_text("x\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "two")
+    (repo / "src" / "café.py").write_text("y\n")
+    (repo / "src" / "a b.py").write_text("new\n")
+    changes = gitdiff.read(str(repo / "src"))
+    assert changes is not None
+    assert (changes.files, changes.new) == ({"café.py": (1, 1)}, ("a b.py",))
 
 
 def test_the_watcher_reads_in_the_background_at_most_every_so_often() -> None:

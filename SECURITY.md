@@ -34,9 +34,9 @@ bugs:
   than `~/.cache/caseback/live/`;
 - caseback running any command other than an adapter's own start, resume, restart, usage
   or model-list command (such as `agy usage --json` or `agy models`), the system tools the
-  README lists (`ps`, `lsof`, `open` or `xdg-open`, `git`, `tmux`), git running anything a
-  repository's settings add (an external diff tool, text conversion, a file-system
-  monitor) or taking its index lock for caseback, or building one from unchecked
+  README lists (`ps`, `lsof`, `open` or `xdg-open`, `git`, `tmux`), git running anything
+  git settings add (an external diff tool, text conversion, a file-system monitor, a
+  filter's clean or process command) or taking its index lock for caseback, or building one from unchecked
   text in an agent's files, such as a conversation id, title, folder or model name;
 - caseback taking a lock an agent uses to mark a running conversation (Codex CLI's
   `thread-writer-locks`, Antigravity CLI's `presence`), which it may only see is held;

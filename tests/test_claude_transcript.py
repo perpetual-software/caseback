@@ -371,7 +371,7 @@ def test_the_same_call_failing_again_and_again_is_flagged(tmp_path: Path) -> Non
 def test_compactions_are_counted_and_logged(tmp_path: Path) -> None:
     boundary: dict[str, object] = {
         "type": "system", "subtype": "compact_boundary", "timestamp": iso(NOW - 60),
-        "compactMetadata": {"trigger": "auto", "preTokens": 368_926, "postTokens": 56_396},
+        "compactMetadata": {"trigger": "auto", "preTokens": 412_300, "postTokens": 48_700},
     }  # fmt: skip
     manual: dict[str, object] = {
         "type": "system",
@@ -381,6 +381,6 @@ def test_compactions_are_counted_and_logged(tmp_path: Path) -> None:
     a = parse(tmp_path / "t.jsonl", [prompt("go", at=NOW - 90), boundary, manual]).activity
     assert a.compactions == 2
     assert [e.text for e in a.recent if e.kind == "compact"] == [
-        "compacted automatically: 369k → 56k",
+        "compacted automatically: 412k → 49k",
         "compacted",
     ]

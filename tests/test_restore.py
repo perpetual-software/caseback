@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -119,3 +120,29 @@ def test_u_with_nothing_lost_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyP
     frame, page = view.draw(0)
     view.handle("u", frame, page)
     assert view.flash == "no sessions to reopen"
+
+
+def test_sessions_an_app_started_arent_kept_to_reopen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _ = reopening_view(tmp_path, monkeypatch)
+    view.refresh(NOW)
+    kept = {k.session_id for k in view.saved.running}
+    desktop = next(s for s in view.sessions if s.session_id in kept)
+    changed = [
+        replace(s, entrypoint="claude-desktop") if s is desktop else s for s in view.sessions
+    ]
+    view.snapshot = replace(view.snapshot, sessions=changed)
+    view.keep_running(NOW + restore.SAVE_EVERY_SECONDS)
+    assert desktop.session_id not in {k.session_id for k in view.saved.running}
+
+
+def test_nothing_is_saved_from_a_snapshot_an_agent_couldnt_be_read_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _ = reopening_view(tmp_path, monkeypatch)
+    view.refresh(NOW)
+    before = view.saved
+    view.snapshot = replace(view.snapshot, sessions=[], problems={"Claude Code": "broke"})
+    view.keep_running(NOW + restore.SAVE_EVERY_SECONDS)
+    assert view.saved == before

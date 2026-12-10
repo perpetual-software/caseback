@@ -442,8 +442,8 @@ class LiveView:
     def keep_running(self, now: float) -> None:
         """Note the sessions running now that could be started again, and on the first
         look, which ones last seen running a restart has ended since."""
-        if self.running_file is None or self.reopen is None:
-            return
+        if self.running_file is None or self.reopen is None or self.snapshot.problems:
+            return  # an agent that couldn't be read would look as if its sessions had gone
         alive = {s.key for s in self.sessions if s.alive}
         if not self._lost_checked:
             self._lost_checked = True
@@ -455,7 +455,11 @@ class LiveView:
         running = tuple(
             restore.Kept(s.agent, s.session_id, s.cwd, clean(s.label), in_tmux=s.key in panes)
             for s in self.sessions
-            if s.alive and s.session_id and self._restartable(s)
+            # one an app started (the desktop app, an IDE) is the app's to reopen
+            if s.alive
+            and s.session_id
+            and s.entrypoint in ("", "cli", "terminal")
+            and self._restartable(s)
         )
         lost = tuple(k for k in self.saved.lost if k.key not in alive)
         old = self.saved
@@ -614,9 +618,11 @@ class LiveView:
             n = len(self._idle)
             names = ", ".join(clean(s.label) for k, _, _ in self._idle if (s := self._session(k)))
             freed = f", using {size(self._idle_memory)}" if self._idle_memory else ""
+            # the names last: on a narrow screen they give way, not the question
             return (
-                f"Close {n} idle session{'s' if n != 1 else ''}{freed}: {names}?"
-                "  y closes them (r brings them back), any other key keeps them"
+                f"Close {n} idle session{'s' if n != 1 else ''}{freed}?"
+                f"  y closes {'them' if n != 1 else 'it'} (r brings them back), any other key"
+                f" keeps {'them' if n != 1 else 'it'}:  {names}"
             )
         session = self._session(self.confirming or "")
         if session is None:

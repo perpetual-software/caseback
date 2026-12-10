@@ -386,6 +386,8 @@ def test_a_limit_used_faster_than_its_window_goes_says_when_it_runs_out() -> Non
     started = NOW - 2 * 86400
     ahead = LimitWindow("week", 50.0, started + week)  # half used, 2 of 7 days gone
     assert runs_out_at(ahead, NOW, NOW) == started + 4 * 86400
+    early_days = LimitWindow("week", 40.0, started + week)  # ahead, but under half used
+    assert runs_out_at(early_days, NOW, NOW) == 0
     on_pace = LimitWindow("week", 25.0, started + week)
     assert runs_out_at(on_pace, NOW, NOW) == 0  # lasts the week
     just = LimitWindow("week", 30.0, started + week)  # out 6h40m short: too close to say
@@ -460,6 +462,6 @@ def test_details_say_what_is_uncommitted_and_each_edited_files_lines() -> None:
     assert "uncommitted  2 files  +13 −4  ·  1 new" in text
     assert "✎ a.py  +12 −3" in text
     assert "✎ b.py  new" in text
-    assert "✎ old.py  committed" in text
+    assert re.search(r"✎ old\.py +│", text)  # not in the diff: nothing said about it
     clean = replace(ctx, changes={"/w/app": Changes()})
     assert "nothing uncommitted" in render(Snapshot(NOW, sessions=[s]), clean)
