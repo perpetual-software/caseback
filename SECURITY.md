@@ -25,8 +25,9 @@ bugs:
 - caseback changing anything in an agent's folder, including by opening its SQLite
   databases in place (it reads Antigravity CLI's from a private copy), or leaving such a
   copy behind;
-- caseback making any network request (agents' own usage commands, such as `agy usage`,
-  which caseback runs unless you pass `--no-usage-commands`, are the agent's own requests);
+- caseback making any network request (agents' own commands, such as `agy usage`, which
+  caseback runs unless you pass `--no-usage-commands`, and `agy models` when you start an
+  agy session, are the agent's own requests);
 - text from a transcript reaching the terminal as an escape sequence;
 - an agent command, such as `caseback claude statusline`, writing anywhere other than its
   own cache folder (`~/.cache/caseback/<agent>/`);

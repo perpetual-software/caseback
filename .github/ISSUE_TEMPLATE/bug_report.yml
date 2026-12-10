@@ -19,7 +19,7 @@ body:
     attributes:
       label: How can we reproduce it?
       placeholder: |
-        1. Start two Claude Code sessions
+        1. Start two Codex CLI sessions
         2. Run `caseback`
         3. ...
   - type: input
@@ -30,10 +30,11 @@ body:
     validations:
       required: true
   - type: input
-    id: claude
+    id: agent
     attributes:
-      label: Claude Code version
-      description: Output of `claude --version`. caseback reads Claude Code's local files, and their format changes between versions, so this matters.
+      label: Agent and its version
+      description: Which agent the problem is with, and its version (`claude --version`, `codex --version` or `agy --version`). caseback reads agents' local files, and their formats change between versions, so this matters.
+      placeholder: Claude Code 2.1.341
     validations:
       required: true
   - type: input

@@ -20,7 +20,7 @@ It supports Claude Code, Codex CLI and Antigravity CLI out of the box. Each agen
 adapter, so others can be added without changing the rest of caseback
 ([supported agents](#supported-agents)).
 
-![caseback in tmux with six coding-agent sessions; two need you, the longest wait first. Enter opens the one with a plan to approve beside caseback, where the plan is approved and it gets back to work. Ctrl-\\ returns to caseback, which selects the next session that needs you. n browses folders and starts a new session beside caseback. X, then y, closes a finished session and its card goes.][demo]
+![caseback in tmux with six coding-agent sessions; two need you, the longest wait first. Enter opens the one with a plan to approve beside caseback, where the plan is approved and it gets back to work. Ctrl-\\ returns to caseback, which selects the next session that needs you. n browses folders, asks which model and what name, and starts the new session beside caseback. X, then y, closes a finished session and its card goes.][demo]
 
 <sub>The caseback pane is the real live view on `caseback --demo`'s made-up sessions; the
 session beside it and the tmux window around it are mocked up for the recording. See
@@ -152,7 +152,7 @@ window of its own and takes your terminal there ([why](#work-from-one-screen-tmu
 | `c`             | Toggle compact 3-line cards                                 |
 | `/`             | Filter sessions by title, folder, branch, agent or status   |
 | `Esc`           | Close details, filter, help, or picker                      |
-| `n`             | Start a new session (tmux)                                  |
+| `n`             | Start a new session: folder, agent, model, name (tmux)      |
 | `r`             | Pick up a past conversation (tmux)                          |
 | `o`             | Open the session's folder                                   |
 | `x`             | Clear every *done* mark                                     |
@@ -221,13 +221,13 @@ isn't running. With no sessions running, caseback says how to start one.
 version until they're restarted. A card marked `↑ 2.1.341` runs an older version than the
 one now installed (`↑ update` for Antigravity CLI, which doesn't say which version a session
 runs). `R`, then `y`, restarts it in its own pane: caseback closes it as `X` does, then picks
-the same conversation up again (`claude --resume <id>`), so you keep its history (one
-with no conversation yet just starts again). It does
+the same conversation up again (`claude --resume <id>`, `codex resume <id>`), so you keep its
+history (one with no conversation yet just starts again). It does
 the same for a session that's up to date, to pick up changed settings. caseback won't restart
 a session while it's working, and says so if it is waiting for you, because whatever it asked
 is lost. Only the conversation comes back, in the permission mode it was in (for Claude
-Code; except bypassing permissions, which you turn on again yourself): other options it was
-started with aren't passed again. If the pane runs your own shell rather than the
+Code; except bypassing permissions, which you turn on again yourself) or on the model it was
+on (for Codex): other options it was started with aren't passed again. If the pane runs your own shell rather than the
 session alone, caseback leaves it and opens the session in a new tmux window instead.
 
 **Nothing is closed** unless you close it with `X` or restart it with `R`. Sessions keep running when you leave
@@ -292,10 +292,16 @@ matched what `claude agents --json` prints), and each conversation's transcript 
 each transcript in full once, then reads only what has been added since, so it stays fast on
 long sessions.
 
+The Codex CLI and Antigravity CLI adapters find which sessions are running from the lock
+file each running conversation holds open, then read the conversation's own files: Codex's
+rollout files in `~/.codex/sessions/`, and agy's transcripts and databases (from a private
+copy) in `~/.gemini/antigravity-cli/`.
+
 ### What it touches
 
-- **No network.** caseback makes no network requests. `agy usage`, which it runs for
-  Antigravity CLI's limits (see below), asks Google's servers, as `agy` itself does.
+- **No network.** caseback makes no network requests. `agy usage` and `agy models`, which
+  it runs for Antigravity CLI's limits and models (see below), ask Google's servers, as `agy`
+  itself does.
 - **Agents' files are read, never written.** caseback reads session files and transcripts,
   and, for agents that don't record a session's git branch, the `.git/HEAD` file of its
   folder or the nearest folder above it.

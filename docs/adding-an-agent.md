@@ -39,8 +39,9 @@ Codex CLI (`~/.codex/sessions/`).
 ## Write the adapter
 
 Implement `available()` and `sessions()`. The rest is optional: `usage_limits()`,
-`commands()`, `close()`, and, to start and resume sessions from caseback, `start_command()`,
-`resume_command()`, `recent()` and `env` (see [below](#starting-and-resuming-sessions-optional)).
+`commands()`, `close()`, and, to start, resume and restart sessions from caseback,
+`start_command()`, `start_with()`, `models()`, `resume_command()`, `restart_command()`,
+`recent()` and `env` (see [below](#starting-and-resuming-sessions-optional)).
 
 ```python
 from pathlib import Path

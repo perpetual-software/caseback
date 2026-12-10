@@ -155,7 +155,7 @@ class Launcher:
         if not choice.fresh or agent is None:
             return None
         where = short_home(choice.cwd, self.home)
-        if choice.model is None and agent.chooses_model:
+        if choice.model is None and getattr(agent, "chooses_model", False):
 
             def models() -> list[Choice]:
                 default = replace(choice, model="", label="default", detail=f"{agent.name}'s own")
@@ -171,7 +171,7 @@ class Launcher:
                 return replace(choice, model=text, label=clean(text), detail="as typed")
 
             return Question(f"{agent.name} in {where}, on", models, model_typed)
-        if choice.name is None and agent.names_sessions:
+        if choice.name is None and getattr(agent, "names_sessions", False):
             nameless = replace(choice, name="", label="no name", detail="")
 
             def named(text: str) -> Choice:
