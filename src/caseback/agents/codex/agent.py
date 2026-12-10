@@ -10,7 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from caseback.agents import process
-from caseback.agents.base import Agent, AgentOptions
+from caseback.agents.base import Agent, AgentOptions, plain_model_id
 from caseback.agents.codex.sessions import (
     AGENT_ID,
     AGENT_NAME,
@@ -146,7 +146,7 @@ class CodexCLI(Agent):
             return None
         command = super().restart_command(session)
         model = session.activity.model if session.activity else ""
-        if command and model and not model.startswith("-"):  # on the model it was on
+        if command and plain_model_id(model):  # on the model it was on
             command.append(f"--model={model}")
         return command
 

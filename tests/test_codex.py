@@ -616,6 +616,9 @@ def test_restart_resumes_only_a_conversation_caseback_is_sure_of(codex: FakeCode
     assert restart_of(codex.agent()) == (["codex", "resume", A], "")
     codex.rollout(A, [turn_context()])  # it has been on a model: it comes back on it
     assert restart_of(codex.agent()) == (["codex", "resume", A, "--model=gpt-6.2-sol"], "")
+    odd = line("turn_context", {"model": "--yolo", "approval_policy": "on-request"})
+    codex.rollout(A, [odd])  # not a model id: left out
+    assert restart_of(codex.agent()) == (["codex", "resume", A], "")
 
 
 def test_restart_starts_afresh_a_codex_not_yet_asked_anything(codex: FakeCodex) -> None:

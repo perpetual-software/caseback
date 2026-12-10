@@ -6,6 +6,15 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A model name read from an agent's own files (Codex's model list, `agy models`, the model a
+  Codex session was on) goes into the command that starts or restarts a session only if it
+  looks like a model name.
+- Documentation brought up to date with 0.6.0: where the context window's size comes from,
+  how Codex sessions are matched when Codex's background server holds them, the `n` steps,
+  and what caseback runs.
+
 ## [0.6.0] - 2026-12-10
 
 ### Added

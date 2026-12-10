@@ -93,7 +93,7 @@ HELP_ROWS: tuple[tuple[str, str], ...] = (
     ("x", "clear all done marks"),
     ("X", "close the selected session (asks first; r brings it back)"),
     ("R", "restart the selected session, on a newer version if installed (asks first)"),
-    ("Esc", "close details, filter, help, or picker"),
+    ("Esc", "close details, filter or help; in n and r, go back a step or cancel"),
     ("?", "show or hide this key reference"),
     ("q", "quit caseback"),
 )

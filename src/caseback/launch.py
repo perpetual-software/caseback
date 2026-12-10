@@ -12,7 +12,7 @@ from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from caseback.agents.base import Agent
+from caseback.agents.base import Agent, plain_model_id
 from caseback.ui.text import clean, duration, short_home
 
 RECENT = 40  # conversations to look back through
@@ -164,6 +164,7 @@ class Launcher:
                         choice, model=m.id, label=clean(m.label or m.id), detail=clean(m.detail)
                     )
                     for m in agent.models()
+                    if plain_model_id(m.id)  # read from the agent's files: checked
                 ]
                 return [default, *listed]
 

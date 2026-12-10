@@ -310,3 +310,21 @@ def test_resuming_asks_nothing(fake_claude: FakeClaude, work: Path) -> None:
     [past] = launcher.resume(running=set())
     assert launcher.question(past) is None
     assert launcher.ready(past) == past
+
+
+def test_a_model_id_from_an_agents_files_goes_into_a_command_only_if_it_looks_like_one(
+    work: Path,
+) -> None:
+    class Listed(Starter):
+        chooses_model = True
+
+        def models(self) -> list[ModelOption]:
+            return [ModelOption(m) for m in (
+                "gpt-6.2-sol", "claude-opus-5-5[1m]", "--dangerously-skip", "a b", "x;rm", ""
+            )]  # fmt: skip
+
+    launcher = Launcher([Listed(time.time(), str(work))], home=str(work), here=str(work / "beta"))
+    [folder] = [c for c in launcher.new() if c.cwd == str(work / "beta")]
+    question = launcher.question(folder)
+    assert question is not None
+    assert [c.model for c in question.options()] == ["", "gpt-6.2-sol", "claude-opus-5-5[1m]"]
