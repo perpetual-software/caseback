@@ -111,6 +111,25 @@ def test_after_a_reboot_u_reopens_the_lost_sessions_in_windows_of_their_own(
     assert json.loads((tmp_path / "running.json").read_text())["lost"] == []
 
 
+def test_u_keeps_sessions_that_fail_to_reopen_for_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, tmux = reopening_view(tmp_path, monkeypatch)
+    view.refresh(NOW)
+    [kept] = view.saved.lost
+    launch = tmux.start_hidden
+    monkeypatch.setattr(tmux, "start_hidden", lambda *_args, **_kwargs: False)
+    view.reopen_lost()
+
+    assert view.flash == "reopened 0 sessions; couldn't reopen 1"
+    assert restore.load(tmp_path / "running.json").lost == (kept,)
+
+    monkeypatch.setattr(tmux, "start_hidden", launch)
+    view.reopen_lost()
+    assert view.flash == "reopened 1 session"
+    assert restore.load(tmp_path / "running.json").lost == ()
+
+
 def test_u_with_nothing_lost_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     view, tmux = reopening_view(tmp_path, monkeypatch)
     monkeypatch.setattr(restore, "booted_at", lambda: NOW - 99_999)

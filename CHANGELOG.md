@@ -28,7 +28,7 @@ All notable changes to caseback are listed here. The format follows
 - After a restart of the machine or of tmux, the live view says how many sessions it
   ended, and `u` opens each again in a tmux window of its own, in the same conversation.
   The live view keeps the sessions it saw running in `~/.cache/caseback/live/running.json`
-  for this.
+  for this. Sessions that couldn't be reopened stay available for another try.
 - Each running Claude Code sub-agent gets a row on its session's card: its kind, model,
   how full its own context is, its tool calls, how long it has run and what it was asked.
   `--json` has them as `subagents`.

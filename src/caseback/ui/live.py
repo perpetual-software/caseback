@@ -481,16 +481,19 @@ class LiveView:
             self.say(f"reopening sessions {self.no_tmux}")
             return
         near = tmux.own.id if tmux.own else ""
-        opened = 0
+        remaining = []
         for kept in lost:
             found = self.reopen(kept)
             line = shell_line(found[0]) if found else None
             if found is None or line is None or not Path(kept.cwd).is_dir():
+                remaining.append(kept)
                 continue
-            opened += tmux.start_hidden(Start(line, kept.cwd, found[1]), near=near)
-        self.saved = replace(self.saved, lost=())
+            if not tmux.start_hidden(Start(line, kept.cwd, found[1]), near=near):
+                remaining.append(kept)
+        self.saved = replace(self.saved, lost=tuple(remaining))
         restore.save(self.running_file, self.saved)
-        missed = f"; couldn't reopen {len(lost) - opened}" if opened < len(lost) else ""
+        opened = len(lost) - len(remaining)
+        missed = f"; couldn't reopen {len(remaining)}" if remaining else ""
         self.say(f"reopened {opened} session{'s' if opened != 1 else ''}{missed}")
 
     def save_marks(self) -> None:
