@@ -18,6 +18,9 @@ All notable changes to caseback are listed here. The format follows
 
 ### Fixed
 
+- `r` lists Codex conversations that Codex has compressed (`.jsonl.zst`, after a week
+  untouched), when caseback runs on Python 3.14 or newer. Before, they dropped out of the
+  list.
 - A model name read from an agent's own files (Codex's model list, `agy models`, the model a
   Codex session was on) goes into the command that starts or restarts a session only if it
   looks like a model name.
