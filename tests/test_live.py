@@ -259,6 +259,36 @@ def test_done_marks_are_kept_for_the_next_run(tmp_path: Path) -> None:
     assert again.done == set()  # working again: no longer done, nor kept
     assert json.loads(marks.read_text()) == {"done": []}
 
+    # clearing or looking at a done mark saves straight away, before the next poll
+    again = finished_view()
+    again.marks = marks
+    again.save_marks()
+    again.look_at(DOCS)
+    assert json.loads(marks.read_text()) == {"done": []}
+
+    again = finished_view()
+    again.marks = marks
+    again.save_marks()
+    press(again, "x")
+    assert json.loads(marks.read_text()) == {"done": []}
+
+    # an -a filtered dashboard keeps its own marks working while preserving other agents'
+    marks.write_text(json.dumps({"done": [DOCS, "codex:other-session"]}))
+    scoped = live.LiveView(
+        lambda now: Snapshot(now, sessions=demo.sessions(now, "/home/dev", started=NOW)),
+        Painter(color=False),
+        interval=2,
+        bell=False,
+        context_window=0,
+        marks=marks,
+        only_agents={"demo"},
+    )
+    assert scoped.done == {DOCS}
+    scoped.refresh(NOW + demo.DOCS_FINISH_AFTER + 5)
+    assert scoped.done == {DOCS}
+    scoped.look_at(DOCS)
+    assert json.loads(marks.read_text()) == {"done": ["codex:other-session"]}
+
 
 def test_kept_marks_that_make_no_sense_are_dropped(tmp_path: Path) -> None:
     marks = tmp_path / "done.json"
@@ -1430,7 +1460,7 @@ def test_d_closes_every_idle_session_youve_seen_after_yes() -> None:
     assert question.index("y closes") < min(question.index(s.label) for s in idle)
     assert all(s.label in question for s in idle)
     press(view, "n")
-    assert (asked, view.flash) == ([], "kept them")
+    assert (asked, view.flash) == ([], "kept them" if n != 1 else "kept it")
 
     press(view, "D")
     view.footer(100, 0, 10)
@@ -1458,8 +1488,37 @@ def test_d_skips_a_session_that_changed_before_yes() -> None:
     assert "using" not in view.close_question()  # memory unknown: not said
     first = view._idle[0][0]
     changed = [_with_status(s, Status.BUSY) if s.key == first else s for s in view.sessions]
-    view.snapshot = replace(view.snapshot, sessions=changed)
+    # adapter reports BUSY before the next periodic refresh: pressing y must still skip it
+    view.load = lambda now: Snapshot(now, sessions=changed)
     press(view, "y")
     assert first not in asked
     if len(view._idle) > 1:
         assert "kept 1 that changed meanwhile" in view.flash
+
+
+def test_d_skips_a_session_that_became_done_or_duplicated_and_uses_singular() -> None:
+    view, asked = closing_view()
+    only_idle = [s for s in view.sessions if s.status is Status.IDLE and s.alive][:1]
+    view.load = lambda now: Snapshot(now, sessions=only_idle)
+    view.refresh(NOW)
+    press(view, "D")
+    view.footer(100, 0, 10)
+    question = view.close_question()
+    assert "Close 1 idle session" in question
+    assert "y closes it (r brings it back), any other key keeps it:" in question
+    press(view, "n")
+    assert view.flash == "kept it"
+
+    press(view, "D")
+    view.footer(100, 0, 10)
+    view.done.add(only_idle[0].key)  # finished new work meanwhile
+    press(view, "y")
+    assert asked == []
+
+    view.done.clear()
+    press(view, "D")
+    view.footer(100, 0, 10)
+    dup = [only_idle[0], replace(only_idle[0], pid=9999)]
+    view.load = lambda now: Snapshot(now, sessions=dup)
+    press(view, "y")
+    assert asked == []

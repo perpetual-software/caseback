@@ -48,7 +48,7 @@ def save(data: dict[str, Any], now: float | None = None) -> None:
     if path is None or not isinstance(data.get("prompt_cache"), dict):
         return
     now = time.time() if now is None else now
-    at = expires_in(data, now)
+    at = float(round(expires_in(data, now)))
     if at == load_from(path):
         return  # the status line runs after every reply: write only news
     path.parent.mkdir(parents=True, exist_ok=True)

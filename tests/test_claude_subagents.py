@@ -57,12 +57,33 @@ def test_a_running_sub_agent_is_read_from_its_own_transcript(tmp_path: Path) -> 
 
 def test_a_finished_sub_agent_is_not_shown_and_is_said_to_have_finished(tmp_path: Path) -> None:
     folder = tmp_path / "subagents"
-    meta(folder, "a1", "toolu_1", finished=True)
+    meta(folder, "a1", "toolu_1")
+    said(folder, "a1", "Read", at=NOW - 60)
     meta(folder, "a2", "toolu_2")
     agents = SubAgents(folder)
+    assert len(agents.running({"toolu_1": "", "toolu_2": ""}, frozenset())) == 2
+    assert len(agents._readers) == 2
+    meta(folder, "a1", "toolu_1", finished=True)
     shown = agents.running({"toolu_1": "", "toolu_2": ""}, frozenset())
     assert [a.agent_id for a in shown] == ["a2"]
     assert agents.finished == {"toolu_1"}
+    assert list(agents._readers) == [folder / "agent-a2.jsonl"]
+
+
+def test_a_rewritten_sub_agent_transcript_resets_cleanly(tmp_path: Path) -> None:
+    folder = tmp_path / "sid" / "subagents"
+    meta(folder, "a1", "toolu_1")
+    said(folder, "a1", "Glob", "Grep", context=30_000, at=NOW - 120)
+    agents = SubAgents(folder)
+    [sub] = agents.running({"toolu_1": ""}, frozenset())
+    assert (sub.tool_calls, sub.output_tokens) == (2, 200)
+    (folder / "agent-a1.jsonl").unlink()
+    said(folder, "a1", "Read", context=12_000, at=NOW - 30)
+    [sub] = agents.running({"toolu_1": ""}, frozenset())
+    assert (sub.context_tokens, sub.tool_calls, sub.output_tokens) == (12_000, 1, 200)
+    # no new lines on the next look: the reset stats stay, not an empty SubAgent
+    [again] = agents.running({"toolu_1": ""}, frozenset())
+    assert (again.context_tokens, again.tool_calls, again.output_tokens) == (12_000, 1, 200)
 
 
 def test_a_sub_agent_not_written_yet_shows_what_was_asked(tmp_path: Path) -> None:

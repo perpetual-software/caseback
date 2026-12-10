@@ -282,15 +282,16 @@ def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
     if a.peak_context_tokens:
         window = window_for(a, ctx.context_window)
         if window:
-            reserved = (spark_cells + 30) if spark else 20
+            compacted = f"⇣{a.compactions} " if a.compactions else ""
+            reserved = (spark_cells + 30 if spark else 20) + len(compacted)
             gauge_cells = max(inner - reserved, 8)
             ctx_row: list[Seg] = [
                 ("ctx ", t.MUTED),
                 *gauge(a.context_tokens / window, gauge_cells),
                 (f" {tokens(a.context_tokens)}/{tokens(window)}".ljust(12), t.TEXT),
             ]
-            if a.compactions:
-                ctx_row.append((f"⇣{a.compactions} ", t.MUTED))
+            if compacted:
+                ctx_row.append((compacted, t.MUTED))
             if spark:
                 ctx_row += [("   ", ""), *spark]
             rows.append(ctx_row)

@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from collections.abc import Iterator
 from dataclasses import replace
+
+import pytest
 
 from caseback import demo, events
 from caseback.model import Session, Snapshot, Status, WaitReason
@@ -106,3 +109,52 @@ def test_wait_gives_up_at_its_deadline() -> None:
             yield snap(NOW, busy_first())
 
     assert events.wait(looks(), until="done", query="", deadline=0) is None
+
+
+def test_wait_times_out_when_an_in_flight_scan_finishes_past_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = [NOW]
+    waiting = with_status(busy_first(), 0, Status.WAITING, waiting_for=WaitReason.QUESTION)
+
+    def slow_scan() -> Iterator[Snapshot]:
+        clock[0] += 3.0  # a 3s scan finishes after a 1s deadline
+        yield snap(NOW, waiting)
+
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    assert events.wait(slow_scan(), until="needs-you", query="", deadline=NOW + 1.0) is None
+
+
+def test_follow_respects_deadline_without_scanning_past_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = [NOW]
+    slept: list[float] = []
+
+    def fake_sleep(seconds: float) -> None:
+        slept.append(seconds)
+        clock[0] += seconds
+
+    def slow_load(at: float) -> Snapshot:
+        clock[0] += 0.2
+        return snap(at, [])
+
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    monkeypatch.setattr(time, "sleep", fake_sleep)
+
+    # timeout shorter than interval: initial scan only, sleep until deadline, no second scan
+    snaps = list(events.follow(slow_load, interval=10.0, deadline=NOW + 1.0))
+    assert len(snaps) == 1
+    assert slept == [pytest.approx(0.8)]
+
+    # timeout of 3s with 2s interval: scans at t=0 and t=2, never a third scan at t=3
+    clock[0], slept[:] = NOW, []
+    snaps = list(events.follow(slow_load, interval=2.0, deadline=NOW + 3.0))
+    assert len(snaps) == 2
+    assert slept == [pytest.approx(1.8), pytest.approx(0.8)]
+
+    # zero timeout: still performs the initial scan and returns without sleeping
+    clock[0], slept[:] = NOW, []
+    snaps = list(events.follow(slow_load, interval=2.0, deadline=NOW))
+    assert len(snaps) == 1
+    assert slept == []

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import time
 from typing import Any
 
@@ -45,3 +46,11 @@ def test_the_status_line_saves_it() -> None:
     data = payload(expires_at=time.time() + 900)
     main([], stdin=io.StringIO(json.dumps(data)), stdout=io.StringIO())
     assert promptcache.expires_at(SID) == round(data["prompt_cache"]["expires_at"])
+
+
+def test_fractional_expiry_rounding_to_the_same_second_is_not_rewritten() -> None:
+    promptcache.save(payload(expires_at=NOW + 600.4), now=NOW)
+    path = promptcache.folder() / SID
+    os.utime(path, (NOW - 100, NOW - 100))
+    promptcache.save(payload(expires_at=NOW + 600.2), now=NOW)
+    assert path.stat().st_mtime == NOW - 100

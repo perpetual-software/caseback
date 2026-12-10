@@ -33,8 +33,9 @@ class _Reader:
         self.agent = replace(SubAgent(), agent_id=self.agent.agent_id)
 
     def update(self) -> SubAgent:
+        lines = self._tail.read_lines()
         a = self.agent
-        for raw in self._tail.read_lines():
+        for raw in lines:
             try:
                 d = json.loads(raw)
             except (json.JSONDecodeError, UnicodeDecodeError):
@@ -105,7 +106,7 @@ class SubAgents:
             agent.background = tool_id in background
             out.append(replace(agent))
         self.finished = frozenset(finished)
-        wanted = {by_call[c][0] for c in calls if c in by_call}
+        wanted = {by_call[c][0] for c in calls if c in by_call and c not in finished}
         self._readers = {p: r for p, r in self._readers.items() if p in wanted}
         return sorted(out, key=lambda a: a.started_at or float("inf"))
 

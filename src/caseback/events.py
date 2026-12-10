@@ -68,12 +68,24 @@ def _event(kind: str, at: float, s: Session, old: Session | None) -> dict[str, A
     }
 
 
-def follow(load: Callable[[float], Snapshot], interval: float) -> Iterator[Snapshot]:
-    """A snapshot now, then one every `interval` seconds, for ever."""
+def follow(
+    load: Callable[[float], Snapshot], interval: float, *, deadline: float | None = None
+) -> Iterator[Snapshot]:
+    """A snapshot now, then one every `interval` seconds, until `deadline` (or for ever)."""
     while True:
         started = time.time()
         yield load(started)
-        time.sleep(max(interval - (time.time() - started), 0.05))
+        wait_for = max(interval - (time.time() - started), 0.05)
+        if deadline is not None:
+            left = deadline - time.time()
+            if left <= 0:
+                return
+            if left <= wait_for:
+                time.sleep(left)
+                return
+        time.sleep(wait_for)
+        if deadline is not None and time.time() >= deadline:
+            return
 
 
 def reader_gone(fd: int) -> bool:
@@ -113,6 +125,8 @@ def wait(
     already so; `done` and `ended` only by a change after the first look."""
     before: dict[str, Session] | None = None
     for snap in snapshots:
+        if deadline is not None and time.time() >= deadline:
+            return None
         mine = Snapshot(snap.taken_at, sessions=[s for s in snap.sessions if matches(s, query)])
         if before is None:
             for s in mine.sessions:
@@ -123,8 +137,6 @@ def wait(
                 if _wanted(until, event):
                     return event
         before = {s.key: s for s in mine.sessions if s.alive}
-        if deadline is not None and time.time() >= deadline:
-            return None
     return None
 
 

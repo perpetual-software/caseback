@@ -15,10 +15,11 @@ from __future__ import annotations
 import contextlib
 import sys
 import time
-from dataclasses import asdict, dataclass
+from collections.abc import Callable, Collection
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from caseback.agents.io import read_json, write_json_atomic
+from caseback.agents.io import lock_file, read_json, write_json_atomic
 
 KEEP_LOST_SECONDS = 3 * 86400  # how long lost sessions are offered
 SAVE_EVERY_SECONDS = 60  # how stale "last seen running" may get
@@ -56,6 +57,8 @@ class Saved:
     running: tuple[Kept, ...] = ()
     lost: tuple[Kept, ...] = ()
     lost_at: float = 0.0
+    running_at: dict[str, float] = field(default_factory=dict)  # key -> last seen running
+    lost_since: dict[str, float] = field(default_factory=dict)  # key -> detected lost
 
 
 def load(path: Path | None) -> Saved:
@@ -67,42 +70,100 @@ def load(path: Path | None) -> Saved:
         _kept(data.get("running")),
         _kept(data.get("lost")),
         _number(data.get("lost_at")),
+        _timestamps(data.get("running_at")),
+        _timestamps(data.get("lost_since")),
     )
+
+
+def _as_dict(saved: Saved) -> dict[str, object]:
+    return {
+        "saved_at": saved.saved_at,
+        "running": [asdict(k) for k in saved.running],
+        "lost": [asdict(k) for k in saved.lost],
+        "lost_at": saved.lost_at,
+        "running_at": saved.running_at,
+        "lost_since": saved.lost_since,
+    }
 
 
 def save(path: Path | None, saved: Saved) -> None:
     if path is None:
         return
-    data = {
-        "saved_at": saved.saved_at,
-        "running": [asdict(k) for k in saved.running],
-        "lost": [asdict(k) for k in saved.lost],
-        "lost_at": saved.lost_at,
-    }
-    with contextlib.suppress(OSError):
-        write_json_atomic(path, data)
+    with contextlib.suppress(OSError), lock_file(path):
+        write_json_atomic(path, _as_dict(saved))
+
+
+def update(path: Path | None, transform: Callable[[Saved], Saved]) -> Saved:
+    """Read, transform, and save `path` while holding its lock, so concurrent
+    dashboards cannot lose each other's entries."""
+    if path is None:
+        return transform(Saved())
+    try:
+        with lock_file(path):
+            updated = transform(load(path))
+            write_json_atomic(path, _as_dict(updated))
+            return updated
+    except OSError:
+        return transform(load(path))
 
 
 def lost(
-    saved: Saved, running: set[str], *, now: float, booted: float, tmux_started: float | None
+    saved: Saved,
+    running: set[str],
+    *,
+    now: float,
+    booted: float,
+    tmux_started: float | None,
+    only_agents: Collection[str] | None = None,
 ) -> Saved:
     """`saved` as caseback starts: the sessions it saw that a restart has ended, added
     to any lost before and not yet started again. `tmux_started` is None when no tmux
     server is running."""
-    at = saved.saved_at
-    tmux_gone = tmux_started is None or tmux_started > at
-    found = [
-        k for k in saved.running
-        if at and k.key not in running and (booted > at or (k.in_tmux and tmux_gone))
-    ]  # fmt: skip
-    earlier = list(saved.lost) if now - saved.lost_at < KEEP_LOST_SECONDS else []
+    found: list[Kept] = []
+    lost_since: dict[str, float] = {}
+    for k in saved.running:
+        if only_agents is not None and k.agent not in only_agents:
+            continue
+        at = saved.running_at.get(k.key) or saved.saved_at
+        if not at or k.key in running:
+            continue
+        tmux_gone = tmux_started is None or tmux_started > at
+        if booted > at or (k.in_tmux and tmux_gone):
+            found.append(k)
+            lost_since[k.key] = now
     keys = {k.key for k in found}
-    lost_now = tuple(found + [k for k in earlier if k.key not in keys and k.key not in running])
-    return Saved(saved.saved_at, saved.running, lost_now, now if found else saved.lost_at)
+    earlier: list[Kept] = []
+    for k in saved.lost:
+        if k.key in keys or k.key in running:
+            continue
+        since = saved.lost_since.get(k.key) or saved.lost_at
+        if since and now - since < KEEP_LOST_SECONDS:
+            earlier.append(k)
+            lost_since[k.key] = since
+    lost_now = tuple(found + earlier)
+    return Saved(
+        saved.saved_at,
+        saved.running,
+        lost_now,
+        now if found else saved.lost_at,
+        dict(saved.running_at),
+        lost_since,
+    )
 
 
 def _number(value: object) -> float:
     return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else 0.0
+
+
+def _timestamps(value: object) -> dict[str, float]:
+    if not isinstance(value, dict):
+        return {}
+    out: dict[str, float] = {}
+    for k, v in value.items():
+        at = _number(v)
+        if isinstance(k, str) and len(k) < 4096 and at > 0:
+            out[k] = at
+    return out
 
 
 def _kept(value: object) -> tuple[Kept, ...]:
@@ -117,6 +178,13 @@ def _kept(value: object) -> tuple[Kept, ...]:
         if not all(isinstance(f, str) and len(f) < 4096 for f in fields):
             continue
         if agent and session_id and cwd:
-            out.append(Kept(str(agent), str(session_id), str(cwd), str(title),
-                            in_tmux=item.get("in_tmux") is True))  # fmt: skip
+            out.append(
+                Kept(
+                    str(agent),
+                    str(session_id),
+                    str(cwd),
+                    str(title),
+                    in_tmux=item.get("in_tmux") is True,
+                )
+            )
     return tuple(out)

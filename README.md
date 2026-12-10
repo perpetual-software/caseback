@@ -270,7 +270,7 @@ Code; except bypassing permissions, which you turn on again yourself) or on the 
 on (for Codex): other options it was started with aren't passed again. If the pane runs your own shell rather than the
 session alone, caseback leaves it and opens the session in a new tmux window instead.
 
-**Nothing is closed** unless you close it with `X` or restart it with `R`. Sessions keep running when you leave
+**Nothing is closed** unless you close it with `X` or `D`, or restart it with `R`. Sessions keep running when you leave
 them, when caseback moves them
 out of the way (each goes to a tmux window of its own, named after it), and when you quit
 caseback (its window is then named after the session left in it).
@@ -315,7 +315,7 @@ its own allowances; groups you haven't used are left out, unless you haven't use
 When a limit is being used faster than its window goes by, so that at that pace it would
 run out well before it resets, the header says when: `⚠ runs out ~Sun 18:48`. This comes
 only from the agent's own percentage and how much of the window had gone when it reported
-it, and says nothing until a tenth of the window has gone.
+it, and says nothing until a tenth of the window has gone and half of it is used.
 
 ## JSON output
 

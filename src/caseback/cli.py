@@ -245,7 +245,11 @@ def wait_command(argv: Sequence[str]) -> int:
     deadline = None if args.timeout is None else time.time() + max(args.timeout, 0)
     try:
         found = events.wait(
-            events.follow(lambda now: gather(agents, now, problems), max(args.interval, 0.5)),
+            events.follow(
+                lambda now: gather(agents, now, problems),
+                max(args.interval, 0.5),
+                deadline=deadline,
+            ),
             until=args.until,
             query=" ".join(args.words),
             deadline=deadline,
@@ -386,6 +390,7 @@ def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
         marks=None if args.demo else cache_path("live", "done.json"),
         running=None if args.demo else cache_path("live", "running.json"),
         reopen=None if args.demo else reopen,
+        only_agents=frozenset(by_id) if args.agent else None,
         git=not args.demo,
     ).run()
     return 0
