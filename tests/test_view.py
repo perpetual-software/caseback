@@ -12,7 +12,7 @@ from caseback.demo import DemoAgent
 from caseback.model import Event, LimitWindow, Session, Snapshot, Status, UsageLimits, WaitReason
 from caseback.ui import theme as t
 from caseback.ui.text import Painter, width
-from caseback.ui.view import Context, build, render
+from caseback.ui.view import Context, build, render, runs_out_at, window_length
 
 from conftest import NOW, SnapshotCheck
 
@@ -358,3 +358,27 @@ def test_old_agy_limits_with_four_windows_say_so_in_narrow_panes() -> None:
         assert "3h00m" in row, (cells, row)
         assert width(row) <= cells
         assert "claude/gpt week" in row or "…" in row  # a window left out says so
+
+
+def test_window_lengths_come_from_their_labels() -> None:
+    assert window_length("5h") == 5 * 3600
+    assert window_length("week") == 7 * 86400
+    assert window_length("gemini 5h") == 5 * 3600
+    assert window_length("2w") == 14 * 86400
+    assert window_length("90m") == 90 * 60
+    assert window_length("?") == window_length("monthly") == 0
+
+
+def test_a_limit_used_faster_than_its_window_goes_says_when_it_runs_out() -> None:
+    week = 7 * 86400
+    started = NOW - 2 * 86400
+    ahead = LimitWindow("week", 50.0, started + week)  # half used, 2 of 7 days gone
+    assert runs_out_at(ahead, NOW, NOW) == started + 4 * 86400
+    on_pace = LimitWindow("week", 25.0, started + week)
+    assert runs_out_at(on_pace, NOW, NOW) == 0  # lasts the week
+    just = LimitWindow("week", 30.0, started + week)  # out 6h40m short: too close to say
+    assert runs_out_at(just, NOW, NOW) == 0
+    early = LimitWindow("5h", 20.0, NOW + 4.8 * 3600)  # 12 minutes in: too soon to say
+    assert runs_out_at(early, NOW, NOW) == 0
+    assert runs_out_at(LimitWindow("?", 90.0, NOW + 60), NOW, NOW) == 0
+    assert runs_out_at(LimitWindow("week", 100.0, started + week), NOW, NOW) == 0

@@ -1,6 +1,6 @@
  caseback <version>   ◆ 2 need you · longest 4m10s  ● 2 busy  ○ 1 idle  ◌ 1 new                08:00:00
  out 521k   tools 477   files edited 10   watching Claude Code
- ◷ plan   5h ━━━─────── 34%  ↻ 10:41 (2h41m)   week ━━━━━━──── 61%  ↻ Mon 12:00 (3d4h)
+ ◷ plan  5h 34% ↻2h41m  week 61% ↻3d4h ⚠out ~Sun 18:48
 
 ╭─ ◆ WAITING Find the flaky integration test ────────────────────────────────────────────── 4m10s ─╮
 │ ~/src/ledger  ⎇ main  sonnet-5-5  acceptEdits  up 19m00s                                         │

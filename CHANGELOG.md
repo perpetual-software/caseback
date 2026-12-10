@@ -8,6 +8,8 @@ All notable changes to caseback are listed here. The format follows
 
 ### Added
 
+- A usage limit being used faster than its window goes by says when it would run out at
+  that pace, if that is well before it resets: `⚠ runs out ~Sun 18:48`.
 - After a restart of the machine or of tmux, the live view says how many sessions it
   ended, and `u` opens each again in a tmux window of its own, in the same conversation.
   The live view keeps the sessions it saw running in `~/.cache/caseback/live/running.json`

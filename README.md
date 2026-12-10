@@ -303,6 +303,11 @@ them, in the background, while an agy session is running, and at most once every
 It saves the answer in `~/.cache/caseback/antigravity/usage.json`. Each group of models has
 its own allowances; groups you haven't used are left out, unless you haven't used any. `--no-usage-commands` turns this off.
 
+When a limit is being used faster than its window goes by, so that at that pace it would
+run out well before it resets, the header says when: `⚠ runs out ~Sun 18:48`. This comes
+only from the agent's own percentage and how much of the window had gone when it reported
+it, and says nothing until a tenth of the window has gone.
+
 ## JSON output
 
 `caseback --json` prints every session, from every agent, with its state and activity, plus

@@ -9,6 +9,7 @@ agent and the snapshot tests stable.
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
@@ -17,6 +18,7 @@ from datetime import datetime, tzinfo
 from caseback import __version__
 from caseback.model import (
     Activity,
+    LimitWindow,
     Session,
     Snapshot,
     Status,
@@ -470,6 +472,36 @@ def _segs_width(segs: list[Seg]) -> int:
     return sum(width(text) for text, _ in segs)
 
 
+WINDOW_LENGTH = re.compile(r"(?:^|\s)(\d*)(m|h|d|w|week)$")
+UNIT_SECONDS = {"m": 60, "h": 3600, "d": 86400, "w": 7 * 86400, "week": 7 * 86400}
+PACE_FROM = 0.1  # how much of a window must have gone before its pace says anything
+PACE_MARGIN = 0.1  # how far before the reset, as part of the window, running out must be
+
+
+def window_length(label: str) -> float:
+    """A window's length from its label (`5h`, `week`, `gemini 5h`); 0 if it doesn't say."""
+    found = WINDOW_LENGTH.search(label)
+    if not found:
+        return 0.0
+    count = int(found[1]) if found[1] else (1 if found[2] == "week" else 0)
+    return float(count * UNIT_SECONDS[found[2]])
+
+
+def runs_out_at(w: LimitWindow, captured_at: float, now: float) -> float:
+    """When the window runs out if use goes on at its pace so far, if that is well before
+    it resets; else 0. Only from the agent's own percentage: how much of the window it has
+    used, against how much of the window had gone when it said so."""
+    length = window_length(w.label)
+    if not length or not w.resets_at or w.resets_at <= now or not 0 < w.used_percent < 100:
+        return 0.0
+    started = w.resets_at - length
+    gone = captured_at - started
+    if gone < PACE_FROM * length:
+        return 0.0
+    at = started + gone * 100 / w.used_percent
+    return at if now < at < w.resets_at - PACE_MARGIN * length else 0.0
+
+
 def _limit_window_segs(
     w_label: str,
     used_percent: float,
@@ -479,6 +511,7 @@ def _limit_window_segs(
     mode: str,
     label_w: int,
     pct_w: int,
+    runs_out: float = 0.0,
 ) -> list[Seg]:
     """One window cell in a usage-limits row (`full`, `medium`, or `tight`)."""
     pad_label = " " * max(label_w - width(w_label), 0)
@@ -502,10 +535,14 @@ def _limit_window_segs(
                 (_when(resets_at, ctx), t.TEXT),
                 (f" ({duration(resets_at - ctx.now)})", t.MUTED),
             ]
+        if runs_out:
+            segs.append((f"  ⚠ runs out ~{_when(runs_out, ctx)}", t.bold(t.WARN)))
     elif mode == "medium":
         segs.append((pct_text, pct_style))
         if resets_at:
             segs.append((f" ↻{duration(resets_at - ctx.now)}", t.MUTED))
+        if runs_out:
+            segs.append((f" ⚠out ~{_when(runs_out, ctx)}", t.bold(t.WARN)))
     else:
         segs.append((pct_text, pct_style))
     return segs
@@ -554,6 +591,7 @@ def _limits_rows(
                     mode=mode,
                     label_w=label_ws[i],
                     pct_w=pct_ws[i],
+                    runs_out=runs_out_at(w, lim.captured_at, ctx.now),
                 )
                 for i, w in enumerate(lim.windows)
             ]
