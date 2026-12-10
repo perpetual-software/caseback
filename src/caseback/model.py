@@ -61,6 +61,23 @@ class Tokens:
 
 
 @dataclass
+class SubAgent:
+    """A sub-agent working for a session, as far as its agent records it."""
+
+    agent_id: str = ""
+    kind: str = ""  # its type, such as "Explore" or "general-purpose"
+    description: str = ""  # what it was asked to do, in a few words
+    model: str = ""
+    background: bool = False  # runs on after the session's turn ends
+    started_at: float = 0.0
+    last_active: float = 0.0
+    context_tokens: int = 0  # how full its own context is
+    output_tokens: int = 0
+    tool_calls: int = 0
+    last_action: str = ""
+
+
+@dataclass
 class Activity:
     """What a session has done so far."""
 
@@ -85,6 +102,7 @@ class Activity:
     agents_running: int = 0  # sub-agents working for this session, including background ones
     background_agents: int = 0  # of those, how many run on after the session's turn ends
     recap: str = ""  # the agent's own summary of the session, if it writes one
+    subagents: list[SubAgent] = field(default_factory=list)  # the running ones
     recap_at: float = 0.0
     tool_calls_per_minute: Counter[int] = field(default_factory=Counter)  # epoch minute -> calls
     recent: deque[Event] = field(default_factory=lambda: deque(maxlen=RECENT_EVENTS))

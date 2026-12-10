@@ -54,6 +54,7 @@ def session_json(s: Session) -> dict[str, Any]:
             "waiting_on": a.waiting_on,
             "agents_running": a.agents_running,
             "background_agents": a.background_agents,
+            "subagents": [vars(sub) for sub in a.subagents],
             "recap": a.recap,
         }
     return d

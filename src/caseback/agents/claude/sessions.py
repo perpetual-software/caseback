@@ -24,6 +24,7 @@ from pathlib import Path
 
 from caseback.agents.base import AgentOptions
 from caseback.agents.claude import windows
+from caseback.agents.claude.subagents import SubAgents
 from caseback.agents.claude.transcript import PLAN_TOOL, QUESTION_TOOL, Transcript
 from caseback.agents.process import pid_alive
 from caseback.model import Session, Status, WaitReason
@@ -77,6 +78,7 @@ class SessionReader:
         self.options = options
         self.is_alive = is_alive
         self._transcripts: dict[Path, Transcript] = {}
+        self._subagents: dict[Path, SubAgents] = {}
         self._seen: set[Path] = set()
 
     @property
@@ -100,6 +102,7 @@ class SessionReader:
                 out.append(session)
         # forget transcripts of sessions that have gone, so a long run does not grow
         self._transcripts = {p: t for p, t in self._transcripts.items() if p in self._seen}
+        self._subagents = {p: a for p, a in self._subagents.items() if p in self._seen}
         return out
 
     def _read_session(self, path: Path, now: float) -> Session | None:
@@ -146,6 +149,15 @@ class SessionReader:
             session.activity = activity = transcript.activity
             activity.context_window = windows.load(session.session_id)  # 0: not told
             activity.compacts_at = windows.compacts_at(session.session_id)
+            subagents = self._subagents_of(transcript)
+            activity.subagents = subagents.running(
+                transcript.running_agents, transcript.background_calls
+            )
+            # one whose meta says it has finished isn't running, whatever the transcript
+            # missed (a report back that didn't name its call)
+            finished = subagents.finished
+            activity.agents_running -= len(finished)
+            activity.background_agents -= len(finished & transcript.background_calls)
             session.title = transcript.display_title
             tool = transcript.waiting_tool
             if session.status is Status.IDLE:
@@ -164,6 +176,14 @@ class SessionReader:
             if session.activity and session.waiting_for is not _reason_of_tool(tool):
                 session.activity.waiting_on = ""  # the unanswered call is not what it waits on
         return session
+
+    def _subagents_of(self, transcript: Transcript) -> SubAgents:
+        """Its sub-agents' folder: `<transcript without .jsonl>/subagents`."""
+        found = self._subagents.get(transcript.path)
+        if found is None:
+            folder = transcript.path.with_suffix("") / "subagents"
+            found = self._subagents[transcript.path] = SubAgents(folder)
+        return found
 
     def _transcript(self, session: Session) -> Transcript | None:
         if not session.session_id:

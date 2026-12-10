@@ -128,6 +128,8 @@ class Transcript:
         self.activity = Activity()
         # tool_use id -> (tool name, what it waits on), for calls with no result yet
         self._pending: dict[str, tuple[str, str]] = {}
+        self.running_agents: dict[str, str] = {}  # running agent calls: tool id -> asked
+        self.background_calls: frozenset[str] = frozenset()
         # tool_use id -> (launched at, agent id), for background sub-agents still working
         self._background: dict[str, tuple[float, str]] = {}
         # message id -> usage already counted (Claude Code repeats it on every content block)
@@ -171,8 +173,14 @@ class Transcript:
             for at, _ in self._background.values()
             if at >= process_started and now - at < BACKGROUND_AGENT_TIMEOUT
         )
-        in_turn = sum(1 for name, _ in self._pending.values() if name in AGENT_TOOLS)
-        a.agents_running = in_turn + a.background_agents
+        in_turn = {k: s for k, (name, s) in self._pending.items() if name in AGENT_TOOLS}
+        a.agents_running = len(in_turn) + a.background_agents
+        background = {
+            tool_id: "" for tool_id, (at, _) in self._background.items()
+            if at >= process_started and now - at < BACKGROUND_AGENT_TIMEOUT
+        }  # fmt: skip
+        self.running_agents = {**in_turn, **background}  # background ones: ""
+        self.background_calls = frozenset(background)
         a.waiting_on = next(
             (s for name, s in reversed(self._pending.values()) if name not in AGENT_TOOLS), ""
         )

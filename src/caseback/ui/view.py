@@ -321,6 +321,8 @@ def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
         else:
             rows.append([("↳ ", colour), (clean(a.last_action), t.MUTED)])
 
+    rows += _subagent_rows(a, ctx)
+
     resting = s.status in (Status.IDLE, Status.WAITING, Status.WATCHING, Status.EXITED)
     if resting and a.recap and a.recap_at >= a.last_turn_end - 1:
         rows.append([("⟲ ", t.RECAP), (clean(a.recap), f"{t.ITALIC};{t.RECAP}")])
@@ -405,6 +407,35 @@ def _waiting_row(s: Session, waiting_on: str, colour: str, last_action: str = ""
     elif last_action:
         row += [("after ", t.MUTED), (clean(last_action), t.MUTED)]
     return row
+
+
+MAX_SUBAGENT_ROWS = 3
+
+
+def _subagent_rows(a: Activity, ctx: Context) -> list[Row]:
+    """A row for each running sub-agent: what kind it is, its model, how full its
+    context is, its tool calls, how long it has run, and what it was asked; past
+    three, how many more."""
+    rows: list[Row] = []
+    colour = t.STATUS_STYLE[Status.WAITING][0]
+    for sub in a.subagents[:MAX_SUBAGENT_ROWS]:
+        row: list[Seg] = [("⑂ ", colour)]
+        if sub.kind:
+            row.append((clean(sub.kind), t.bold(colour)))
+        details = [clean(sub.model)] if sub.model else []
+        if sub.context_tokens:
+            details.append(f"ctx {tokens(sub.context_tokens)}")
+        if sub.tool_calls:
+            details.append(f"⚙ {sub.tool_calls}")
+        if sub.started_at:
+            details.append(duration(ctx.now - sub.started_at))
+        if details:  # the figures first: the description is the one to cut short
+            row.append((("  " if sub.kind else "") + "  ".join(details), t.MUTED))
+        row.append(("  " + (clean(sub.description) or "sub-agent"), t.TEXT))
+        rows.append(row)
+    if len(a.subagents) > MAX_SUBAGENT_ROWS:
+        rows.append([("⑂ ", colour), (f"+{len(a.subagents) - MAX_SUBAGENT_ROWS} more", t.MUTED)])
+    return rows
 
 
 def is_done(s: Session, ctx: Context) -> bool:

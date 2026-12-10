@@ -8,6 +8,9 @@ All notable changes to caseback are listed here. The format follows
 
 ### Added
 
+- Each running Claude Code sub-agent gets a row on its session's card: its kind, model,
+  how full its own context is, its tool calls, how long it has run and what it was asked.
+  `--json` has them as `subagents`.
 - `caseback --watch` prints the sessions as JSON, then one JSON line for each change
   (started, ended, needs you, done, other status), for scripts.
 - `caseback wait` waits until a session needs you or finishes (or `--for needs-you`,
@@ -31,6 +34,9 @@ All notable changes to caseback are listed here. The format follows
 
 ### Fixed
 
+- A Claude Code background agent whose report back didn't name its call kept its session
+  *busy* for up to an hour. caseback now also reads the file Claude Code keeps for each
+  sub-agent, which says when it has finished.
 - A transcript rewritten and grown past where caseback had read, between two looks (as
   Claude Code can when it tidies one), is read again from the start, rather than from the
   middle of a record.

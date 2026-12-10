@@ -63,6 +63,9 @@ For each session:
 - **Activity.** Tool calls per minute over the last half hour, as a sparkline.
 - **The thread.** The last prompt, what the agent is doing right now, and its recap when a
   session goes quiet (Claude Code writes one).
+- **Sub-agents.** For Claude Code, each running sub-agent on a row of its own: its kind,
+  model, how full its own context is, its tool calls, how long it has run, and what it was
+  asked (three at most, then how many more).
 - **Work done.** Tool calls by type, files edited, turns, and tokens. Failed commands are in
   the details (`Space`).
 - **Where.** The folder, git branch, model and permission mode.
@@ -329,7 +332,7 @@ The Claude Code adapter reads the small file Claude Code keeps for each running 
 `~/.claude/sessions/` (whether a session is busy, idle, waiting or has a command running,
 and why; in our checks it
 matched what `claude agents --json` prints), and each conversation's transcript in
-`~/.claude/projects/`. It reads
+`~/.claude/projects/`, with its sub-agents' beside it. It reads
 each transcript in full once, then reads only what has been added since, so it stays fast on
 long sessions.
 
