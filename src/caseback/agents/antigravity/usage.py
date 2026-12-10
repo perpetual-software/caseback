@@ -50,7 +50,7 @@ def run_usage() -> str:
         return ""
 
 
-def parse(text: str) -> list[dict[str, Any]]:
+def parse(text: str, *, include_hidden: bool = False) -> list[dict[str, Any]]:
     """The windows in `agy usage --json`, as plain data: label, used percent, reset time."""
     try:
         groups = json.loads(text)["command"]["data"]["groups"]
@@ -78,10 +78,17 @@ def parse(text: str) -> list[dict[str, Any]]:
             found.append((_short(str(group.get("name") or "")), windows))
     touched = [(name, w) for name, w in found if any(x["used_percent"] > 0 for x in w)]
     shown = touched or found[:1]
-    if len(shown) > 1:  # say whose allowance each window is
-        for name, windows in shown:
-            for w in windows:
-                w["label"] = f"{name} {w['label']}"
+    for name, windows in found:
+        visible = (name, windows) in shown
+        for w in windows:
+            group_label = f"{name} {w['label']}"
+            if include_hidden:
+                w["alert_label"] = group_label
+                w["visible"] = visible
+            if visible and len(shown) > 1:
+                w["label"] = group_label
+    if include_hidden:
+        return [w for _, windows in found for w in windows]
     return [w for _, windows in shown for w in windows]
 
 
@@ -107,8 +114,8 @@ class UsageReader:
             self._thread.start()
         if saved is None:
             return None
-        captured, windows = saved
-        return UsageLimits(agent, name, captured, windows)
+        captured, windows, alerts = saved
+        return UsageLimits(agent, name, captured, windows, alerts)
 
     @property
     def refreshing(self) -> bool:
@@ -119,7 +126,7 @@ class UsageReader:
             self._thread.join()
 
     def refresh(self) -> None:
-        windows = parse(self.run())
+        windows = parse(self.run(), include_hidden=True)
         if not windows:
             return  # keep the last good answer
         try:
@@ -127,7 +134,7 @@ class UsageReader:
         except OSError:
             return
 
-    def _load(self) -> tuple[float, tuple[LimitWindow, ...]] | None:
+    def _load(self) -> tuple[float, tuple[LimitWindow, ...], tuple[LimitWindow, ...]] | None:
         data = read_json(cache_file())
         if not isinstance(data, dict):
             return None
@@ -135,7 +142,13 @@ class UsageReader:
             windows = tuple(
                 LimitWindow(str(w["label"]), float(w["used_percent"]), float(w["resets_at"]))
                 for w in data["windows"]
+                if w.get("visible", True)
             )
-            return float(data["captured_at"]), windows
+            alerts = tuple(
+                LimitWindow(str(w["alert_label"]), float(w["used_percent"]), float(w["resets_at"]))
+                for w in data["windows"]
+                if "alert_label" in w
+            )
+            return float(data["captured_at"]), windows, alerts
         except (ValueError, KeyError, TypeError):
             return None

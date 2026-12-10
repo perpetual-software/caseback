@@ -76,9 +76,11 @@ For each session:
   minutes, with no tool or sub-agent running, is marked *quiet*: it may be thinking hard,
   waiting out a rate limit, or stuck. One whose same call (the same command, say) has
   failed three times in ten minutes says so.
-- **Sub-agents.** For Claude Code, each running sub-agent on a row of its own: its kind,
-  model, how full its own context is, its tool calls, how long it has run, and what it was
-  asked (three at most, then how many more).
+- **Sub-agents.** Claude Code, Codex CLI and Antigravity CLI show active sub-agents in the
+  same rows (three at most, then how many more). Rows include the role, model, context,
+  tool calls, elapsed time and task where available. Codex shows the task when the parent
+  records the assignment with the child's ID. Antigravity uses the child's own prompt
+  or conversation title. Missing details are omitted.
 - **Work done.** Tool calls by type, files edited, turns, and tokens. Failed commands are in
   the details (`Space`).
 - **Where.** The folder, git branch, model and permission mode.
@@ -161,7 +163,7 @@ caseback              # live view of every agent found, refreshed every 2 second
 caseback --here       # stay in this terminal, even when tmux is running
 caseback -a claude    # only Claude Code (repeat -a to pick several agents)
 caseback agents       # which agents caseback can read, and which it found here
-caseback --bell       # also ring the terminal bell when a session finishes or needs you
+caseback --bell       # also ring the terminal bell when a session finishes, needs you, or an exhausted usage limit resets
 caseback --all        # include sessions that have exited
 caseback --once               # print one snapshot and exit
 caseback --json               # print one snapshot as JSON, for scripts

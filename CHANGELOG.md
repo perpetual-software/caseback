@@ -6,6 +6,15 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-10
+
+### Added
+
+- With `--bell`, a fresh usage report showing capacity after an exhausted window resets
+  rings the terminal bell and names the window in the footer.
+- Codex CLI and Antigravity CLI show active sub-agents on session cards and in the
+  same `--json` sub-agent list as Claude Code.
+
 ## [0.7.0] - 2026-12-10
 
 ### Added
@@ -308,7 +317,8 @@ First release.
 - `--once` and `--json` snapshots, and a `--demo` mode with made-up sessions.
 - Keyboard navigation, a details view, and opening a session's folder.
 
-[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/perpetual-software/caseback/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/perpetual-software/caseback/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/perpetual-software/caseback/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/perpetual-software/caseback/compare/v0.4.0...v0.5.0

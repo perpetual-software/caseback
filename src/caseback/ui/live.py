@@ -38,7 +38,7 @@ from caseback import gitdiff, restore
 from caseback.agents.io import lock_file, read_json, write_json_atomic
 from caseback.agents.process import memory, pid_alive
 from caseback.launch import Choice, Launcher
-from caseback.model import Session, Snapshot, Status, WaitReason, matches
+from caseback.model import LimitWindow, Session, Snapshot, Status, WaitReason, matches
 from caseback.ui import theme as t
 from caseback.ui.text import Painter, Seg, clean, short_home, size, width
 from caseback.ui.tmux import BACK_KEY_NAME, Pane, Start, Tmux, shell_line
@@ -247,6 +247,7 @@ class LiveView:
         self.painter = painter
         self.interval = interval
         self.bell = bell
+        self._limit_reports: dict[tuple[str, str], tuple[float, LimitWindow]] = {}
         self.context_window = context_window
         self.selected: str | None = None
         self.expanded: set[str] = set()
@@ -337,6 +338,27 @@ class LiveView:
         self._apply_snapshot(snap)
         return True
 
+    def _limit_resets(self, snap: Snapshot) -> list[str]:
+        resets = []
+        for limits in snap.limits:
+            for window in limits.alert_windows or limits.windows:
+                key = (limits.agent, window.label)
+                previous = self._limit_reports.get(key)
+                if limits.captured_at <= 0 or (previous and limits.captured_at <= previous[0]):
+                    continue
+                self._limit_reports[key] = (limits.captured_at, window)
+                if previous is None:
+                    continue
+                _, old = previous
+                if (
+                    old.used_percent >= 100
+                    and 0 <= window.used_percent < 100
+                    and 0 < old.resets_at <= limits.captured_at
+                    and (not window.resets_at or window.resets_at > limits.captured_at)
+                ):
+                    resets.append(f"{clean(limits.agent_name)} {clean(window.label)} limit reset")
+        return resets
+
     def _apply_snapshot(self, snap: Snapshot) -> None:
         self.snapshot = snap
         viewed: set[str] = set()
@@ -345,9 +367,15 @@ class LiveView:
             viewed = self.tmux.viewed
         status = {s.key: s.status for s in self.sessions}
         before = self._last_status
-        if self.bell and any(
-            before.get(key) in WORKING and st in (Status.IDLE, Status.WAITING)
-            for key, st in status.items()
+        resets = self._limit_resets(snap) if self.bell else []
+        if resets:
+            self.say(", ".join(resets))
+        if self.bell and (
+            resets
+            or any(
+                before.get(key) in WORKING and st in (Status.IDLE, Status.WAITING)
+                for key, st in status.items()
+            )
         ):
             sys.stdout.write("\a")
         # finished on its own; idle right after you answered it doesn't count

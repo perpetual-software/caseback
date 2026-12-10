@@ -196,6 +196,7 @@ class Rollout:
         self.activity = Activity()
         self.meta = Meta()
         self.title = ""  # the first thing you asked, until Codex names the conversation
+        self.spawned: dict[str, tuple[str, str]] = {}  # child id -> role and assigned task
         self.turn_open = False
         self.turn_started = 0.0
         self.turn_ended = 0.0
@@ -298,7 +299,11 @@ class Rollout:
     def _event_msg(self, p: Record, ts: float) -> None:
         kind = p.get("type")
         a = self.activity
-        if kind == "task_started":
+        if kind == "collab_agent_spawn_end":
+            child = _str(p.get("new_thread_id"))
+            if child:
+                self.spawned[child] = (_str(p.get("new_agent_role")), _str(p.get("prompt")))
+        elif kind == "task_started":
             self.turn_open, self._pending, self._asks = True, {}, {}
             self._direct, self._reported = [], set()
             self.turn_started = _num(p.get("started_at")) or ts

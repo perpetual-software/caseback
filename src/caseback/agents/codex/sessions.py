@@ -404,8 +404,21 @@ class SessionReader:
         if known is Known.UNKNOWN:
             session.status, session.raw_status = Status.OTHER, "conversation not known yet"
         if root is not None:
-            session.activity = a = root.activity
-            helpers = [r for c, r in rollouts.items() if c != cid and r.turn_open]
+            session.activity = a = replace(root.activity, subagents=[])
+            family = self._family(cid, {c: r.meta for c, r in rollouts.items()})
+            helpers = [rollouts[c] for c in family[1:] if rollouts[c].turn_open]
+            for child in helpers:
+                child_id = child.meta.conversation_id
+                role, task = rollouts[child.meta.parent].spawned.get(child_id, ("", ""))
+                a.subagents.append(
+                    child.activity.as_subagent(
+                        child_id,
+                        kind=role,
+                        description=task,
+                        started_at=child.turn_started,
+                        background=not root.turn_open,
+                    )
+                )
             a.agents_running = len(helpers)
             a.background_agents = 0 if root.turn_open else len(helpers)
             busy = root.turn_open or bool(helpers)

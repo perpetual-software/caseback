@@ -20,7 +20,7 @@ from caseback.agents.claude.agent import ClaudeCode
 from caseback.collect import gather
 from caseback.demo import DemoAgent
 from caseback.launch import Choice, Launcher
-from caseback.model import Session, Snapshot, Status
+from caseback.model import LimitWindow, Session, Snapshot, Status, UsageLimits
 from caseback.ui import live
 from caseback.ui import tmux as tmux_module
 from caseback.ui.live import LiveView, Picker, read_keys
@@ -147,6 +147,29 @@ def test_bell_rings_when_a_busy_session_stops(
     )
     view.refresh(NOW)
     assert "\a" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_reset_bell_needs_a_fresh_report_for_the_exhausted_window(
+    capsys: pytest.CaptureFixture[str], enabled: bool
+) -> None:
+    view = make_view(bell=enabled)
+
+    def report(agent: str, captured: float, used: float, reset: float) -> None:
+        limit = UsageLimits(agent, agent, captured, (LimitWindow("5h", used, reset),))
+        view._apply_snapshot(Snapshot(NOW + 60, limits=[limit]))
+
+    report("alpha", NOW - 1, 100, NOW)
+    report("beta", NOW + 1, 10, NOW + 500)
+    report("alpha", NOW - 1, 100, NOW)
+    assert "\a" not in capsys.readouterr().out
+    report("alpha", NOW + 2, 5, NOW + 500)
+    assert capsys.readouterr().out.count("\a") == int(enabled)
+    if enabled:
+        assert view.flash == "alpha 5h limit reset"
+    report("alpha", NOW - 1, 100, NOW)
+    report("alpha", NOW + 3, 8, NOW + 500)
+    assert "\a" not in capsys.readouterr().out
 
 
 def _idle(key: str) -> Session:

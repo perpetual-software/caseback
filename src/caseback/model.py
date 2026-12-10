@@ -111,6 +111,23 @@ class Activity:
     recent: deque[Event] = field(default_factory=lambda: deque(maxlen=RECENT_EVENTS))
     failures: deque[tuple[float, str]] = field(default_factory=lambda: deque(maxlen=50))
 
+    def as_subagent(
+        self, agent_id: str, *, kind: str, description: str, started_at: float, background: bool
+    ) -> SubAgent:
+        return SubAgent(
+            agent_id=agent_id,
+            kind=kind,
+            description=description,
+            model=self.model,
+            started_at=started_at,
+            background=background,
+            last_active=self.last_written,
+            context_tokens=self.context_tokens,
+            output_tokens=self.tokens.output,
+            tool_calls=self.tools.total(),
+            last_action=self.last_action,
+        )
+
     def failed(self, at: float, call: str = "") -> None:
         """Count a failed call; `call` says which ("Bash: make test"), if known."""
         self.errors += 1
@@ -231,6 +248,8 @@ class UsageLimits:
     agent_name: str
     captured_at: float
     windows: tuple[LimitWindow, ...]
+    # Providers may abbreviate or hide groups in the header. Keep stable labels for alerts.
+    alert_windows: tuple[LimitWindow, ...] = ()
 
 
 @dataclass
