@@ -104,7 +104,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     ap.add_argument(
         "--bell",
         action="store_true",
-        help="ring the terminal bell when a session finishes or needs you",
+        help="ring when a session finishes, needs you, or an exhausted usage limit resets",
     )
     ap.add_argument(
         "--window",

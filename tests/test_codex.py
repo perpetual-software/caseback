@@ -265,6 +265,49 @@ def test_a_sub_agent_still_working_keeps_its_session_busy(codex: FakeCodex) -> N
     assert (s.activity.agents_running, s.activity.background_agents) == (1, 1)
 
 
+def test_subagent_rows_follow_each_child_and_use_its_assigned_task(codex: FakeCodex) -> None:
+    spawn = line(
+        "event_msg",
+        {
+            "type": "collab_agent_spawn_end",
+            "new_thread_id": SUB,
+            "new_agent_role": "explorer",
+            "prompt": "Trace the parser",
+        },
+    )
+    codex.rollout(A, [meta(A), turn_started(), spawn, turn_done()])
+    codex.rollout(
+        SUB,
+        [
+            sub_meta(),
+            asked("Inherited parent prompt"),
+            turn_started(),
+            turn_context(),
+            ran("rg parser"),
+            tokens(),
+        ],
+    )
+    codex.rollout(B, [meta(B, parent_thread_id=A), turn_started()])
+    codex.run(41, A, SUB, B)
+    agent = codex.agent()
+    [session] = agent.sessions(NOW)
+    assert session.activity is not None
+    rows = {row.agent_id: row for row in session.activity.subagents}
+    child = rows[SUB]
+    assert (child.kind, child.description, child.model) == (
+        "explorer",
+        "Trace the parser",
+        "gpt-6.2-sol",
+    )
+    assert child.background
+    assert (child.tool_calls, child.started_at) == (1, NOW - 50)
+    assert rows[B].description == ""
+    codex.rollout(SUB, [turn_done()])
+    [session] = agent.sessions(NOW + 5)
+    assert session.activity is not None
+    assert [row.agent_id for row in session.activity.subagents] == [B]
+
+
 def test_a_sub_agent_waiting_for_approval_makes_its_session_wait(codex: FakeCodex) -> None:
     codex.rollout(A, [meta(A), turn_started(), turn_context()])
     codex.rollout(SUB, [sub_meta(), turn_started(), turn_context(),

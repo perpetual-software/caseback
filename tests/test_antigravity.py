@@ -303,6 +303,8 @@ def test_sub_agents_still_working_keep_their_session_busy(agy: FakeAgy) -> None:
     assert s.status is Status.BUSY
     assert s.activity is not None
     assert (s.activity.agents_running, s.activity.background_agents) == (3, 3)
+    assert {row.agent_id for row in s.activity.subagents} == {f"{n}{B[1:]}" for n in range(3)}
+    assert all(row.background for row in s.activity.subagents)
 
 
 def test_stopped_sessions_leave_no_busy_sub_agents(agy: FakeAgy) -> None:
@@ -328,6 +330,13 @@ def test_a_sub_agent_waiting_for_you_makes_its_session_wait(agy: FakeAgy) -> Non
     assert (s.status, s.waiting_for) == (Status.WAITING, WaitReason.PERMISSION)
     assert s.activity is not None
     assert s.activity.waiting_on == "research · run_command: npm i"
+    [row] = s.activity.subagents
+    assert (row.agent_id, row.kind, row.description, row.tool_calls) == (
+        B,
+        "research",
+        "research",
+        1,
+    )
 
 
 def test_finding_agy_processes_on_linux(tmp_path: Path) -> None:
@@ -378,6 +387,13 @@ def test_usage_windows_from_agy() -> None:
     ]  # groups you haven't used are left out
     labels = [w["label"] for w in usage.parse(usage_json(other=0.5))]
     assert labels == ["gemini 5h", "gemini week", "claude/gpt 5h", "claude/gpt week"]
+    alerts = usage.parse(usage_json(), include_hidden=True)
+    assert [(w["alert_label"], w["visible"]) for w in alerts] == [
+        ("gemini 5h", True),
+        ("gemini week", True),
+        ("claude/gpt 5h", False),
+        ("claude/gpt week", False),
+    ]
     assert usage.parse("not json") == []
     assert [w["label"] for w in usage.parse(usage_json(1.0, 1.0))] == ["5h", "week"]
 

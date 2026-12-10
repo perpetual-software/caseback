@@ -161,7 +161,7 @@ class SessionReader:
         if cid:
             used.add(cid)
             transcript = self._transcript(cid, now)
-            session.activity = a = transcript.activity
+            session.activity = a = replace(transcript.activity, subagents=[])
             a.waiting_on = ""
             # sub-agents count only while their parent still waits on something: a row
             # left at "running" by a session that was stopped can't keep it busy
@@ -170,6 +170,7 @@ class SessionReader:
                 helpers = [
                     s for s in known.values()
                     if s.parent == cid and s.status == store.RUNNING and not s.killed
+                    and CONVERSATION_ID.fullmatch(s.conversation_id)
                 ]  # fmt: skip
             a.agents_running = len(helpers)
             a.background_agents = len(helpers) if session.status is not Status.BUSY else 0
@@ -180,12 +181,21 @@ class SessionReader:
             if session.status is Status.BUSY:
                 self._waiting_for(session, cid, transcript, "")
                 for helper in helpers:
-                    if session.waiting_for is not None:
-                        break
                     used.add(helper.conversation_id)
                     label = helper.agent_name or "sub-agent"
                     sub = self._transcript(helper.conversation_id, now)
-                    self._waiting_for(session, helper.conversation_id, sub, f"{label} · ")
+                    activity = sub.activity
+                    a.subagents.append(
+                        activity.as_subagent(
+                            helper.conversation_id,
+                            kind=helper.agent_name,
+                            description=activity.last_prompt or helper.title,
+                            started_at=activity.last_prompt_at,
+                            background=bool(a.background_agents),
+                        )
+                    )
+                    if session.waiting_for is None:
+                        self._waiting_for(session, helper.conversation_id, sub, f"{label} · ")
         session.status_since = self._status_since(session, summary, now)
         return session
 

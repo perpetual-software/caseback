@@ -6,6 +6,11 @@ we can agree the approach before you put the time in.
 
 Everyone taking part agrees to follow our [code of conduct](CODE_OF_CONDUCT.md).
 
+caseback is provider agnostic. Aim to give people the same capabilities across supported
+agents, with the same keys, status meanings and JSON fields. When designing a feature,
+check what each agent exposes and map equivalent behavior into the shared model. If an
+agent exposes only part of a capability, show the verified information and document the gap.
+
 ## Set up
 
 You need [uv](https://docs.astral.sh/uv/).
