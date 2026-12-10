@@ -25,9 +25,14 @@ from pathlib import Path
 from caseback.agents.base import AgentOptions
 from caseback.agents.claude import promptcache, windows
 from caseback.agents.claude.subagents import SubAgents
-from caseback.agents.claude.transcript import PLAN_TOOL, QUESTION_TOOL, Transcript
-from caseback.agents.process import pid_alive
+from caseback.agents.claude.transcript import PLAN_TOOL, QUESTION_TOOL, Transcript, plan_title
+from caseback.agents.process import pid_alive, start_time
 from caseback.model import Session, Status, WaitReason
+
+RECHECK_SECONDS = 60  # how long an answer to "is this pid still the session's?" is trusted
+# A process started this long after the session says it did has a reused pid. Wide, so a
+# clock stepped forward (NTP) isn't taken for one; a pid is seldom reused that soon.
+REUSED_AFTER_SECONDS = 60
 
 AGENT_ID = "claude"
 AGENT_NAME = "Claude Code"
@@ -80,6 +85,11 @@ class SessionReader:
         self._transcripts: dict[Path, Transcript] = {}
         self._subagents: dict[Path, SubAgents] = {}
         self._seen: set[Path] = set()
+        # (pid, started) -> whether that pid is still the process the file is about; a
+        # process's start never changes, so each is asked once
+        # (pid, startedAt) -> (its process, when checked): a "no" is for good, a pid once
+        # reused stays so; a "yes" is checked again, as the process can end and its pid go on
+        self._same: dict[tuple[int, float], tuple[bool, float]] = {}
 
     @property
     def sessions_dir(self) -> Path:
@@ -105,6 +115,27 @@ class SessionReader:
         self._subagents = {p: a for p, a in self._subagents.items() if p in self._seen}
         return out
 
+    def _still_its_process(self, pid: int, started: float, now: float) -> bool:
+        """False if `pid` now belongs to a process started after the session: the file was
+        left by a crash or a reboot, and its pid reused. (A process started before the
+        session said it started can't be a reuse, so it isn't questioned: a resumed or
+        cleared conversation may say so later.)"""
+        if pid <= 0 or not started:
+            return True  # nothing to check by: as before
+        key = (pid, started)
+        known = self._same.get(key)
+        # either answer is checked again after a while: a clock set right meanwhile
+        # mustn't hide a session for good
+        if known is not None and abs(now - known[1]) < RECHECK_SECONDS:
+            return known[0]
+        begun = start_time(pid)
+        ours = begun is None or begun - started <= REUSED_AFTER_SECONDS
+        self._same.pop(key, None)
+        self._same[key] = (ours, now)
+        while len(self._same) > 256:
+            del self._same[next(iter(self._same))]
+        return ours
+
     def _read_session(self, path: Path, now: float) -> Session | None:
         try:
             d = json.loads(path.read_text())
@@ -119,12 +150,14 @@ class SessionReader:
             pid = int(d.get("pid") or 0)
         except (TypeError, ValueError):
             pid = 0
-        alive = self.is_alive(pid)
+        started = _ms(d.get("startedAt"))
+        # a file left by a session that crashed, or the machine going down, names a pid
+        # another process may have by now
+        alive = self.is_alive(pid) and self._still_its_process(pid, started, now)
         if not alive and not self.options.include_exited:
             return None
 
         raw_status = str(d.get("status") or "")
-        started = _ms(d.get("startedAt"))
         session = Session(
             agent=AGENT_ID,
             agent_name=AGENT_NAME,
@@ -143,7 +176,7 @@ class SessionReader:
         )
 
         transcript = self._transcript(session)
-        tool = ""
+        tool = plan = ""
         if transcript is not None:
             transcript.update(now, process_started=started)
             session.activity = activity = transcript.activity
@@ -160,7 +193,10 @@ class SessionReader:
             activity.agents_running -= len(finished)
             activity.background_agents -= len(finished & transcript.background_calls)
             session.title = transcript.display_title
+            session.read_only = activity.permission_mode == "plan"  # as it is now: it can leave
             tool = transcript.waiting_tool
+            if activity.permission_mode == "plan" and not tool:
+                plan = transcript.drafted_plan
             if session.status is Status.IDLE:
                 if tool:
                     # older versions report "idle" at a permission prompt
@@ -176,6 +212,12 @@ class SessionReader:
             session.waiting_for = _wait_reason(str(d.get("waitingFor") or ""), tool)
             if session.activity and session.waiting_for is not _reason_of_tool(tool):
                 session.activity.waiting_on = ""  # the unanswered call is not what it waits on
+            if plan and session.activity and session.waiting_for is WaitReason.PERMISSION:
+                # plan mode asking to go ahead with the plan it has just written: Claude
+                # Code records that call (ExitPlanMode) only once it's answered
+                session.waiting_for = WaitReason.PLAN
+                session.activity.waiting_on = plan_title(plan)
+                session.activity.set_response(plan)
         return session
 
     def _subagents_of(self, transcript: Transcript) -> SubAgents:

@@ -26,6 +26,7 @@ def run_models() -> str:
             ["agy", "models"],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=TIMEOUT_SECONDS,
             stdin=subprocess.DEVNULL,
             check=False,

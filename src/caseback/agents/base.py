@@ -36,12 +36,28 @@ class AgentOptions:
 
 # what a model id from an agent's own files may look like before it goes into a command
 MODEL_ID = re.compile(r"[A-Za-z0-9][\w.:/@+\[\]-]{0,127}")
+# Larger prompts are refused, never cut short. Each goes to the agent as one argument,
+# and Linux refuses any single argument over 128 KiB (MAX_ARG_STRLEN), so stay under it
+# with room for a flag such as agy's `--prompt-interactive=`.
+MAX_PROMPT_BYTES = 120 * 1024
 
 
 def plain_model_id(text: str) -> bool:
     """True if `text` reads as a model id ("gpt-6.2-sol", "claude-opus-5-5[1m]"), not
     something else written where one was expected."""
     return bool(MODEL_ID.fullmatch(text))
+
+
+def clean_prompt(prompt: str) -> str:
+    """Strip NUL bytes and surrounding whitespace from an initial prompt (never truncates).
+    Bytes that weren't UTF-8 (escaped from argv) become U+FFFD, so it can be passed on."""
+    text = prompt.encode("utf-8", errors="surrogateescape").decode("utf-8", errors="replace")
+    return text.replace("\0", "").strip()
+
+
+def prompt_too_large(prompt: str) -> bool:
+    """True if `prompt` exceeds `MAX_PROMPT_BYTES` when UTF-8 encoded."""
+    return len(prompt.encode("utf-8")) > MAX_PROMPT_BYTES
 
 
 class Agent(ABC):
@@ -52,6 +68,8 @@ class Agent(ABC):
     env: tuple[str, ...] = ()  # environment variables a session started by caseback keeps
     chooses_model: bool = False  # `start_with` starts a new session on the model asked for
     names_sessions: bool = False  # `start_with` gives a new session the name asked for
+    accepts_prompt: bool = False  # `start_with` seeds an interactive session with `prompt`
+    supports_read_only: bool = False  # `start_with` honours `read_only=True` (plan/sandbox)
 
     def __init__(self, options: AgentOptions | None = None) -> None:
         self.options = options or AgentOptions()
@@ -91,11 +109,27 @@ class Agent(ABC):
         """
         return None
 
-    def start_with(self, cwd: str, *, model: str = "", name: str = "") -> list[str] | None:
-        """`start_command`, on `model` and named `name` where given ("" for the agent's
-        own choice). Optional: set `chooses_model` and `names_sessions` to say which
-        you honour, and `n` asks for them. Only offer a name the agent keeps itself."""
+    def start_with(
+        self,
+        cwd: str,
+        *,
+        model: str = "",
+        name: str = "",
+        prompt: str = "",
+        read_only: bool = False,
+    ) -> list[str] | None:
+        """`start_command`, on `model`, named `name`, optionally seeded with `prompt` and
+        in `read_only`/plan mode where supported ("" for the agent's own choice). Set
+        `chooses_model`, `names_sessions`, `accepts_prompt`, and `supports_read_only` to
+        declare which options this adapter honours."""
         return self.start_command(cwd)
+
+    def read_only_args(self) -> list[str]:
+        """Options that keep a resumed session read-only, as `start_with(read_only=True)`
+        started it. `u` adds them to `resume_command()` for a session that was read-only,
+        and without them doesn't reopen it at all. `R` uses `restart_command()` as it is:
+        an adapter that sets `Session.read_only` adds them there itself."""
+        return []
 
     def models(self) -> list[ModelOption]:
         """Models to offer when starting a session, best first (the agent's default is

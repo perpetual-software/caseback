@@ -49,7 +49,7 @@ def _git(folder: str, *args: str, settings: Sequence[str] = ()) -> str | None:
     try:
         done = subprocess.run(
             [*SAFE, *settings, "-C", folder, *args], capture_output=True, text=True,
-            timeout=TIMEOUT, stdin=subprocess.DEVNULL, env=env, check=False,
+            errors="replace", timeout=TIMEOUT, stdin=subprocess.DEVNULL, env=env, check=False,
         )  # fmt: skip
     except (OSError, subprocess.SubprocessError):
         return None
@@ -111,6 +111,19 @@ class Watcher:
                 self._asked[folder] = now
                 threading.Thread(target=self._read, args=(folder,), daemon=True).start()
             return known
+
+    def fresh(self, folder: str, now: float) -> Changes | None:
+        """What `folder` holds now: read here and then, unless a read is under
+        `FRESH_SECONDS` old. For a prompt about its changes, where a guess won't do."""
+        with self._lock:
+            known = self.found.get(folder)
+        if known is not None and now - known.at < FRESH_SECONDS:
+            return known
+        changes: Changes | None = self.read(folder)  # type: ignore[operator]
+        with self._lock:
+            self.found[folder] = changes
+            self._asked[folder] = now
+        return changes
 
     def _read(self, folder: str) -> None:
         changes = self.read(folder)  # type: ignore[operator]

@@ -131,10 +131,15 @@ def test_injected_and_meta_messages_are_not_prompts(tmp_path: Path) -> None:
             prompt("real prompt", at=NOW - 100),
             prompt("<command-name>/clear</command-name>", at=NOW - 50),
             prompt("caveat", at=NOW - 40, isMeta=True),
+            prompt("[Request interrupted by user]", at=NOW - 30),
+            prompt("[Request interrupted by user for tool use]", at=NOW - 25),
+            prompt("This session is being continued…", at=NOW - 20, isCompactSummary=True),
+            prompt("Summary", at=NOW - 10, isVisibleInTranscriptOnly=True),
         ],
     )
     assert tr.activity.last_prompt == "real prompt"
     assert tr.activity.last_prompt_at == NOW - 100
+    assert [e.text for e in tr.activity.recent if e.kind == "prompt"] == ["real prompt"]
 
 
 def test_reading_in_pieces_matches_reading_at_once(tmp_path: Path) -> None:
@@ -384,3 +389,66 @@ def test_compactions_are_counted_and_logged(tmp_path: Path) -> None:
         "compacted automatically: 412k → 49k",
         "compacted",
     ]
+
+
+def test_transcripts_keep_the_latest_assistant_response_bounded(tmp_path: Path) -> None:
+    from caseback.agents.antigravity.transcript import Transcript as AgyTranscript
+    from caseback.agents.codex.rollout import Rollout
+    from caseback.model import MAX_RESPONSE_CHARS
+
+    a = parse(
+        tmp_path / "c.jsonl",
+        [said("First answer", msg_id="m1"), said("Final\n\nanswer", msg_id="m2")],
+    ).activity
+    assert a.last_response == "Final\n\nanswer"
+
+    rollout = Rollout(tmp_path / "r.jsonl")
+    rollout.feed(
+        [
+            json.dumps(
+                {
+                    "type": "event_msg",
+                    "timestamp": iso(NOW),
+                    "payload": {"type": "agent_message", "message": "Codex reply"},
+                }
+            ).encode()
+        ]
+    )
+    assert rollout.activity.last_response == "Codex reply"
+
+    agy = AgyTranscript(tmp_path / "a.jsonl")
+    write_jsonl(
+        tmp_path / "a.jsonl",
+        [
+            {
+                "type": "PLANNER_RESPONSE",
+                "created_at": iso(NOW),
+                "content": "x" * (MAX_RESPONSE_CHARS + 50),
+            }
+        ],
+    )
+    agy.update(NOW)
+    assert len(agy.activity.last_response) == MAX_RESPONSE_CHARS
+
+
+def test_claude_plan_tool_populates_last_response_and_synthetic_api_errors_do_not(
+    tmp_path: Path,
+) -> None:
+    plan_call = tool_use("p1", "ExitPlanMode", {"plan": "# Plan\n\n1. Fix bug"}, at=NOW - 20)
+    a = parse(tmp_path / "plan.jsonl", [prompt("make a plan"), plan_call]).activity
+    assert a.last_response == "# Plan\n\n1. Fix bug"
+    assert a.last_error == ""
+
+    api_err = {
+        "type": "assistant",
+        "timestamp": iso(NOW - 5),
+        "isApiErrorMessage": True,
+        "message": {
+            "id": "msg_err",
+            "model": "<synthetic>",
+            "content": [{"type": "text", "text": "API Error: 529 Overloaded"}],
+        },
+    }
+    b = parse(tmp_path / "err.jsonl", [prompt("hi"), said("Earlier"), api_err]).activity
+    assert b.last_response == ""
+    assert b.last_error == "API Error: 529 Overloaded"

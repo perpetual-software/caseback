@@ -40,9 +40,15 @@ body:
   - type: input
     id: tmux
     attributes:
-      label: tmux (if the problem involves jumping, n/r, or Ctrl-\)
+      label: tmux (if the problem involves jumping, starting or restarting sessions, a/H, caseback ask, or Ctrl-\)
       description: Output of `tmux -V`, and whether caseback ran inside tmux or with `--here`.
       placeholder: tmux 3.5a, caseback in its own tmux window
+  - type: textarea
+    id: routing
+    attributes:
+      label: Routing (if the problem is with route, ask, a or H)
+      description: The command you ran, and your `~/.config/caseback/config.toml` if you have one. `caseback route --json` shows how caseback chose.
+      render: toml
   - type: input
     id: platform
     attributes:

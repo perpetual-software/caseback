@@ -34,12 +34,15 @@ class Process:
     argv: tuple[str, ...] = ()
     held: tuple[str, ...] = ()  # every lock it holds (a session's sub-agents may have theirs)
     parent: int = 0  # the process that started it
+    # its open files could be read (lsof, /proc); if not, no lock means nothing: it may
+    # hold one unseen, so its conversation is unknown, never "none yet"
+    read: bool = True
 
 
 def run_command(args: Sequence[str]) -> str:
     try:
         return subprocess.run(
-            list(args), capture_output=True, text=True, timeout=5, check=False
+            list(args), capture_output=True, text=True, errors="replace", timeout=5, check=False
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -95,7 +98,7 @@ def find(
         cwd, held = where.get(pid, ("", ()))
         first = held[0] if held else ""
         parent, started, argv = found[pid]
-        return Process(pid, started, cwd, first, tuple(argv), held, parent)
+        return Process(pid, started, cwd, first, tuple(argv), held, parent, read=bool(cwd))
 
     sessions = sorted((process(pid) for pid in pids), key=lambda p: p.started_at)
     return Found(sessions, [process(pid) for pid in host_pids])

@@ -25,6 +25,8 @@ AGENT_ID = "demo"
 AGENT_NAME = "Claude Code (demo)"
 PEER_ID = "demo-agy"
 PEER_NAME = "Antigravity CLI (demo)"
+CODEX_ID = "demo-codex"
+CODEX_NAME = "Codex CLI (demo)"
 DOCS_FINISH_AFTER = 6.0  # seconds into the demo when the docs session finishes its turn
 
 _BUSY_STEPS = (  # what the docs session does while it works
@@ -262,6 +264,33 @@ def peer_sessions(now: float, home: str, started: float | None = None) -> list[S
     return everyone
 
 
+def codex_sessions(now: float, home: str, started: float | None = None) -> list[Session]:
+    """The rate-limiting work, done in a third demo agent: Codex asking to leave its sandbox."""
+    t0 = started or now
+    src = f"{home}/src"
+    rollout = Session(
+        agent=CODEX_ID, agent_name=CODEX_NAME,
+        session_id="019a3c5e-demo-0007", pid=41207, cwd=f"{src}/payments-api",
+        status=Status.WAITING, raw_status="asks to run outside the sandbox", alive=True,
+        started_at=t0 - 2 * 3600 - 840, status_since=t0 - 75,
+        title="Add rate limiting to the public API", waiting_for=WaitReason.PERMISSION,
+    )  # fmt: skip
+    rollout.activity = _activity(
+        t0, model="gpt-6.2-sol", branch="feat/rate-limits", context=148_000, peak=152_000,
+        window=400_000, tools={"shell": 58, "apply_patch": 24, "update_plan": 6}, errors=2,
+        files=["src/middleware/ratelimit.py", "tests/test_ratelimit.py", "src/settings.py"],
+        turns=[48_000, 95_000, 131_000], prompt="Add per-key rate limiting to the public API, "
+        "with tests, and roll it out to staging", prompt_ago=11 * 60 + 75,
+        action="apply_patch: src/settings.py", out=212_000, cache_read=18_400_000,
+        cache_write=0, busy_minutes=(0, 0, 3, 6, 4, 8, 5, 2, 7, 9, 4, 3, 1),
+    )  # fmt: skip
+    a = rollout.activity
+    a.permission_mode = ""  # Codex's default: it asks before leaving its sandbox
+    a.waiting_on = "shell: ./scripts/rollout.sh staging"
+    a.files = {f"{rollout.cwd}/{f}": at for f, at in a.files.items()}  # recorded absolute
+    return [rollout]
+
+
 def plan_limits(started: float) -> UsageLimits:
     return UsageLimits(
         agent=AGENT_ID,
@@ -282,6 +311,18 @@ def peer_limits(started: float) -> UsageLimits:
         windows=(
             LimitWindow("5h", 18.0, started + 4 * 3600 + 12 * 60),
             LimitWindow("week", 42.0, started + 5 * 86400 + 2 * 3600),
+        ),
+    )
+
+
+def codex_limits(started: float) -> UsageLimits:
+    return UsageLimits(
+        agent=CODEX_ID,
+        agent_name=CODEX_NAME,
+        captured_at=started - 75,
+        windows=(
+            LimitWindow("5h", 12.0, started + 3 * 3600 + 26 * 60),
+            LimitWindow("week", 23.0, started + 6 * 86400 + 7 * 3600),
         ),
     )
 
@@ -312,8 +353,8 @@ class DemoAgent(Agent):
     def sessions(self, now: float) -> list[Session]:
         self.tick += 1
         all_sessions = sessions(now, self.home, started=self.started, tick=self.tick * 8)
-        if self.only_primary:
-            return [s for s in all_sessions if s.pid not in (41388, 41611)]
+        if self.only_primary:  # the others are the other demo agents'
+            return [s for s in all_sessions if s.pid not in (41207, 41388, 41611)]
         return all_sessions
 
     def usage_limits(self, now: float) -> UsageLimits:
@@ -341,9 +382,32 @@ class DemoPeerAgent(Agent):
         return peer_limits(self.started)
 
 
+class DemoCodexAgent(Agent):
+    """A third demo adapter, so `--demo` shows every kind of agent caseback reads."""
+
+    id = CODEX_ID
+    name = CODEX_NAME
+
+    def __init__(self, options: AgentOptions | None = None, *, home: str, started: float) -> None:
+        super().__init__(options)
+        self.home = home
+        self.started = started
+
+    def available(self) -> bool:
+        return True
+
+    def sessions(self, now: float) -> list[Session]:
+        return codex_sessions(now, self.home, started=self.started)
+
+    def usage_limits(self, now: float) -> UsageLimits:
+        return codex_limits(self.started)
+
+
 def demo_agents(*, home: str, started: float) -> list[Agent]:
-    """Both demo adapters together, for `caseback --demo`."""
+    """The demo adapters together, for `caseback --demo`: Claude Code, Codex CLI and
+    Antigravity CLI, each with made-up sessions and limits."""
     return [
         DemoAgent(home=home, started=started, only_primary=True),
+        DemoCodexAgent(home=home, started=started),
         DemoPeerAgent(home=home, started=started),
     ]

@@ -103,7 +103,7 @@ class Painter:
 # ── number and path formats ─────────────────────────────────────────────────
 def duration(seconds: float) -> str:
     """45s, 3m07s, 2h05m, 3d4h."""
-    if seconds <= 0:
+    if not (0 < seconds < float("inf")):  # NaN, too, from a file
         return "-"
     s = int(seconds)
     if s < 60:

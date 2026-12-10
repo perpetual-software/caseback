@@ -201,6 +201,7 @@ class Rollout:
         self.turn_started = 0.0
         self.turn_ended = 0.0
         self.approval_policy = ""
+        self.sandbox = ""  # its sandbox policy at the latest turn: "read-only", say
         self.limits: tuple[LimitWindow, ...] = ()
         self.limits_at = 0.0
         self._pending: dict[str, str] = {}  # call id -> the call in one line
@@ -255,6 +256,10 @@ class Rollout:
             model = p.get("model")
             if isinstance(model, str) and model:
                 self.activity.model = self.activity.model_id = model
+            sandbox = p.get("sandbox_policy")
+            if isinstance(sandbox, dict):  # {"type": "read-only"}; older Codex: "mode"
+                kind = sandbox.get("type", sandbox.get("mode"))
+                self.sandbox = kind if isinstance(kind, str) else ""
             policy = p.get("approval_policy")
             if isinstance(policy, str):
                 self.approval_policy = policy
@@ -307,6 +312,7 @@ class Rollout:
             self.turn_open, self._pending, self._asks = True, {}, {}
             self._direct, self._reported = [], set()
             self.turn_started = _num(p.get("started_at")) or ts
+            a.last_error = ""
             window = p.get("model_context_window")
             if isinstance(window, int) and window > 0:
                 a.context_window = window
@@ -322,19 +328,22 @@ class Rollout:
             self.turn_ended = a.last_turn_end = end
             if kind == "turn_aborted":
                 a.last_action = "stopped"
+                # what it said on the way is no reply: an answer refused, or Esc pressed
+                a.last_response = ""
+                a.last_error = "its turn was stopped before it replied"
         elif kind == "item_completed" and isinstance(p.get("item"), dict):
             item = p["item"]
             text = _text(item.get("content"))
             if item.get("type") == "UserMessage":
                 self._prompt(text, ts)
             elif item.get("type") == "AgentMessage":
-                self._said(text, ts)
+                self._said(text, ts, reply=item.get("phase") != "commentary")
             elif item.get("type") == "CommandExecution":
                 self._ran(item, ts)
         elif kind == "user_message":
             self._prompt(_str(p.get("message")), ts)
         elif kind == "agent_message":
-            self._said(_str(p.get("message")), ts)
+            self._said(_str(p.get("message")), ts, reply=p.get("phase") != "commentary")
         elif kind == "token_count":
             self._tokens(p.get("info"), ts)
             self._limits(p.get("rate_limits"), ts)
@@ -427,10 +436,13 @@ class Rollout:
         self.title = self.title or " ".join(text.split())[:120]
         self._event(ts, "prompt", text)
 
-    def _said(self, text: str, ts: float) -> None:
+    def _said(self, text: str, ts: float, *, reply: bool = True) -> None:
+        """What it said; a `reply` unless it's commentary on the way to one."""
         text = text.strip()
         if text:
             self.activity.last_action = "said: " + " ".join(text.split())
+            if reply:
+                self.activity.set_response(text)
             self._event(ts, "said", text)
 
     def _tokens(self, info: object, ts: float) -> None:

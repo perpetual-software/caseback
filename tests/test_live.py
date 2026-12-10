@@ -23,7 +23,7 @@ from caseback.launch import Choice, Launcher
 from caseback.model import LimitWindow, Session, Snapshot, Status, UsageLimits
 from caseback.ui import live
 from caseback.ui import tmux as tmux_module
-from caseback.ui.live import LiveView, Picker, read_keys
+from caseback.ui.live import LiveView, Picker, _cut_short, read_keys
 from caseback.ui.text import Painter, width
 from caseback.ui.tmux import Pane, Start, Tmux
 from caseback.ui.view import Context, Frame, build
@@ -632,6 +632,7 @@ def test_starting_from_inside_tmux_opens_the_session_beside_caseback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/tmp/claude")
+    monkeypatch.setenv("PATH", "/opt/node/bin:/usr/bin:/bin")
     tmux = FakeTmux({})
     view = launch_view(tmux)
     tmux.own = Pane("%7", "$0", "@2", "/dev/ttys050")
@@ -641,7 +642,12 @@ def test_starting_from_inside_tmux_opens_the_session_beside_caseback(
     view.start(fd=0, saved=None)
     [split] = [c for c in tmux.calls if c[0] == "split-window"]
     assert split[5:8] == ["%7", "-c", "/w/alpha"]
-    assert split[11:13] == ["-e", "CLAUDE_CONFIG_DIR=/tmp/claude"]
+    assert split[11:15] == [
+        "-e",
+        "PATH=/opt/node/bin:/usr/bin:/bin",
+        "-e",
+        "CLAUDE_CONFIG_DIR=/tmp/claude",
+    ]
     assert split[-1].startswith(shlex.quote(shutil.which("sh") or "sh") + " || {")
     assert tmux.staged == "%9"
     assert view.away == "/dev/ttys090"
@@ -668,6 +674,19 @@ def test_starting_from_outside_tmux_moves_caseback_there(
     out = capsys.readouterr().out
     assert out.index(live.SCREEN_OFF) < out.index(live.SCREEN_ON)  # given back when it failed
     assert view.flash == "couldn't move into tmux"
+
+
+def test_a_restart_under_way_carries_on_when_moving_into_tmux_fails() -> None:
+    tmux = FakeTmux({})
+    view = launch_view(tmux)
+    under_way = live.Restarting("beta", 4242, "%3", Start("x", "/w/beta"), slow=0.0)
+    view.restarting["claude:b"] = under_way
+    view.move = lambda _start: False  # as if tmux refused
+    view.start_with = NEW[1]
+    view.start(fd=0, saved=None)
+    assert view.restarting == {"claude:b": under_way}
+    keeps = [c for c in tmux.calls if c[:4] == ["set-option", "-p", "-t", "%3"]]
+    assert keeps[-1][-2:] == ["remain-on-exit", "on"]  # kept open again for it
 
 
 def test_starting_with_here_opens_a_tmux_window_and_attaches(
@@ -1545,3 +1564,177 @@ def test_d_skips_a_session_that_became_done_or_duplicated_and_uses_singular() ->
     view.load = lambda now: Snapshot(now, sessions=dup)
     press(view, "y")
     assert asked == []
+
+
+def test_a_and_h_open_smart_ask_and_second_opinion_handoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from caseback import gitdiff
+    from caseback.agents.claude import ClaudeCode
+    from caseback.agents.codex import CodexCLI
+    from caseback.model import Activity
+
+    monkeypatch.setattr("caseback.route.shutil.which", lambda b: f"/bin/{b}")
+    proj = tmp_path / "app"
+    proj.mkdir()
+    parent = Session(
+        "claude", "Claude Code", "p1", 10, str(proj), Status.IDLE, "idle", True, NOW - 600, NOW,
+        title="Fix auth", activity=Activity(git_branch="feat/auth"),
+    )  # fmt: skip
+    limits = [
+        UsageLimits("claude", "Claude Code", NOW, (LimitWindow("5h", 88.0, NOW + 3600),)),
+        UsageLimits("codex", "Codex CLI", NOW, (LimitWindow("5h", 15.0, NOW + 3600),)),
+    ]
+    view = make_view()
+    view.tmux = FakeTmux({parent.key: "%1"})
+    view.launcher = Launcher([ClaudeCode(), CodexCLI()], home=str(tmp_path), here=str(proj))
+    # read when `H` opens, though no card's details were ever open
+    view.git = gitdiff.Watcher(lambda _f: gitdiff.Changes({"auth.py": (10, 2)}, ("test_auth.py",)))
+    view.load = lambda now: Snapshot(now, sessions=[parent], limits=limits)
+    view.refresh(NOW)
+    view.selected = parent.key
+
+    # `a` opens smart ask, routes around hot Claude to Codex, Tab cycles role, Enter starts
+    press(view, "a")
+    assert view.ask_box is not None
+    assert view.ask_box.role == "default"
+    press(view, "\t")
+    assert view.ask_box.role == "code"
+    for ch in "Add tests":
+        press(view, ch)
+    rendered = "\n".join(view.ask_lines(view.ask_box, 100, 20))
+    assert "Codex CLI" in rendered
+    assert "Add tests" in rendered
+    press(view, "\r")
+    assert view.ask_box is None
+    assert view.start_with is not None
+    assert view.start_with.agent == "codex"
+    assert view.start_with.role == "code"
+    assert view.start_with.command[-2:] == ("--", "Add tests")
+
+    # `H` opens second-opinion handoff excluding Claude, defaulting to review + git diff brief
+    view.start_with = None
+    press(view, "H")
+    assert view.ask_box is not None
+    assert view.ask_box.role == "review"
+    assert view.ask_box.parent == parent.key
+    assert view.ask_box.exclude_agents == frozenset({"claude"})
+    assert "1 file +10 -2, 1 new" in view.ask_box.prompt
+    press(view, "\r")
+    assert view.start_with is not None
+    assert view.start_with.agent == "codex"
+    assert view.start_with.parent == parent.key
+    assert "--sandbox=read-only" in view.start_with.command
+
+
+def test_pasting_multiline_text_into_ask_box_does_not_submit_or_quit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from caseback.agents.claude import ClaudeCode
+
+    monkeypatch.setattr("caseback.route.shutil.which", lambda b: f"/bin/{b}")
+    view = make_view()
+    view.tmux = FakeTmux({})
+    view.launcher = Launcher([ClaudeCode()], home=str(tmp_path), here=str(tmp_path))
+    view.refresh(NOW)
+    frame = build(view.snapshot, Context(now=NOW, width=100, home="/w", painter=view.painter))
+
+    # bracketed paste with newline and `q` stays inside AskBox and never quits caseback
+    view.open_ask()
+    assert view.ask_box is not None
+    pasted = ["paste_start", *list("line one\nquit now"), "paste_end"]
+    assert view.handle_keys(pasted, frame, 10) is True
+    assert view.ask_box is not None
+    assert view.ask_box.prompt == "line one quit now"
+
+    # raw multi-line paste without bracketed-paste delimiters also stays inside AskBox
+    view.ask_box.prompt = ""
+    assert view.handle_keys(list("first\nq second"), frame, 10) is True
+    assert view.ask_box is not None
+    assert view.ask_box.prompt == "first q second"
+
+
+@pytest.mark.parametrize("cut", [1, 2, 3, 4, 5])  # through `\x1b[201~` at each byte
+def test_a_paste_whose_end_a_read_cuts_in_two_still_ends(
+    cut: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    monkeypatch.setattr("caseback.ui.live.READ_AHEAD_SECONDS", 2.0)  # however slow the machine
+
+    end = b"\x1b[201~"
+    first = b"\x1b[200~" + b"x" * 10 + end[:cut]
+    r, w = os.pipe()
+    os.write(w, first)
+    later = threading.Timer(0.01, lambda: os.write(w, end[cut:] + b"q"))
+    later.start()
+    try:
+        keys = read_keys(r)
+    finally:
+        later.join()
+    assert keys == ["paste_start", *"x" * 10, "paste_end", "q"]
+
+
+@pytest.mark.parametrize(
+    ("data", "short"),
+    [
+        (b"abc", False),
+        (b"\x1b[A", False),
+        (b"ab\x1b[20", True),
+        (b"ab\x1b[", True),
+        (b"ab\x1bO", True),
+        ("é".encode(), False),
+        ("é".encode()[:1], True),
+        (b"x" + "😀".encode()[:3], True),
+        (b"x" + "😀".encode(), False),
+    ],
+)
+def test_a_read_cut_short_is_recognised(data: bytes, short: bool) -> None:
+    assert _cut_short(data) is short
+
+
+def test_esc_ends_a_paste_whose_end_never_came(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from caseback.agents.claude import ClaudeCode
+
+    monkeypatch.setattr("caseback.route.shutil.which", lambda b: f"/bin/{b}")
+    view = make_view()
+    view.tmux = FakeTmux({})
+    view.launcher = Launcher([ClaudeCode()], home=str(tmp_path), here=str(tmp_path))
+    view.refresh(NOW)
+    frame = build(view.snapshot, Context(now=NOW, width=100, home="/w", painter=view.painter))
+    view.open_ask()
+    assert view.handle_keys(["paste_start", *"half a paste"], frame, 10) is True
+    assert view.handle_keys(["\x1b"], frame, 10) is True  # ends the paste, not the box
+    assert view.ask_box is not None
+    assert view.ask_box.prompt == "half a paste"
+    assert view.handle_keys(["\x1b"], frame, 10) is True  # and now keys work again
+    assert view.ask_box is None
+
+
+def test_the_ask_box_refuses_a_prompt_too_large_to_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from caseback.agents.base import MAX_PROMPT_BYTES
+    from caseback.agents.claude import ClaudeCode
+
+    monkeypatch.setattr("caseback.route.shutil.which", lambda b: f"/bin/{b}")
+    view = make_view()
+    view.tmux = FakeTmux({})
+    view.launcher = Launcher([ClaudeCode()], home=str(tmp_path), here=str(tmp_path))
+    view.refresh(NOW)
+    frame = build(view.snapshot, Context(now=NOW, width=100, home="/w", painter=view.painter))
+    view.open_ask()
+    assert view.ask_box is not None
+    view.ask_box.prompt = "x" * (MAX_PROMPT_BYTES + 1)
+    assert view.handle_keys(["\r"], frame, 10) is True
+    assert view.ask_box is not None
+    assert view.start_with is None
+
+
+def test_every_help_row_fits_an_80_column_terminal() -> None:
+    view = make_view()
+    for line in view.help_lines(80, 100):
+        assert width(line) <= 80
+        assert "…" not in line, line

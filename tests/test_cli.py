@@ -23,14 +23,15 @@ def test_demo_json_has_a_stable_shape(capsys: pytest.CaptureFixture[str]) -> Non
     assert main(["--demo", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["schema_version"] == 1
-    assert data["watching"] == ["Claude Code (demo)", "Antigravity CLI (demo)"]
+    assert data["watching"] == ["Claude Code (demo)", "Codex CLI (demo)", "Antigravity CLI (demo)"]
     sessions = data["sessions"]
     assert [s["status"] for s in sessions] == ["waiting", "waiting", "busy", "busy", "idle", "new"]
     assert [s["waiting_for"] for s in sessions[:3]] == ["plan", "permission", None]
     assert sessions[0]["activity"]["waiting_on"].startswith("Fix the race")
     assert [s["activity"]["background_agents"] for s in sessions[2:4]] == [2, 0]
     assert sessions[5]["activity"] is None
-    assert len(data["usage_limits"]) == 2
+    assert [s["agent"] for s in sessions[:2]] == ["demo", "demo-codex"]
+    assert len(data["usage_limits"]) == 3
     assert [w["label"] for w in data["usage_limits"][0]["windows"]] == ["5h", "week"]
     assert data["problems"] == {}
 
@@ -184,3 +185,113 @@ def test_agent_filter_scopes_shared_live_cache(
     assert seen[0]["only_agents"] == frozenset({"claude"})
     assert main(["--here"]) == 0
     assert seen[1]["only_agents"] is None
+
+
+@pytest.fixture
+def routing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """`route` and `ask` with every agent installed and its program found, and a config
+    folder of the test's: the same on a machine with no agents (CI) as on yours."""
+    for adapter in ("claude.agent.ClaudeCode", "codex.agent.CodexCLI",
+                    "antigravity.agent.AntigravityCLI"):  # fmt: skip
+        monkeypatch.setattr(f"caseback.agents.{adapter}.available", lambda _self: True)
+    monkeypatch.setattr("caseback.route.shutil.which", lambda b: f"/bin/{b}")
+    monkeypatch.setattr("caseback.ask.shutil.which", lambda b: f"/bin/{b}")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.chdir(tmp_path)
+    return tmp_path / "config" / "caseback" / "config.toml"
+
+
+@pytest.mark.parametrize(
+    ("argv", "said"),
+    [
+        (["route", "--role", "reveiw"], "unknown role 'reveiw' (roles: default, code, review"),
+        (["route", "-a", "bogus"], "unknown agent 'bogus' (known: "),
+        (["route", "--other-than", "claude,bogus"], "unknown agent 'bogus'"),
+        (["route", "-a", "claude", "-a", "codex"], "give -a/--agent once"),
+        (["route", "--cwd", "/no/such/folder"], "folder doesn't exist: /no/such/folder"),
+        (["route", "--model", "a b"], "invalid model id: 'a b'"),
+        (["ask", "--dry-run", "-a", "codex", "--model", "opus", "x"], "opus is a claude model"),
+        (["wait", "-a", "bogus", "--timeout", "0"], "bogus: no such agent"),
+    ],
+)
+def test_a_request_that_cant_be_right_is_refused_not_guessed(
+    routing: Path, capsys: pytest.CaptureFixture[str], argv: list[str], said: str
+) -> None:
+    assert main([*argv, "--no-usage-commands"]) == 2
+    assert said in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["ask", "--dry-run", "--keep", "x"], ["ask", "--dry-run", "--from", "garbage", "x"]],
+)
+def test_ask_options_that_do_nothing_here_are_refused(routing: Path, argv: list[str]) -> None:
+    with pytest.raises(SystemExit) as exited:
+        main(argv)
+    assert exited.value.code == 2
+
+
+def test_a_dry_run_shows_a_command_you_can_paste(
+    routing: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["ask", "--dry-run", "-a", "claude", "--no-usage-commands", "fix", "$HOME"]) == 0
+    assert out_line(capsys) == "command: claude --model=sonnet -- 'fix $HOME'"
+    long = "x" * 500
+    assert main(["ask", "--dry-run", "-a", "claude", "--no-usage-commands", long]) == 0
+    assert out_line(capsys).endswith("-- '<500 characters>'")
+
+
+def out_line(capsys: pytest.CaptureFixture[str]) -> str:
+    return capsys.readouterr().out.splitlines()[1]
+
+
+def test_a_read_only_role_can_be_started_writable(
+    routing: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = ["ask", "--dry-run", "-a", "codex", "--role", "review", "--no-usage-commands", "x"]
+    assert main(argv) == 0
+    assert "--sandbox=read-only" in out_line(capsys)
+    assert main([*argv, "--no-read-only"]) == 0
+    assert "--sandbox=read-only" not in out_line(capsys)
+
+
+def test_config_mistakes_are_said(routing: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    routing.parent.mkdir(parents=True)
+    routing.write_text("[role.code]\ncandidates = ['codex']\n")
+    assert main(["route", "--no-usage-commands"]) == 0
+    assert "unknown table or key 'role'" in capsys.readouterr().err
+
+
+def test_route_json_is_versioned_and_says_where(
+    routing: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["route", "--json", "--cwd", ".", "--no-usage-commands"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["schema_version"] == 1
+    assert Path(data["cwd"]).is_absolute()
+
+
+def test_an_agents_reply_cant_reach_the_terminal_as_an_escape() -> None:
+    from caseback.cli import _safe
+
+    assert _safe("ok\x1b]52;c;ZXZpbA==\x07\n\tdone") == "ok]52;c;ZXZpbA==\n\tdone"
+
+
+def test_agents_has_help_and_takes_nothing_else(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["agents", "--help"]) == 0
+    assert capsys.readouterr().out.startswith("usage: caseback agents")
+    assert main(["agents", "claude"]) == 2
+
+
+def test_what_route_and_ask_print_from_agents_files_cant_reach_the_terminal(
+    routing: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from caseback.agents.claude.agent import ClaudeCode
+
+    monkeypatch.setattr(ClaudeCode, "name", "Claude\x1b]0;owned\x07 Code")
+    assert main(["route", "-a", "claude", "--no-usage-commands"]) == 0
+    assert main(["ask", "--dry-run", "-a", "claude", "--no-usage-commands", "x\x9b31m"]) == 0
+    out = capsys.readouterr().out
+    assert "\x1b" not in out
+    assert "\x07" not in out
+    assert "\x9b" not in out

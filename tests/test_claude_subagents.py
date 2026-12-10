@@ -19,10 +19,14 @@ def meta(folder: Path, agent: str, call: str, **extra: Any) -> None:
     (folder / f"agent-{agent}.meta.json").write_text(json.dumps(data))
 
 
-def said(folder: Path, agent: str, *tools: str, context: int = 30_000, at: float = NOW) -> None:
+def said(
+    folder: Path, agent: str, *tools: str, context: int = 30_000, at: float = NOW,
+    message_id: str = "",
+) -> None:  # fmt: skip
     record = {
         "type": "assistant", "timestamp": iso(at), "isSidechain": True,
         "message": {
+            "id": message_id,
             "model": "claude-haiku-5-5",
             "usage": {"input_tokens": 10, "cache_read_input_tokens": context - 10,
                       "output_tokens": 200},
@@ -113,3 +117,14 @@ def test_cards_show_up_to_three_sub_agents_then_how_many_more() -> None:
     assert text[0] == "⑂ Explore  haiku-5-5  ctx 38k  1m00s  job 0"
     assert text[1] == "⑂ Explore  haiku-5-5  ctx 38k  ⚙ 1  1m00s  job 1"
     assert text[3:] == ["⑂ +2 more"]
+
+
+def test_a_message_written_a_block_at_a_time_counts_its_output_once(tmp_path: Path) -> None:
+    # Claude Code writes one record per content block, each repeating the message's usage
+    folder = tmp_path / "sid" / "subagents"
+    meta(folder, "a1", "toolu_1")
+    said(folder, "a1", "Glob", message_id="msg_1")
+    said(folder, "a1", "Grep", message_id="msg_1")
+    said(folder, "a1", "Read", message_id="msg_2")
+    [sub] = SubAgents(folder).running({"toolu_1": "find locks"}, frozenset({"toolu_1"}))
+    assert (sub.output_tokens, sub.tool_calls) == (400, 3)

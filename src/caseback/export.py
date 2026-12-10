@@ -7,6 +7,7 @@ fields can appear without a version change.
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 from caseback.model import Session, Snapshot
@@ -31,6 +32,7 @@ def session_json(s: Session) -> dict[str, Any]:
         "entrypoint": s.entrypoint,
         "agent_version": s.version,
         "update_installed": s.update or None,  # a newer version, if one is installed
+        "read_only": s.read_only,  # in its agent's read-only mode
         "activity": None,
     }
     a = s.activity
@@ -63,8 +65,24 @@ def session_json(s: Session) -> dict[str, Any]:
     return d
 
 
+def dumps(value: Any, indent: int | None = None) -> str:
+    """JSON any reader takes: a number no JSON can hold (NaN, infinity: read from an
+    agent's file) is null."""
+    return json.dumps(_finite(value), indent=indent, allow_nan=False)
+
+
+def _finite(value: Any) -> Any:
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {k: _finite(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_finite(v) for v in value]
+    return value
+
+
 def snapshot_json(snap: Snapshot) -> str:
-    return json.dumps(snapshot_dict(snap), indent=2)
+    return dumps(snapshot_dict(snap), indent=2)
 
 
 def snapshot_dict(snap: Snapshot) -> dict[str, Any]:

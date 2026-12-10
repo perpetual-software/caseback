@@ -7,6 +7,7 @@ from dataclasses import replace
 
 from caseback.agents.base import Agent
 from caseback.agents.io import git_branch
+from caseback.agents.registry import LOAD_FAILED
 from caseback.model import Snapshot, sort_sessions
 
 
@@ -24,6 +25,8 @@ def gather(agents: Sequence[Agent], now: float, problems: dict[str, str] | None 
         watching=[a.name for a in agents],
         agent_ids=[a.id for a in agents],
         problems=dict(problems or {}),
+        # an adapter that failed to load can't say which of its sessions are running
+        unread=[k for k, why in (problems or {}).items() if why.startswith(LOAD_FAILED)],
     )
     for agent in agents:
         errors = []
@@ -31,6 +34,7 @@ def gather(agents: Sequence[Agent], now: float, problems: dict[str, str] | None 
             snap.sessions += agent.sessions(now)
         except Exception as exc:
             errors.append(f"couldn't read sessions: {exc}")
+            snap.unread.append(agent.id)
         try:
             limits = agent.usage_limits(now)
         except Exception as exc:

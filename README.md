@@ -8,9 +8,22 @@
 ![No dependencies](https://img.shields.io/badge/dependencies-none-6366F1)
 [![MIT licence](https://img.shields.io/badge/licence-MIT-6366F1)][licence]
 
-caseback shows every coding-agent session on your machine in one terminal view, live:
-which one needs you, what each is doing, and how full its context is. With tmux, it's also
-where you work from: jump into a session, come back, and start new ones from the same screen.
+caseback is where you run your coding agents from. It shows every Claude Code, Codex CLI and
+Antigravity CLI session on your machine in one live terminal view, takes you into whichever
+one needs you, and puts all your plans to work together: each task goes to the provider with
+the most usage left, and any session can get a second opinion from a different one.
+
+- **See everything.** Which session needs you and since when, what each is doing, how full
+  its context is, and how much of each plan's usage is left, with a warning when one will run
+  out before it resets ([what it shows](#what-it-shows)).
+- **Work from one screen.** With tmux, `Enter` puts a session beside caseback and you're in
+  it; `Ctrl-\` brings you back. Start, resume, restart and reopen sessions without leaving it
+  ([work from one screen](#work-from-one-screen-tmux)).
+- **Use every plan you pay for.** `caseback ask` and `a` start a task on the provider and
+  model with the most room right now, by rules you can read. `H` has a different provider
+  review a session's work, read-only. `caseback ask --wait` lets a script, or another agent,
+  use any provider as a sub-agent and get its reply
+  ([route tasks across providers](#route-tasks-across-providers)).
 
 > **Why "caseback"?** It's a watchmaking term. Most watches have a solid metal back, but
 > some have an *exhibition caseback*: a glass window that lets you watch the movement work.
@@ -20,10 +33,10 @@ It supports Claude Code, Codex CLI and Antigravity CLI out of the box. Each agen
 adapter, so others can be added without changing the rest of caseback
 ([supported agents](#supported-agents)).
 
-![caseback in tmux with six coding-agent sessions; two need you, the longest wait first. Enter opens the one with a plan to approve beside caseback, where the plan is approved and it gets back to work. Ctrl-\\ returns to caseback, with that session still selected. n browses folders, asks which model and what name, and starts the new session beside caseback. X, then y, closes a finished session and its card goes.][demo]
+![caseback in tmux with six sessions from Claude Code, Codex CLI and Antigravity CLI, and each one's usage limits; two need you, a Claude Code plan to approve and a Codex command to allow, the longest wait first. Enter opens the one with a plan to approve beside caseback, where the plan is approved and it gets back to work. Ctrl-\\ returns to caseback, with that session still selected. n browses folders, asks which model and what name, and starts the new session beside caseback. H on a finished Claude Code session asks another provider for a second opinion: caseback picks Codex CLI, which has more of its usage left than Antigravity CLI, starts it read-only beside caseback, and the reviewer's card says which session it's reviewing.][demo]
 
 <sub>The caseback pane is the real live view on `caseback --demo`'s made-up sessions; the
-session beside it and the tmux window around it are mocked up for the recording. See
+sessions beside it and the tmux window around it are mocked up for the recording. See
 [Work from one screen](#work-from-one-screen-tmux).</sub>
 
 ## Why
@@ -32,6 +45,11 @@ If you run several agent sessions at once, you spend a lot of time cycling throu
 terminals to find the one waiting on a permission prompt, or the one that finished an hour
 ago. caseback puts them side by side and sorts them so the sessions that need you come first,
 and with tmux, `Enter` takes you straight to one.
+
+If you pay for more than one agent, each plan runs out on its own schedule: one hits its
+limit mid-week while another has room to spare, and each agent only ever checks its own
+work. caseback reads every plan's usage, so it can share the work out: the next task goes
+where there's room, and a second opinion comes from a different provider's models.
 
 ## What it shows
 
@@ -49,7 +67,8 @@ and with tmux, `Enter` takes you straight to one.
   saw your sessions running, the footer says how many a restart ended, and `u` opens each
   one again in a tmux window of its own, in the same conversation. A session you closed
   yourself, with the machine and tmux carrying on, isn't offered. They are offered for
-  three days.
+  three days. One that was read-only (Claude Code in plan mode, say) comes back read-only;
+  one whose agent can't say how to reopen it that way isn't reopened, and stays offered.
 
 For each session:
 
@@ -83,7 +102,8 @@ For each session:
   or conversation title. Missing details are omitted.
 - **Work done.** Tool calls by type, files edited, turns, and tokens. Failed commands are in
   the details (`Space`).
-- **Where.** The folder, git branch, model and permission mode.
+- **Where.** The folder, git branch, model and permission mode, and *read-only* if it was
+  started in its agent's read-only mode, where it asks before changing anything.
 
 Across all sessions, the header shows totals and, optionally,
 [your plan's usage limits](#plan-usage-limits). When more than one agent is running, each
@@ -169,6 +189,8 @@ caseback --once               # print one snapshot and exit
 caseback --json               # print one snapshot as JSON, for scripts
 caseback --watch              # the same, then a JSON line for each change
 caseback wait                 # wait until a session needs you or finishes
+caseback route --role review  # which provider and model would take a review right now
+caseback ask "Add tests"      # start a session on the best provider, with this prompt
 caseback --compact            # start with compact 3-line cards
 caseback --no-animation       # no spinners; redraw only for changes, keys, once a minute
 caseback --no-usage-commands  # don't run agents' usage-limit commands
@@ -186,8 +208,10 @@ window of its own and takes your terminal there ([why](#work-from-one-screen-tmu
 | `Space`         | Show details: what's uncommitted, edited files, recent activity |
 | `c`             | Toggle compact 3-line cards                                 |
 | `/`             | Filter sessions by title, folder, branch, agent, model, status, or what it's doing |
-| `Esc`           | Close details, filter or help; in `n` and `r`, go back a step or cancel |
+| `Esc`           | Close details, filter or help; in `n` and `r`, go back a step or cancel; in `a` and `H`, cancel |
 | `n`             | Start a new session: folder, agent, model, name (tmux)      |
+| `a`             | Ask with the best provider and model right now, routed by usage and role (tmux) |
+| `H`             | Second opinion / handoff on the selected session, routed to a different provider (tmux) |
 | `r`             | Pick up a past conversation (tmux)                          |
 | `o`             | Open the session's folder                                   |
 | `x`             | Clear every *done* mark                                     |
@@ -269,10 +293,13 @@ you, because whatever it asked is lost, and if it is *watching*: the command it 
 stops, and doesn't start again until you ask the session to. That way, a session that is
 always watching something can still be restarted. Only the conversation comes back, in the permission mode it was in (for Claude
 Code; except bypassing permissions, which you turn on again yourself) or on the model it was
-on (for Codex): other options it was started with aren't passed again. If the pane runs your own shell rather than the
+on (for Codex), and read-only if it ran read-only (Codex's read-only sandbox, agy's plan
+mode): other options it was started with aren't passed again. If the pane runs your own shell rather than the
 session alone, caseback leaves it and opens the session in a new tmux window instead.
 
-**Nothing is closed** unless you close it with `X` or `D`, or restart it with `R`. Sessions keep running when you leave
+**Nothing is closed** unless you close it with `X` or `D`, or restart it with `R`, apart from
+the session `caseback ask --wait` started, which it closes once it has its reply (not with
+`--keep`). Sessions keep running when you leave
 them, when caseback moves them
 out of the way (each goes to a tmux window of its own, named after it), and when you quit
 caseback (its window is then named after the session left in it).
@@ -288,6 +315,94 @@ back. A session you start opens in a tmux window of its own, the same way.
 **About `Ctrl-\`.** Claude Code leaves this key alone. caseback binds it in tmux only while it
 runs, only for the terminal you use caseback from, and never if you've bound it yourself; in
 any other terminal the key does what it always did.
+
+## Route tasks across providers
+
+caseback already knows how much of each provider's plan is left and how fast it's going, so
+it can decide where work goes. It starts each task on the provider and model with the most
+room, keeps reviews and exploration read-only, sends a second opinion to a different
+provider from the one that did the work, and lets an agent hand a task to another provider
+and wait for the answer. The choice follows rules you can read below, with no network
+calls, API keys or model doing the choosing. Claude Code shares its usage only through its
+status line, so [set that up](#plan-usage-limits) first, or caseback counts its usage as
+unknown.
+
+```sh
+caseback route --role review                              # which would take it, and why
+caseback ask --role code "Add pagination to the API"      # start it in a tmux window
+caseback ask --role review --other-than claude --wait \
+  --from claude:abc123 "Review the uncommitted diff"      # a sub-agent: wait for its reply
+```
+
+**In the live view (tmux).** `a` opens a box to type a prompt for the selected session's
+folder (or the one caseback started in). `Tab` goes through the roles: `default`, `code`,
+`review`, `explore`, `plan`, then any of your own; `review`, `explore` and `plan` start
+read-only, and the box says so. Read-only is the agent's own mode for it: Claude Code's plan
+mode, Codex's read-only sandbox, agy's plan mode. Each asks you before it changes anything
+(to approve its plan, leave its sandbox or write a file) rather than being unable to, so
+it's as safe as your answer. The box shows which provider would take it and the others
+in order: `↑` `↓` (or `Ctrl-N` `Ctrl-P`) picks another. `Enter` starts it beside caseback,
+and you're in it; `Esc` cancels. `Backspace`, `Ctrl-W` and `Ctrl-U` edit what you typed, and
+a pasted line break becomes a space. `H` does the same for the selected session, on the
+`review` role, with any provider but its own, and starts with a prompt that names the
+session's uncommitted changes (if you've opened its details with `Space`) or its recap. The
+new session's card says whose it is (`← review for …`), and the session it's for lists it.
+
+**`caseback ask`** starts the session in a tmux window in the background (starting tmux if
+it isn't running) and prints which pane; `Enter` on it in caseback jumps in. With `--wait`,
+it acts as a sub-agent for a script or another agent: it waits until the session finishes its
+turn, prints the session's last reply, and closes the session (its conversation stays
+saved, for `r`; `--keep` leaves it open). If the session stops to ask you something, `ask`
+says so on stderr and waits; jump in from caseback to answer. An agent's first session in a
+folder may first ask whether to trust it, before caseback can see the session: `ask` says
+so if one hasn't started on the prompt after 20 seconds. A turn that ends without a reply
+(you declined what it asked, say) exits 1. One that stops to have its plan
+approved counts as finished, and the plan is its reply. `--timeout` (default 1200 seconds)
+gives up, leaving the session running. A prompt can be up to 120 KB (`-` reads it from
+stdin); a larger one is refused, never cut short.
+
+**Options**, for both `route` and `ask`: `--role`, `--cwd`, `-a` (use this agent only),
+`--model` (and so its agent: `opus` is Claude Code's), `--other-than` (never this agent;
+repeat it, or separate with commas), `--read-only` or `--no-read-only` (instead of what the
+role says), and `--json`. `ask --dry-run` shows the pick and the command it would run, and
+starts nothing. A role, agent or model caseback doesn't know is refused, rather than guessed
+at.
+
+**Exit codes.** 0 when it worked, 1 when no provider can take it (or no reply came),
+2 for a request that can't be right, 124 when `--timeout` passes first, 130 when you
+interrupt it. `route --json` and `ask --json` print the decision or the result, each with
+its own `schema_version`.
+
+**How the pick is made.** Each provider that can take the task scores the room left in its
+tightest usage window (100 minus the percentage used; 50 if its usage is unknown), plus 20
+for the role's first choice, 14, 8 and 2 for the next. It loses 30 when that window is at or
+above `high_usage_percent` (80), and 25 when, at its current pace, a limit would run out
+before it resets. One whose limit has run out is skipped. Usage is as of the agent's last
+report, made only while it runs; one over 15 minutes old says how old (`as of 3h00m ago`),
+since it may be higher by now. Providers that can't take a prompt
+or a read-only start, or aren't installed, are left out, and the reason says why. When an
+idle session in the same folder still has a warm prompt cache, `route` mentions it, so you
+can carry on there instead; it doesn't change the pick.
+
+**Config** (optional). caseback reads `~/.config/caseback/config.toml` (or
+`$XDG_CONFIG_HOME/caseback/config.toml`), and never writes it. The live view reads it when it
+starts. Anything it can't use is ignored, and `route`, `ask` and the live view say what and
+why.
+
+```toml
+[routing]
+high_usage_percent = 80   # a window this full counts against its provider
+show_warm_session = true  # mention a warm idle session in the same folder
+default_order = ["claude", "codex", "antigravity"]   # for agents a role doesn't list
+
+[roles.review]            # a built-in role, or one of your own (lowercase)
+candidates = ["codex", { agent = "claude", model = "opus" }]
+read_only = true
+```
+
+A role's `candidates` are its order of preference, not a limit: other installed agents come
+after them, in `default_order`. Giving a built-in role just `read_only` keeps its
+candidates.
 
 ## Plan usage limits
 
@@ -381,19 +496,27 @@ background server), then read the conversation's own files: Codex's rollout file
   context window size, and in `prompt-cache/` holding when its cache goes cold (each removed
   once it hasn't changed for a month). The live view keeps its
   *done* marks in `~/.cache/caseback/live/done.json`, and the sessions it saw running
-  (agent, conversation id, folder and title, for `u`) in `running.json` beside it.
+  (agent, conversation id, folder, title and whether it was read-only, for `u`) in
+  `running.json` beside it. A prompt for `a`, `H` or `caseback ask` too long to give tmux in
+  one line is written to a file only you can read in `~/.cache/caseback/ask/`; the session's
+  shell deletes it once read, and caseback deletes any left unread (tmux didn't start the
+  session) once over an hour old, the next time it writes one. All of these honour
+  `$XDG_CACHE_HOME`. `config.toml` is read, never written.
 - **No credentials.** Claude Code keeps credentials in `*.key` files next to the session
   files. caseback never opens them.
 - **Runs agents' usage commands when needed**, such as `agy usage` for Antigravity CLI's
   limits: only while that agent is running, at most once every 5 minutes, and never with
   `--no-usage-commands`. It writes its answer to `~/.cache/caseback/antigravity/usage.json`.
-  When you pick Antigravity CLI in `n`, it runs `agy models` once (in the background, kept
-  for 15 minutes) to list the models you can start on. Codex's list is read from its own
+  When you pick Antigravity CLI in `n`, or give `route` or `ask` a `--model`, it runs
+  `agy models` once (in the background, kept for 15 minutes) to list the models you can
+  start on. Codex's list is read from its own
   `models_cache.json`.
-- **Never types into a session.** caseback starts a session only when you press `n`, `r` or
-  `R`, by running the agent's own command (such as `claude --model=opus`, or
-  `claude --resume <id>`) in a tmux pane. A model name read from an agent's files goes into
-  that command only if it looks like one.
+- **Never types into a session.** caseback starts a session only when you press `n`, `r`,
+  `R`, `u`, `a` or `H`, or run `caseback ask`, by running the agent's own command (such as
+  `claude --model=opus`, `claude --resume <id>` or `claude -- "<your prompt>"`) in a tmux
+  pane. A prompt goes to the agent on its command line, so, like any program's arguments,
+  other users of the machine can see it with `ps`. A model name read from an agent's files
+  goes into that command only if it looks like one.
 - **Ends a session only when you ask.** `X`, then `y`, asks the session's process to stop
   (SIGTERM, the polite way to ask a program to quit). First caseback checks the process is still that
   session's: the agent's own program, started when the session did. Claude Code sessions
@@ -401,12 +524,18 @@ background server), then read the conversation's own files: Codex's rollout file
   saved, so `r` picks it up again. If caseback opened the session's tmux pane, the pane
   closes too. `R`, then `y`, does the same and then runs the agent's resume command in that
   pane (keeping it open with tmux's `remain-on-exit` until then), or in a new tmux window if
-  your own shell runs in the pane.
+  your own shell runs in the pane. `D`, then `y`, does the same for each idle session you've
+  seen. `caseback ask --wait` ends the session it started the same way, once it has replied,
+  after checking it is still the process in the pane it started (not with `--keep`, and not
+  when it times out).
 - **Checks which version is installed** by looking at the agent's program on your `PATH`
   (where `claude` or `codex` links to, or when `agy` last changed). It never runs it to ask.
 - **Other programs it runs.** `ps`, to find which terminal each session runs in, which
-  `agy` and `codex` processes (Codex's background server included) are running, and that a
-  process is still the session's before ending it; `lsof`, only
+  `agy` and `codex` processes (Codex's background server included) are running, that a
+  process is still the session's before ending it, when a Claude Code session's process
+  started (once a minute, so a session file left by a crash, whose process id another
+  program now has, isn't taken for a running session), and, for `R` on a Claude Code
+  session with no conversation yet, which permission mode it was started in; `lsof`, only
   while one of those runs and not on Linux (which has `/proc`), to find each one's folder and
   the conversations whose lock files it holds open (caseback never takes those locks itself); `open` (or `xdg-open`) when you press
   `o`; `ps` again when you press `D`, for the memory of the sessions it would close; `git`, only while a session's details are open, at most every 15 seconds, to read
@@ -414,13 +543,20 @@ background server), then read the conversation's own files: Codex's rollout file
   `git ls-files --others --exclude-standard`, told not to take git's optional locks or run
   anything git settings could add: external diff tools, text conversion, a file-system
   monitor, a pager, or a filter's clean command, such as Git LFS's; `git config` lists the
-  filters to switch off); and `tmux`.
+  filters to switch off); `ps` again while `caseback ask --wait` waits, to check the session
+  it finds is the one it started; and `tmux`. A session given a staged prompt has its shell
+  read and delete the file (`cat`, `printf`, `rm`).
 - **tmux, when you use it.** caseback asks tmux to move, zoom, swap and open panes; to start
   a server if none is running when you start a session; to attach your terminal and, with
   `--here` or when you quit, detach it again; to open a window for caseback itself; to name
   the windows it moves sessions into; and to restart a session in its own pane
   (`respawn-pane`, only once the session has ended there) or an older caseback as the new
-  one. It marks its own pane (a `@caseback` pane option holding its version, and
+  one. `caseback ask` starts its session in a background window (`new-window -d`, or a new
+  detached tmux session if there's none). A session started with `a`, `H` or `caseback ask`
+  is marked with its role (`@caseback-role`), and one started for another session with that
+  session's key (`@caseback-parent`); only a valid role name or session key is ever set.
+  Folders are passed so that tmux takes them as they are (a `#` in one is never a format).
+  It marks its own pane (a `@caseback` pane option holding its version, and
   `@caseback-outside` when it brought your terminal into tmux) so it can find itself again, binds `Ctrl-\` while it runs inside tmux, and shows short
   messages on tmux's status line. Messages and window names are sent as plain text, so a
   session's title can't run tmux commands or restyle the status line.

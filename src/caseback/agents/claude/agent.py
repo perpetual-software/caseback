@@ -9,7 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from caseback.agents import process
-from caseback.agents.base import Agent, AgentOptions, Command
+from caseback.agents.base import Agent, AgentOptions, Command, clean_prompt
 from caseback.agents.claude import history, limits, statusline
 from caseback.agents.claude.sessions import AGENT_ID, AGENT_NAME, SessionReader, config_dir
 from caseback.agents.process import pid_alive
@@ -65,6 +65,8 @@ class ClaudeCode(Agent):
     env = ("CLAUDE_CONFIG_DIR",)
     chooses_model = True
     names_sessions = True  # --name: Claude Code shows it, and keeps it on resume
+    accepts_prompt = True
+    supports_read_only = True
 
     def __init__(
         self,
@@ -75,6 +77,7 @@ class ClaudeCode(Agent):
         limits_file: Path | None = None,
         end: Callable[..., str | None] = process.end,
         program: Callable[[str], Path | None] | None = None,
+        ps: Callable[[list[str]], str] = process.run_ps,
     ) -> None:
         super().__init__(options)
         self.root = root or config_dir()
@@ -82,6 +85,7 @@ class ClaudeCode(Agent):
         self._reader = SessionReader(self.root, self.options, is_alive)
         self._end = end
         self._program = program or process.program_path
+        self._ps = ps
         self._installed = ("", 0.0)  # the version on PATH, and when it was looked up
 
     def available(self) -> bool:
@@ -117,13 +121,29 @@ class ClaudeCode(Agent):
     def start_command(self, cwd: str) -> list[str] | None:
         return ["claude"]
 
-    def start_with(self, cwd: str, *, model: str = "", name: str = "") -> list[str] | None:
+    def start_with(
+        self,
+        cwd: str,
+        *,
+        model: str = "",
+        name: str = "",
+        prompt: str = "",
+        read_only: bool = False,
+    ) -> list[str] | None:
         command = ["claude"]
         if model:
             command.append(f"--model={model}")
         if name:
             command.append(f"--name={name}")
+        if read_only:
+            command.append("--permission-mode=plan")
+        cleaned = clean_prompt(prompt)
+        if cleaned:
+            command += ["--", cleaned]
         return command
+
+    def read_only_args(self) -> list[str]:
+        return ["--permission-mode", "plan"]
 
     def models(self) -> list[ModelOption]:
         return list(MODEL_ALIASES)
@@ -134,12 +154,29 @@ class ClaudeCode(Agent):
         return ["claude", "--resume", conversation.session_id]
 
     def restart_command(self, session: Session) -> list[str] | None:
-        """Resume it, in the permission mode it was in (switched to with Shift-Tab, say)."""
+        """Resume it, in the permission mode it was in (switched to with Shift-Tab, say).
+        One with no conversation yet has written no mode down: it's read from how it was
+        started, so one started in plan mode comes back in it."""
         command = super().restart_command(session)
         mode = session.activity.permission_mode if session.activity else ""
-        if command and mode in KEPT_MODES and command[1:2] == ["--resume"]:
+        if not mode and command == ["claude"] and session.pid > 0:
+            mode = self._started_mode(session.pid)
+        if command and mode in KEPT_MODES:
             command += ["--permission-mode", mode]
         return command
+
+    def _started_mode(self, pid: int) -> str:
+        """`--permission-mode` from the command line `pid` was started with, if given
+        before any prompt (`ps` splits arguments at spaces, so a prompt's words aren't read)."""
+        words = self._ps(["ps", "-o", "args=", "-p", str(pid)]).split()
+        for i, word in enumerate(words[1:], start=1):
+            if word == "--":
+                break
+            if word.startswith("--permission-mode="):
+                return word.split("=", 1)[1]
+            if word == "--permission-mode" and i + 1 < len(words):
+                return words[i + 1]
+        return ""
 
     def close(self, session: Session) -> str | None:
         # only sessions run in a terminal: an app's (the desktop app, an IDE) are its own

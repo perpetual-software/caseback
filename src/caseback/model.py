@@ -11,6 +11,7 @@ leave them out.
 
 from __future__ import annotations
 
+import re
 from collections import Counter, deque
 from collections.abc import Collection
 from dataclasses import dataclass, field
@@ -18,6 +19,7 @@ from enum import StrEnum
 from typing import Literal
 
 RECENT_EVENTS = 12
+MAX_RESPONSE_CHARS = 65_536
 
 EventKind = Literal["prompt", "tool", "said", "error", "compact"]
 
@@ -100,6 +102,8 @@ class Activity:
     last_prompt: str = ""
     last_prompt_at: float = 0.0
     last_action: str = ""
+    last_response: str = ""  # full text of the agent's most recent reply, bounded
+    last_error: str = ""  # synthetic/API error on the latest turn, if any
     last_written: float = 0.0  # when the agent last wrote anything for this session
     waiting_on: str = ""  # the call or question the session is waiting on, if known
     agents_running: int = 0  # sub-agents working for this session, including background ones
@@ -127,6 +131,13 @@ class Activity:
             tool_calls=self.tools.total(),
             last_action=self.last_action,
         )
+
+    def set_response(self, text: str) -> None:
+        """Record the agent's latest reply text, bounded to `MAX_RESPONSE_CHARS`."""
+        stripped = text.strip()
+        if stripped:
+            self.last_response = stripped[:MAX_RESPONSE_CHARS]
+            self.last_error = ""
 
     def failed(self, at: float, call: str = "") -> None:
         """Count a failed call; `call` says which ("Bash: make test"), if known."""
@@ -194,6 +205,11 @@ class Session:
     update: str = ""
     title: str = ""
     waiting_for: WaitReason | None = None  # set when `status` is WAITING and the reason is known
+    # started in the agent's read-only mode (Codex's read-only sandbox, agy's plan mode),
+    # as caseback ask, a and H start them: a restart brings it back the same way
+    # in its agent's read-only mode (plan mode, a read-only sandbox): it asks before changing
+    # anything
+    read_only: bool = False
     activity: Activity | None = None
 
     @property
@@ -240,6 +256,43 @@ class LimitWindow:
     resets_at: float = 0.0  # epoch seconds; 0 if unknown
 
 
+WINDOW_LENGTH = re.compile(r"(?:^|\s)(\d*)(m|h|d|w|week)$")
+UNIT_SECONDS = {"m": 60, "h": 3600, "d": 86400, "w": 7 * 86400, "week": 7 * 86400}
+PACE_FROM = 0.1  # how much of a window must have gone before its pace says anything
+PACE_USED = 50.0  # how much must be used before a forecast is worth showing
+PACE_MARGIN = 0.1  # how far before the reset, as part of the window, running out must be
+
+
+def window_length(label: str) -> float:
+    """A window's length from its label (`5h`, `week`, `gemini 5h`); 0 if it doesn't say."""
+    found = WINDOW_LENGTH.search(label)
+    if not found:
+        return 0.0
+    count = int(found[1]) if found[1] else (1 if found[2] == "week" else 0)
+    return float(count * UNIT_SECONDS[found[2]])
+
+
+# Usage figures older than this say how old they are: an agent reports them only while it
+# runs, and within a window usage only goes up, so an old figure flatters it.
+STALE_LIMITS = 15 * 60
+
+
+def runs_out_at(w: LimitWindow, captured_at: float, now: float) -> float:
+    """When the window runs out if use goes on at its average pace since the window began,
+    if that is well before it resets and half of it is used; else 0. Only from the agent's
+    own percentage: how much of the window it has used, against how much of the window had
+    gone when it said so."""
+    length = window_length(w.label)
+    if not length or not w.resets_at or w.resets_at <= now or not 0 < w.used_percent < 100:
+        return 0.0
+    started = w.resets_at - length
+    gone = captured_at - started
+    if gone < PACE_FROM * length or w.used_percent < PACE_USED:
+        return 0.0
+    at = started + gone * 100 / w.used_percent
+    return at if now < at < w.resets_at - PACE_MARGIN * length else 0.0
+
+
 @dataclass(frozen=True)
 class UsageLimits:
     """An agent's account-wide usage limits, as last reported."""
@@ -262,6 +315,7 @@ class Snapshot:
     watching: list[str] = field(default_factory=list)  # names of the agents being read
     agent_ids: list[str] = field(default_factory=list)  # their ids, in the same order
     problems: dict[str, str] = field(default_factory=dict)  # agent name -> what went wrong
+    unread: list[str] = field(default_factory=list)  # ids of agents whose sessions() failed
 
     @property
     def watching_agents(self) -> list[tuple[str, str]]:

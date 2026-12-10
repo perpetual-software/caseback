@@ -84,3 +84,10 @@ def test_paths() -> None:
     assert short_home("/home/anabel/x", "/home/ana") == "/home/anabel/x"
     assert short_file("/w/app/src/deep/mod.py", "/w/app", "/home/ana") == "src/…/mod.py"
     assert short_file("/w/app/README.md", "/w/app", "/home/ana") == "README.md"
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -1.0, 0.0])
+def test_a_duration_that_isnt_one_is_a_dash(bad: float) -> None:
+    from caseback.ui.text import duration
+
+    assert duration(bad) == "-"

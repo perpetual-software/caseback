@@ -162,9 +162,25 @@ def test_nothing_is_saved_from_a_snapshot_an_agent_couldnt_be_read_for(
     view, _ = reopening_view(tmp_path, monkeypatch)
     view.refresh(NOW)
     before = view.saved
-    view.snapshot = replace(view.snapshot, sessions=[], problems={"Claude Code": "broke"})
+    view.snapshot = replace(
+        view.snapshot, sessions=[], problems={"Claude Code": "broke"}, unread=["claude"]
+    )
     view.keep_running(NOW + restore.SAVE_EVERY_SECONDS)
     assert view.saved == before
+
+
+def test_a_problem_that_isnt_reading_sessions_doesnt_stop_keeping_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # an agent that didn't load (`-a typo`), or limits it couldn't read: sessions still count
+    view, _ = reopening_view(tmp_path, monkeypatch)
+    view.refresh(NOW)
+    view.snapshot = replace(view.snapshot, problems={"typo": "no such agent"})
+    kept = {k.session_id for k in view.saved.running}
+    gone = next(s for s in view.sessions if s.session_id in kept)
+    view.snapshot = replace(view.snapshot, sessions=[s for s in view.sessions if s is not gone])
+    view.keep_running(NOW + restore.SAVE_EVERY_SECONDS)
+    assert gone.session_id not in {k.session_id for k in view.saved.running}
 
 
 def test_long_shutdown_keeps_valid_recovery_candidates_and_loss_expiry_is_per_session() -> None:
@@ -342,3 +358,68 @@ def test_overlapping_filtered_dashboard_saves_serialize_and_keep_both_agents(
     assert {k.agent for k in saved.running} == {"claude", "codex"}
     assert saved.running_at["claude:11111111-1111-1111-1111-111111111111"] == NOW
     assert saved.running_at["codex:22222222-2222-2222-2222-222222222222"] == NOW + 5
+
+
+def test_a_read_only_session_is_kept_read_only(tmp_path: Path) -> None:
+    path = tmp_path / "running.json"
+    locked = replace(B, read_only=True)
+    restore.save(path, Saved(NOW, (A, locked)))
+    assert restore.load(path).running == (A, locked)
+
+
+@pytest.mark.parametrize(
+    ("agent", "kept", "extra"),
+    [
+        ("claude", A, ["--permission-mode", "plan"]),
+        ("codex", B, ["--sandbox=read-only"]),
+        ("antigravity", replace(B, agent="antigravity"), ["--mode=plan"]),
+    ],
+)
+def test_u_reopens_a_read_only_session_read_only(agent: str, kept: Kept, extra: list[str]) -> None:
+    from caseback.agents.antigravity import AntigravityCLI
+    from caseback.agents.claude import ClaudeCode
+    from caseback.agents.codex import CodexCLI
+    from caseback.cli import reopen_command
+
+    adapter = {"claude": ClaudeCode, "codex": CodexCLI, "antigravity": AntigravityCLI}[agent]()
+    plain = reopen_command(adapter, kept)
+    assert plain is not None
+    locked = reopen_command(adapter, replace(kept, read_only=True))
+    assert locked is not None
+    assert locked[0] == [*plain[0], *extra]
+
+
+def test_u_wont_reopen_read_only_where_the_agent_cant_say_how() -> None:
+    from caseback.agents.claude import ClaudeCode
+    from caseback.cli import reopen_command
+
+    class NoReadOnly(ClaudeCode):
+        def read_only_args(self) -> list[str]:
+            return []
+
+    assert reopen_command(NoReadOnly(), A) is not None
+    assert reopen_command(NoReadOnly(), replace(A, read_only=True)) is None
+
+
+def test_sessions_running_read_only_are_kept_as_read_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from caseback.model import Activity
+
+    view, _ = reopening_view(tmp_path, monkeypatch)
+    view.refresh(NOW)
+    kept = [s for s in view.sessions if s.session_id in {k.session_id for k in view.saved.running}]
+    assert len(kept) >= 2
+    started, planning = kept[0], kept[1]
+    changed = [
+        replace(s, read_only=True)
+        if s is started
+        else replace(s, activity=replace(s.activity or Activity(), permission_mode="plan"))
+        if s is planning
+        else s
+        for s in view.sessions
+    ]
+    view.snapshot = replace(view.snapshot, sessions=changed)
+    view.keep_running(NOW + restore.SAVE_EVERY_SECONDS)
+    read_only = {k.session_id for k in view.saved.running if k.read_only}
+    assert read_only == {started.session_id, planning.session_id}

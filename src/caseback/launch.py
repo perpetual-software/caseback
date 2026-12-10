@@ -32,6 +32,8 @@ class Choice:
     fresh: bool = False  # a new session, which can be asked about before it starts
     model: str | None = None  # for a new session: None until asked, "" for the default
     name: str | None = None  # likewise its name
+    parent: str = ""  # parent session key, for cross-provider handoffs (H)
+    role: str = ""  # routing role tag, for tmux pane metadata
 
 
 @dataclass(frozen=True)
