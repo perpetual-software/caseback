@@ -24,7 +24,7 @@ from __future__ import annotations
 import contextlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -205,6 +205,16 @@ class Rollout:
                 parent = parent or spawn["thread_spawn"].get("parent_thread_id")
             source = kind
         git = p["git"] if isinstance(p.get("git"), dict) else {}
+        if self.meta.conversation_id:
+            # written again later (resumed by a newer Codex, say): the conversation is
+            # still the first one's, but the version and branch are now these
+            self.meta = replace(
+                self.meta,
+                version=_str(p.get("cli_version")) or self.meta.version,
+                branch=_str(git.get("branch")) or self.meta.branch,
+            )
+            self.activity.git_branch = self.meta.branch
+            return
         self.meta = Meta(
             conversation_id=_str(p.get("id")) or _str(p.get("session_id")),
             cwd=_str(p.get("cwd")),

@@ -227,7 +227,10 @@ class SessionReader:
         rollouts = {
             c: r for c in held if CONVERSATION_ID.fullmatch(c) and (r := self.rollout(c, now))
         }
-        roots = [c for c, r in rollouts.items() if not r.meta.parent]
+        roots = [
+            c for c, r in rollouts.items()
+            if not r.meta.parent and r.meta.source in INTERACTIVE_SOURCES
+        ]  # fmt: skip
         cid = roots[0] if roots else next((c for c in held if CONVERSATION_ID.fullmatch(c)), "")
         root = rollouts.get(cid)
         used.update(rollouts)

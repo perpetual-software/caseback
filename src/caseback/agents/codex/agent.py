@@ -77,6 +77,7 @@ class CodexCLI(Agent):
         find: Finder | None = None,
         end: Callable[..., str | None] | None = None,
         program: Callable[[str], Path | None] | None = None,
+        was_replaced: Callable[[str, float], bool] | None = None,
     ) -> None:
         super().__init__(options)
         self.root = root or default_root()
@@ -84,6 +85,7 @@ class CodexCLI(Agent):
         self._reader = SessionReader(self.root, options=self.options, **kwargs)
         self._end = end or process.end
         self._program = program or process.program_path
+        self._was_replaced = was_replaced or process.replaced_since
         self._installed = ("", 0.0)
 
     def available(self) -> bool:
@@ -96,7 +98,11 @@ class CodexCLI(Agent):
         found = self._reader.sessions(now)
         installed = self.installed()
         for s in found:
-            s.update = installed if s.alive and newer(installed, s.version) else ""
+            # a conversation's file names the Codex that wrote it, which a resume may not
+            # update: only a process started before Codex was replaced runs an older one
+            older = s.alive and newer(installed, s.version or "0.0")
+            replaced = older and self._was_replaced(COMMAND, s.started_at)
+            s.update = installed if replaced else ""
         return found
 
     def installed(self) -> str:

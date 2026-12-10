@@ -405,12 +405,35 @@ def test_a_session_on_an_older_codex_says_which_is_installed(
     codex.rollout(A, [meta(A)])
     codex.run(41, A)
     program = tmp_path / "Caskroom/codex/0.176.0/bin/codex"
+    replaced_since_start = [True]
     agent = CodexCLI(
         root=codex.root, find=lambda d: Found(list(codex.running), []),
         program=lambda name: program,
+        was_replaced=lambda name, started_at: replaced_since_start[0],
     )  # fmt: skip
     [s] = agent.sessions(NOW)
     assert s.update == "0.176.0"
+    # restarted since: its file still names the Codex that began it, but it runs the new one
+    replaced_since_start[0] = False
+    [s] = agent.sessions(NOW)
+    assert s.update == ""
+
+
+def test_a_conversation_resumed_by_a_newer_codex_keeps_its_identity(codex: FakeCodex) -> None:
+    again = meta(A, cwd="/work/app")
+    again["payload"].update(cli_version="0.176.0", git={"branch": "next"}, id=B)
+    codex.rollout(A, [meta(A), asked("first"), again])
+    codex.run(41, A)
+    s = one(codex)
+    assert (s.session_id, s.version, s.activity.git_branch) == (A, "0.176.0", "next")
+
+
+def test_a_held_internal_thread_isnt_taken_for_the_session(codex: FakeCodex) -> None:
+    internal = "01a25f4b-0000-7000-8000-0000000000f1"
+    codex.rollout(internal, [meta(internal, source={"internal": "guardian"})])
+    codex.rollout(A, [meta(A)])
+    codex.run(41, internal, A)
+    assert one(codex).session_id == A
 
 
 def test_lock_holders_are_found_with_lsof(tmp_path: Path) -> None:

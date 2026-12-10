@@ -259,3 +259,15 @@ def test_restarting_resumes_the_conversation_or_starts_afresh_without_one() -> N
     agent = ClaudeCode()
     assert agent.restart_command(s) == ["claude", "--resume", sid]
     assert agent.restart_command(replace(s, status=Status.NEW)) == ["claude"]
+    in_mode = replace(s, activity=Activity(permission_mode="auto"))
+    assert agent.restart_command(in_mode) == [
+        "claude",
+        "--resume",
+        sid,
+        "--permission-mode",
+        "auto",
+    ]
+    bypassing = replace(s, activity=Activity(permission_mode="bypassPermissions"))
+    assert agent.restart_command(bypassing) == ["claude", "--resume", sid]  # yours to turn on
+    odd = replace(s, activity=Activity(permission_mode="--dangerously-skip-permissions"))
+    assert agent.restart_command(odd) == ["claude", "--resume", sid]

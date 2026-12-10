@@ -16,6 +16,8 @@ from caseback.agents.process import pid_alive
 from caseback.model import Conversation, Session, UsageLimits
 
 TERMINAL_ENTRYPOINTS = frozenset({"cli", ""})  # "": older versions, all terminal ones
+# modes a restart carries over; bypassing permissions is left for you to turn on again
+KEPT_MODES = frozenset({"acceptEdits", "auto", "plan", "dontAsk"})
 VERSION = re.compile(r"^\d+(\.\d+)+$")
 INSTALLED_CHECK_SECONDS = 30  # how long to trust what was found installed
 
@@ -109,6 +111,14 @@ class ClaudeCode(Agent):
         if not history.SESSION_ID.fullmatch(conversation.session_id):
             return None
         return ["claude", "--resume", conversation.session_id]
+
+    def restart_command(self, session: Session) -> list[str] | None:
+        """Resume it, in the permission mode it was in (switched to with Shift-Tab, say)."""
+        command = super().restart_command(session)
+        mode = session.activity.permission_mode if session.activity else ""
+        if command and mode in KEPT_MODES and command[1:2] == ["--resume"]:
+            command += ["--permission-mode", mode]
+        return command
 
     def close(self, session: Session) -> str | None:
         # only sessions run in a terminal: an app's (the desktop app, an IDE) are its own

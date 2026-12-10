@@ -69,7 +69,7 @@ card says which agent it is.
 | Agent | Reads | Usage limits | Start and resume (`n`, `r`) |
 | ----- | ----- | ------------ | --------------------------- |
 | [Claude Code](https://code.claude.com) | `~/.claude` (or `$CLAUDE_CONFIG_DIR`) | 5-hour and weekly, [via the status line](#plan-usage-limits) | `claude`, `claude --resume` |
-| [Codex CLI](https://developers.openai.com/codex/cli) (`codex`) | `~/.codex` (or `$CODEX_HOME`) | 5-hour and weekly, [from its own files](#plan-usage-limits) | `codex`, `codex resume` |
+| [Codex CLI](https://learn.chatgpt.com/docs/codex/cli) (`codex`) | `~/.codex` (or `$CODEX_HOME`) | 5-hour and weekly, [from its own files](#plan-usage-limits) | `codex`, `codex resume` |
 | [Antigravity CLI](https://antigravity.google) (`agy`) | `~/.gemini/antigravity-cli` | 5-hour and weekly, [via `agy usage`](#plan-usage-limits) | `agy`, `agy --conversation` |
 
 With sessions from more than one agent on screen, each card names its agent on its top line,
@@ -210,8 +210,9 @@ the same conversation up again (`claude --resume <id>`), so you keep its history
 with no conversation yet just starts again). It does
 the same for a session that's up to date, to pick up changed settings. caseback won't restart
 a session while it's working, and says so if it is waiting for you, because whatever it asked
-is lost. Only the conversation comes back: options it was started with, such as
-`--permission-mode`, aren't passed again. If the pane runs your own shell rather than the
+is lost. Only the conversation comes back, in the permission mode it was in (for Claude
+Code; except bypassing permissions, which you turn on again yourself): other options it was
+started with aren't passed again. If the pane runs your own shell rather than the
 session alone, caseback leaves it and opens the session in a new tmux window instead.
 
 **Nothing is closed** unless you close it with `X` or restart it with `R`. Sessions keep running when you leave
