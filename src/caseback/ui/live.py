@@ -437,7 +437,8 @@ class LiveView:
     def _cant_restart(self, session: Session) -> str:
         """Why `session` can't be restarted now, or "" if it can."""
         a = session.activity
-        if session.status in WORKING or (a is not None and a.agents_running):
+        # watching is allowed (some sessions always are), with a warning in the question
+        if session.status is Status.BUSY or (a is not None and a.agents_running):
             return "it's working; restart it once it's done"
         if self.tmux is None or session.key not in self.tmux.panes:
             return "it isn't in a tmux pane; close it with X, then pick it up with r"
@@ -473,12 +474,20 @@ class LiveView:
         if self.action == "restart":
             update = clean(session.update)
             on = {"": "", "newer": " on the newer version"}.get(update, f" on {update}")
-            lost = " It is waiting for you: what it asked goes."
+            lost = {
+                Status.WAITING: " It is waiting for you: what it asked goes.",
+                Status.WATCHING: " It is watching: what it left running stops, and won't"
+                " start again unless you ask it to.",
+            }.get(session.status, "")
             return (
-                f"Restart {label}{on}?{lost if session.status is Status.WAITING else ''}"
+                f"Restart {label}{on}?{lost}"
                 "  y restarts it in the same conversation, any other key keeps it"
             )
-        warning = {Status.BUSY: " It is working.", Status.WAITING: " It is waiting for you."}
+        warning = {
+            Status.BUSY: " It is working.",
+            Status.WATCHING: " It is watching.",
+            Status.WAITING: " It is waiting for you.",
+        }
         return (
             f"Close {label}?{warning.get(session.status, '')}"
             "  y closes it (r brings it back), any other key keeps it"
@@ -971,7 +980,7 @@ class LiveView:
         panes = self.tmux.panes if self.tmux else {}
         updates = sum(
             1 for s in self.sessions
-            if s.alive and s.update and s.key in panes and s.status not in WORKING
+            if s.alive and s.update and s.key in panes and s.status is not Status.BUSY
         )  # fmt: skip
         if updates:  # ones R could restart now, before the usual keys
             update_line = f"↑ {updates} can update (R)   {narrow_help}"

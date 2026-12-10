@@ -233,8 +233,10 @@ session to be in tmux. `R`, then `y`, restarts it in its own pane: caseback clos
 the same conversation up again (`claude --resume <id>`, `codex resume <id>`), so you keep its
 history (one with no conversation yet just starts again). It does
 the same for a session that's up to date, to pick up changed settings. caseback won't restart
-a session while it's working, and says so if it is waiting for you, because whatever it asked
-is lost. Only the conversation comes back, in the permission mode it was in (for Claude
+a session while it's working or its sub-agents are. It says so if a session is waiting for
+you, because whatever it asked is lost, and if it is *watching*: the command it left running
+stops, and doesn't start again until you ask the session to. That way, a session that is
+always watching something can still be restarted. Only the conversation comes back, in the permission mode it was in (for Claude
 Code; except bypassing permissions, which you turn on again yourself) or on the model it was
 on (for Codex): other options it was started with aren't passed again. If the pane runs your own shell rather than the
 session alone, caseback leaves it and opens the session in a new tmux window instead.

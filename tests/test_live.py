@@ -1215,7 +1215,6 @@ def test_quitting_mid_restart_lets_its_pane_close_as_usual(tmp_path: Path) -> No
     ("change", "reason"),
     [
         ({"status": Status.BUSY}, "working"),
-        ({"status": Status.WATCHING}, "working"),
         ({"cwd": "/no/such/folder"}, "folder has gone"),
     ],
 )
@@ -1230,6 +1229,18 @@ def test_r_refuses_what_it_cant_restart(
     assert view.confirming is None
     assert reason in view.flash
     assert closed == []
+
+
+def test_r_restarts_a_watching_session_after_saying_its_watch_stops(tmp_path: Path) -> None:
+    """Some sessions always have a command running (a watch on a site, say), so they
+    never stop watching: R offers to restart them, saying what goes."""
+    view, closed, _ = restarting_view(tmp_path)
+    target = replace(idle(view), status=Status.WATCHING)
+    view.snapshot = swapped(view, target)
+    ask_restart(view, target.key)
+    assert "what it left running stops" in view.close_question()
+    press(view, "y")
+    assert closed == [target.key]
 
 
 def test_r_refuses_a_session_outside_tmux_or_with_its_agents_running(tmp_path: Path) -> None:
@@ -1288,7 +1299,7 @@ def test_the_footer_says_when_sessions_can_update(tmp_path: Path, terminal: None
     view.launcher = Launcher([], "/w", "/w")
     updated = [replace(s, update="2.1.341") for s in view.sessions]
     view.snapshot = replace(view.snapshot, sessions=updated)
-    restartable = [s for s in updated if s.status not in (Status.BUSY, Status.WATCHING)]
+    restartable = [s for s in updated if s.status is not Status.BUSY]
     assert f"↑ {len(restartable)} can update (R)" in view.footer(120, 0, 10)
     assert "q quit" in view.footer(120, 0, 10)  # the usual keys stay
 

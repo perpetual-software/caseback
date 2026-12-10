@@ -11,6 +11,10 @@ All notable changes to caseback are listed here. The format follows
 - Coming back to caseback from a session (`Ctrl-\`, a click, or `Ctrl-b d` with `--here`)
   keeps that session selected, rather than selecting the one that needs you most. The cards
   are still sorted afresh, whoever needs you most on top, and `g` goes there.
+- `R` restarts a *watching* session (one that has finished its turn but left a command
+  running), after saying that command stops and won't start again until you ask. A session
+  that always keeps a watch running could never be restarted before. A busy session, or
+  one whose sub-agents are working, is still refused.
 
 ### Fixed
 
