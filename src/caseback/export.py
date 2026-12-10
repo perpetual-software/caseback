@@ -42,6 +42,7 @@ def session_json(s: Session) -> dict[str, Any]:
             "context_tokens": a.context_tokens,
             "peak_context_tokens": a.peak_context_tokens,
             "context_window": a.context_window or None,
+            "compacts_at": a.compacts_at or None,
             "tokens": vars(a.tokens),
             "tools": dict(a.tools.most_common()),
             "errors": a.errors,

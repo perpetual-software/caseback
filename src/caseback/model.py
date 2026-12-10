@@ -71,6 +71,7 @@ class Activity:
     context_tokens: int = 0  # size of the most recent request
     peak_context_tokens: int = 0
     context_window: int = 0  # the model's window if the agent knows it; 0 = guess
+    compacts_at: int = 0  # where the agent compacts the context, short of the window; 0: unknown
     tokens: Tokens = field(default_factory=Tokens)
     tools: Counter[str] = field(default_factory=Counter)
     errors: int = 0

@@ -55,7 +55,9 @@ For each session:
   where caseback can find it: Codex CLI records it, and Claude Code reports it through
   caseback's [status line](#plan-usage-limits). Otherwise caseback guesses (1M for Gemini
   models or once a session is past 200k, else 200k). `--window` sets the size for every
-  session instead.
+  session instead. Claude Code compacts a conversation before its window is full (at 400k
+  on a 1M model, unless you set it otherwise); once the status line has shown where, the
+  gauge measures against that point, as Claude Code's own `/context` does.
 - **Activity.** Tool calls per minute over the last half hour, as a sparkline.
 - **The thread.** The last prompt, what the agent is doing right now, and its recap when a
   session goes quiet (Claude Code writes one).
@@ -275,7 +277,8 @@ in caseback, make caseback that command. In `~/.claude/settings.json`:
 ```
 
 Claude Code then shows a short status line (model, context used, and both limits), and
-caseback saves the limits, and each session's context window size, for the dashboard. This
+caseback saves the limits, and each session's context window size and where it compacts,
+for the dashboard. This
 replaces any status line you already have.
 
 Codex CLI writes its limits into each conversation's file with every reply, so caseback

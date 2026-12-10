@@ -18,6 +18,11 @@ All notable changes to caseback are listed here. The format follows
 
 ### Fixed
 
+- A Claude Code session's context gauge measures against where Claude Code compacts it
+  (400k on a 1M model by default), as `/context` and the status line do since Claude Code
+  2.1.336, rather than against the whole window: a gauge at 40% could mean compaction was
+  near. caseback works the point out from what the status line reports, once a session is
+  a fifth of the way there. `--json` has it as `compacts_at`.
 - `r` lists Codex conversations that Codex has compressed (`.jsonl.zst`, after a week
   untouched), when caseback runs on Python 3.14 or newer. Before, they dropped out of the
   list.

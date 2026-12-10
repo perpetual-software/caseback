@@ -145,6 +145,7 @@ class SessionReader:
             transcript.update(now, process_started=started)
             session.activity = activity = transcript.activity
             activity.context_window = windows.load(session.session_id)  # 0: not told
+            activity.compacts_at = windows.compacts_at(session.session_id)
             session.title = transcript.display_title
             tool = transcript.waiting_tool
             if session.status is Status.IDLE:

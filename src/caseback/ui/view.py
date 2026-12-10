@@ -130,11 +130,15 @@ def brand(text: str, painter: Painter) -> str:
 
 
 def window_for(activity: Activity, configured: int) -> int:
-    """The context window to measure against: the user's (--window), the agent's own
-    if it reports one (Codex CLI records it; Claude Code reports it through caseback's
-    status line), else a guess: Gemini models and anything past 200k get 1M, the rest 200k."""
+    """The context window to measure against: the user's (--window), where the agent
+    compacts it if that's known and sooner (as Claude Code's own `/context` measures), the
+    agent's own window if it reports one (Codex CLI records it; Claude Code reports it
+    through caseback's status line), else a guess: Gemini models and anything past 200k
+    get 1M, the rest 200k."""
     if configured > 0:
         return configured
+    if activity.compacts_at > 0:
+        return activity.compacts_at
     if activity.context_window > 0:
         return activity.context_window
     big = activity.peak_context_tokens > 200_000 or activity.model_id.lower().startswith("gemini")
