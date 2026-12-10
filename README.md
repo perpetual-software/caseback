@@ -50,9 +50,11 @@ For each session:
   whose sub-agents are still working in the background counts as busy, because the agent
   carries on by itself when they report back. One that has finished its turn but left a
   command running, such as a watch on CI, is *watching*: it wakes when the command reports.
-- **Context.** How full the context window is, as a gauge. Agents don't record the window's
-  size, so caseback guesses it (1M for Gemini models or past 200k, else 200k), unless Claude
-  Code's [status line](#plan-usage-limits) has told it the real one.
+- **Context.** How full the context window is, as a gauge, against the window's real size
+  where caseback can find it: Codex CLI records it, and Claude Code reports it through
+  caseback's [status line](#plan-usage-limits). Otherwise caseback guesses (1M for Gemini
+  models or once a session is past 200k, else 200k). `--window` sets the size for every
+  session instead.
 - **Activity.** Tool calls per minute over the last half hour, as a sparkline.
 - **The thread.** The last prompt, what the agent is doing right now, and its recap when a
   session goes quiet (Claude Code writes one).
