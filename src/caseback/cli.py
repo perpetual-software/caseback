@@ -278,6 +278,14 @@ def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
         except Exception as exc:  # a plugin's bug mustn't end the dashboard
             return f"its adapter failed: {exc}"
 
+    def restart(session: Session) -> tuple[list[str], tuple[str, ...]] | None:
+        agent = by_id.get(session.agent)
+        try:
+            command = agent.restart_command(session) if agent else None
+        except Exception:  # a plugin's bug mustn't end the dashboard
+            return None
+        return (command, agent.env) if agent and command else None
+
     LiveView(
         load,
         painter,
@@ -291,5 +299,6 @@ def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
         compact=args.compact,
         animate=animate,
         close=None if args.demo else close,  # demo sessions' pids aren't theirs
+        restart=None if args.demo else restart,
     ).run()
     return 0

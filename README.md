@@ -138,6 +138,7 @@ window of its own and takes your terminal there ([why](#work-from-one-screen-tmu
 | `o`             | Open the session's folder                                   |
 | `x`             | Clear every *done* mark                                     |
 | `X`             | Close the session, after asking (`r` brings it back)        |
+| `R`             | Restart the session in the same conversation, after asking: picks up an update (tmux) |
 | `g` `G`         | Go to the first or last session                             |
 | `PgUp` `PgDn`   | Move a screen of sessions at a time                         |
 | `?`             | Show all keyboard shortcuts                                 |
@@ -193,7 +194,18 @@ why.
 Starting a session from outside tmux moves caseback into tmux first, starting tmux if it
 isn't running. With no sessions running, caseback says how to start one.
 
-**Nothing is closed** unless you close it with `X`. Sessions keep running when you leave
+**Updates.** An agent updates itself, but the sessions already running keep the old
+version until they're restarted. A card marked `↑ 2.1.341` runs an older version than the
+one now installed (`↑ update` for Antigravity CLI, which doesn't say which version a session
+runs). `R`, then `y`, restarts it in its own pane: caseback closes it as `X` does, then picks
+the same conversation up again (`claude --resume <id>`), so you keep its history. It does
+the same for a session that's up to date, to pick up changed settings. caseback won't restart
+a session while it's working, and says so if it is waiting for you, because whatever it asked
+is lost. Only the conversation comes back: options it was started with, such as
+`--permission-mode`, aren't passed again. If the pane runs your own shell rather than the
+session alone, caseback leaves it and opens the session in a new tmux window instead.
+
+**Nothing is closed** unless you close it with `X` or restart it with `R`. Sessions keep running when you leave
 them, when caseback moves them
 out of the way (each goes to a tmux window of its own, named after it), and when you quit
 caseback (its window is then named after the session left in it).
@@ -277,7 +289,11 @@ long sessions.
   session's: the agent's own program, started when the session did. Claude Code sessions
   run by an app (the desktop app or an IDE) are left to that app. The conversation stays
   saved, so `r` picks it up again. If caseback opened the session's tmux pane, the pane
-  closes too.
+  closes too. `R`, then `y`, does the same and then runs the agent's resume command in that
+  pane (keeping it open with tmux's `remain-on-exit` until then), or in a new tmux window if
+  your own shell runs in the pane.
+- **Checks which version is installed** by looking at the agent's program on your `PATH`
+  (where `claude` links to, or when `agy` last changed). It never runs it to ask.
 - **Other programs it runs.** `ps`, to find which terminal each session runs in and which
   `agy` processes are running; `lsof`, only while `agy` runs and not on Linux (which has
   `/proc`), to find each one's folder and conversation; `open` (or `xdg-open`) when you press
@@ -285,7 +301,8 @@ long sessions.
 - **tmux, when you use it.** caseback asks tmux to move, zoom, swap and open panes; to start
   a server if none is running when you start a session; to attach your terminal and, with
   `--here`, detach it again; to open a window for caseback itself; and to name the windows it
-  moves sessions into. It marks its own pane (a `@caseback` pane option holding its version)
+  moves sessions into, and to restart a session in its own pane (`respawn-pane`, only once
+  the session has ended there). It marks its own pane (a `@caseback` pane option holding its version)
   so it can find itself again, binds `Ctrl-\` while it runs inside tmux, and shows short
   messages on tmux's status line. Messages and window names are sent as plain text, so a
   session's title can't run tmux commands or restyle the status line.

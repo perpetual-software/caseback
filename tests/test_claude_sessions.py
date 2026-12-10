@@ -7,6 +7,7 @@ import pytest
 
 from caseback.agents.base import AgentOptions
 from caseback.agents.claude import ClaudeCode
+from caseback.agents.claude.agent import installed_version, newer
 from caseback.agents.claude.sessions import config_dir, encode_cwd
 from caseback.agents.process import pid_alive
 from caseback.model import Status, WaitReason, sort_sessions
@@ -220,3 +221,56 @@ def test_closing_a_terminal_session_and_not_an_apps(fake_claude: FakeClaude) -> 
     assert why is not None
     assert "app" in why
     assert len(ended) == 1
+
+
+# ── a newer Claude Code installed ────────────────────────────────────────────
+def test_a_session_on_an_older_version_says_which_is_installed(
+    fake_claude: FakeClaude, tmp_path: Path
+) -> None:
+    versions = tmp_path / "share" / "claude" / "versions"
+    versions.mkdir(parents=True)
+    (versions / "2.1.10").write_text("")  # the native installer's layout
+    fake_claude.session(1, "old", "/w")  # 2.1.0
+    fake_claude.session(2, "new", "/w", version="2.1.10")
+    fake_claude.session(3, "app", "/w", entrypoint="claude-desktop")  # the app updates itself
+    fake_claude.session(4, "gone", "/w", alive=False)
+    agent = ClaudeCode(
+        AgentOptions(include_exited=True, include_desktop=True),
+        root=fake_claude.root, is_alive=fake_claude.is_alive,
+        program=lambda name: versions / "2.1.10",
+    )  # fmt: skip
+    found = {s.session_id: s.update for s in agent.sessions(NOW)}
+    assert found == {"old": "2.1.10", "new": "", "app": "", "gone": ""}
+
+
+@pytest.mark.parametrize(
+    ("layout", "found"),
+    [
+        ({"versions/2.1.341": ""}, "2.1.341"),
+        ({"versions/latest": ""}, ""),
+        ({"pkg/cli.js": "", "pkg/package.json": '{"name": "@anthropic-ai/claude-code", '
+          '"version": "2.1.7"}'}, "2.1.7"),
+        ({"pkg/cli.js": "", "pkg/package.json": '{"name": "other", "version": "9.0.0"}'}, ""),
+        ({"pkg/cli.js": "", "pkg/package.json": "not json"}, ""),
+        ({"pkg/cli.js": ""}, ""),
+    ],
+)  # fmt: skip
+def test_the_installed_version_is_read_from_how_claude_was_installed(
+    tmp_path: Path, layout: dict[str, str], found: str
+) -> None:
+    for name, text in layout.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    program = tmp_path / next(iter(layout))
+    assert installed_version(program) == found
+    assert installed_version(None) == ""
+
+
+@pytest.mark.parametrize(
+    ("installed", "running", "is_newer"),
+    [("2.1.341", "2.1.340", True), ("2.1.10", "2.1.9", True), ("2.1.340", "2.1.340", False),
+     ("2.1.339", "2.1.340", False), ("", "2.1.340", False), ("2.1.341", "", False),
+     ("2.2.0-beta", "2.1.0", False)],
+)  # fmt: skip
+def test_versions_compare_by_number(installed: str, running: str, is_newer: bool) -> None:
+    assert newer(installed, running) is is_newer

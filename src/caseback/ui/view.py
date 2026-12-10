@@ -207,6 +207,7 @@ def _compact_card_rows(s: Session, ctx: Context, colour: str) -> list[Row]:
             row += [("  ", ""), (f"{frac * 100:.0f}%", t.level(frac))]
         else:
             row += [("  ", ""), (f"ctx {tokens(a.context_tokens)}", t.TEXT)]
+    row += _update_segs(s)
     if s.key in ctx.untracked:
         row += [("  not in tmux", t.MUTED)]
     if s.status is Status.WAITING:
@@ -226,6 +227,13 @@ def _compact_card_rows(s: Session, ctx: Context, colour: str) -> list[Row]:
     return [row]
 
 
+def _update_segs(s: Session) -> list[Seg]:
+    """↑ 2.1.341: a newer version of the agent is installed; restarting (R) runs it."""
+    if not s.update:
+        return []
+    return [("  ↑ ", t.FILE), ("update" if s.update == "newer" else clean(s.update), t.FILE)]
+
+
 def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
     a = s.activity
     meta: list[Seg] = [(short_home(s.cwd, ctx.home), t.ACCENT)]
@@ -241,6 +249,7 @@ def _card_rows(s: Session, inner: int, ctx: Context, colour: str) -> list[Row]:
         meta += [("  not in tmux", t.MUTED)]
     if s.started_at:
         meta += [("  up ", t.MUTED), (duration(ctx.now - s.started_at), t.TEXT)]
+    meta += _update_segs(s)
     rows: list[Row] = [meta]
 
     if a is None:

@@ -117,6 +117,10 @@ class Session:
     name: str = ""
     entrypoint: str = ""  # how it was started, if not from a terminal (e.g. an IDE)
     version: str = ""  # the agent's version
+    # A newer version of the agent is installed than the one this session runs, so
+    # restarting it would update it: the newer version ("2.1.341"), "newer" if the
+    # adapter can't tell which, "" if none or unknown.
+    update: str = ""
     title: str = ""
     waiting_for: WaitReason | None = None  # set when `status` is WAITING and the reason is known
     activity: Activity | None = None

@@ -30,6 +30,7 @@ def session_json(s: Session) -> dict[str, Any]:
         "status_since": s.status_since,
         "entrypoint": s.entrypoint,
         "agent_version": s.version,
+        "update_installed": s.update or None,  # a newer version, if one is installed
         "activity": None,
     }
     a = s.activity

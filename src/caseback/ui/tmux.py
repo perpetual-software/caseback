@@ -50,7 +50,8 @@ BACK_KEY_NAME = "Ctrl-\\"
 WINDOW_NAME = "caseback"
 MARK = "@caseback"  # a pane option on the pane caseback runs in: its version
 CAME_FROM_OUTSIDE = "@caseback-outside"  # set when caseback took your terminal into tmux
-FAILED = shlex.quote("caseback: that ended with an error. Press Enter to close.")
+FAILED_TEXT = "caseback: that ended with an error. Press Enter to close."
+FAILED = shlex.quote(FAILED_TEXT)
 BASE_ENV = ("NO_COLOR", "FORCE_COLOR", "COLORTERM", "XDG_CACHE_HOME", "REDUCED_MOTION")
 SESSION_ID = re.compile(r"\$\d+")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -318,6 +319,51 @@ class Tmux:
         if len(parts) != 3 or not PANE_ID.fullmatch(parts[0]) or not SESSION_ID.fullmatch(parts[1]):
             return None
         return Pane(parts[0], parts[1], parts[2], "")
+
+    def keep_open(self, pane: str, keep: bool) -> bool:
+        """Keep `pane` open when what runs in it ends (for a restart), or stop keeping it."""
+        if not PANE_ID.fullmatch(pane):
+            return False
+        flag = ["remain-on-exit", "on"] if keep else ["-u", "remain-on-exit"]
+        return self.run(["set-option", "-p", "-t", pane, *flag]) is not None
+
+    def restart_in(self, pane: str, start: Start) -> bool:
+        """Run `start` in `pane`, whose session has ended, in its place.
+
+        Only if nothing else runs there: the pane is dead (kept open by
+        `keep_open`), or it is caseback's own wrapper waiting for Enter after the
+        session ended (caseback before 0.5 waited like that after a SIGTERM too).
+        A pane where your own shell runs is left alone: False.
+        """
+        if not PANE_ID.fullmatch(pane):
+            return False
+        state = self.run(
+            ["display-message", "-p", "-t", pane, "#{pane_dead}\t#{pane_start_command}"]
+        )
+        if state is None:
+            return False
+        dead, _, started = state.rstrip("\n").partition("\t")
+        if dead == "1":
+            kill: list[str] = []
+        elif started.startswith("sh -c ") and FAILED_TEXT in started:
+            kill = ["-k"]  # only its wrapper's `read` is left to end
+        else:
+            return False
+        made = self.run(
+            ["respawn-pane", *kill, "-t", pane, "-c", start.cwd,
+             *passed_env(start.env), "sh", "-c", start.line]
+        )  # fmt: skip
+        return made is not None
+
+    def start_hidden(self, start: Start, near: str) -> bool:
+        """Start a session in a new window of the tmux session pane `near` was in,
+        without switching anyone to it."""
+        session = self.layout[near].session if near in self.layout else latest_session(self.run)
+        where = ["new-window", "-d", "-t", f"{session}:"] if session else ["new-session", "-d"]
+        made = self.run(
+            [*where, "-c", start.cwd, *passed_env(start.env), "sh", "-c", start.line]
+        )  # fmt: skip
+        return made is not None
 
     def bind_back(self, client: str) -> bool:
         """Make Ctrl-\\ take `client` back to caseback, unless the key is already yours.

@@ -21,6 +21,7 @@ from caseback.ui.live import LiveView, Picker, read_keys
 from caseback.ui.text import Painter, width
 from caseback.ui.tmux import Pane, Start, Tmux
 from caseback.ui.view import Context, Frame, build
+from test_tmux import FakeServer
 
 from conftest import NOW
 
@@ -1025,3 +1026,179 @@ def test_a_refusal_is_said_and_nothing_is_tracked() -> None:
     press(view, "y")
     assert view.closing == {}
     assert "belongs to the app" in view.flash
+
+
+# ── restarting a session ─────────────────────────────────────────────────────
+def restarting_view(
+    tmp_path: Path, pane_state: str = "1\tsh -c x"
+) -> tuple[LiveView, list[str], FakeServer]:
+    """A view whose running sessions each have a tmux pane, in folders that exist."""
+    view, closed = closing_view()
+    view.restart = lambda s: (["true"], ("CLAUDE_CONFIG_DIR",))
+    ttys = {s.pid: f"/dev/ttys{100 + i}" for i, s in enumerate(view.sessions)}
+    server = FakeServer(
+        [f"%{i}\t$0\t@{i}\t{tty}\t0\tw" for i, tty in enumerate(ttys.values(), 1)],
+        pane_state=pane_state,
+    )
+    view.tmux = Tmux(
+        run=server, ttys=lambda pids: {p: ttys[p] for p in pids if p in ttys}, tty="/dev/ttys050"
+    )
+    here = [replace(s, cwd=str(tmp_path)) for s in view.sessions]
+    view._apply_snapshot(replace(view.snapshot, sessions=here))
+    return view, closed, server
+
+
+def ask_restart(view: LiveView, key: str) -> None:
+    view.selected = key
+    press(view, "R")
+    assert view.confirming == key
+    view.footer(100, 0, 10)
+
+
+def idle(view: LiveView) -> Session:
+    return next(s for s in view.sessions if s.status is Status.IDLE)
+
+
+def swapped(view: LiveView, new: Session) -> Snapshot:
+    """The view's snapshot with `new` in place of the session with its key."""
+    return replace(view.snapshot, sessions=[new if s.key == new.key else s for s in view.sessions])
+
+
+def test_r_restarts_a_session_in_its_own_pane(tmp_path: Path) -> None:
+    view, closed, server = restarting_view(tmp_path)
+    target = replace(idle(view), update="2.1.341")
+    view._apply_snapshot(swapped(view, target))
+    ask_restart(view, target.key)
+    assert view.close_question().startswith(f"Restart {target.label} on 2.1.341?")
+    press(view, "y")
+    assert closed == [target.key]
+    pane = view.tmux.panes[target.key].id if view.tmux else ""
+    assert ["set-option", "-p", "-t", pane, "remain-on-exit", "on"] in server.calls
+    assert view.flash.startswith("restarting")
+    assert "respawn-pane" not in server.commands()  # not until its process has gone
+
+    gone = [s for s in view.sessions if s.key != target.key]
+    view._apply_snapshot(replace(view.snapshot, sessions=gone))
+    [respawn] = [c for c in server.calls if c[0] == "respawn-pane"]
+    assert "-k" not in respawn  # the pane was dead: nothing there to end
+    assert respawn[respawn.index("-c") + 1] == str(tmp_path)
+    assert respawn[-3:-1] == ["sh", "-c"]
+    assert respawn[-1].startswith(shlex.quote("/"))
+    assert ["set-option", "-p", "-t", pane, "-u", "remain-on-exit"] in server.calls
+    assert view.flash == f"restarted {target.label}"
+    assert view.restarting == {}
+
+
+def test_a_restart_waits_for_the_old_process_not_the_conversation(tmp_path: Path) -> None:
+    view, _, server = restarting_view(tmp_path)
+    target = idle(view)
+    ask_restart(view, target.key)
+    press(view, "y")
+    view._apply_snapshot(view.snapshot)  # still running
+    assert "respawn-pane" not in server.commands()
+    again = replace(target, pid=target.pid + 7)  # the same conversation, a new process
+    view._apply_snapshot(swapped(view, again))
+    assert "respawn-pane" in server.commands()
+
+
+def test_a_pane_where_your_shell_runs_is_left_and_a_new_window_opens(tmp_path: Path) -> None:
+    view, _, server = restarting_view(tmp_path, pane_state="0\tzsh")
+    target = idle(view)
+    ask_restart(view, target.key)
+    press(view, "y")
+    view._apply_snapshot(replace(view.snapshot, sessions=view.sessions[:0]))
+    assert "respawn-pane" not in server.commands()
+    [window] = [c for c in server.calls if c[0] == "new-window"]
+    assert window[:3] == ["new-window", "-d", "-t"]  # nobody is switched to it
+    assert view.flash == f"restarted {target.label} in a new tmux window"
+
+
+def test_a_session_that_wont_end_is_reported_and_its_pane_let_go(tmp_path: Path) -> None:
+    view, _, server = restarting_view(tmp_path)
+    target = idle(view)
+    ask_restart(view, target.key)
+    press(view, "y")
+    view.restarting[target.key] = replace(view.restarting[target.key], give_up=0.0)
+    view._apply_snapshot(view.snapshot)
+    assert "still running" in view.flash
+    assert server.calls[-1][-2:] == ["-u", "remain-on-exit"]
+    assert "respawn-pane" not in server.commands()
+
+
+def test_quitting_mid_restart_lets_its_pane_close_as_usual(tmp_path: Path) -> None:
+    view, _, server = restarting_view(tmp_path)
+    ask_restart(view, idle(view).key)
+    press(view, "y")
+    view.let_go()
+    assert server.calls[-1][-2:] == ["-u", "remain-on-exit"]
+    assert view.restarting == {}
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"status": Status.BUSY}, "working"),
+        ({"status": Status.WATCHING}, "working"),
+        ({"cwd": "/no/such/folder"}, "folder has gone"),
+    ],
+)
+def test_r_refuses_what_it_cant_restart(
+    tmp_path: Path, change: dict[str, object], reason: str
+) -> None:
+    view, closed, _ = restarting_view(tmp_path)
+    target = replace(idle(view), **change)  # type: ignore[arg-type]
+    view.snapshot = swapped(view, target)
+    view.selected = target.key
+    press(view, "R")
+    assert view.confirming is None
+    assert reason in view.flash
+    assert closed == []
+
+
+def test_r_refuses_a_session_outside_tmux_or_with_its_agents_running(tmp_path: Path) -> None:
+    view, closed, _ = restarting_view(tmp_path)
+    plain = idle(view)
+    with_agents = next(s for s in view.sessions if s.activity and s.activity.agents_running)
+    view.snapshot = swapped(view, replace(with_agents, status=Status.IDLE))
+    view.selected = with_agents.key
+    press(view, "R")
+    assert view.confirming is None
+    assert "working" in view.flash
+    assert view.tmux is not None
+    view.tmux.panes = {}
+    view.selected = plain.key
+    press(view, "R")
+    assert view.confirming is None
+    assert "isn't in a tmux pane" in view.flash
+    view.restart = lambda s: None
+    view.tmux = None
+    press(view, "R")
+    assert view.confirming is None
+    assert closed == []
+
+
+def test_r_warns_that_a_waiting_question_goes(tmp_path: Path) -> None:
+    view, _, _ = restarting_view(tmp_path)
+    waiting = next(s for s in view.sessions if s.status is Status.WAITING)
+    ask_restart(view, waiting.key)
+    assert "what it asked goes" in view.close_question()
+    press(view, "n")
+    assert view.flash == "kept it"
+
+
+def test_a_failed_close_doesnt_leave_the_pane_kept_open(tmp_path: Path) -> None:
+    view, _, server = restarting_view(tmp_path)
+    view.close = lambda s: "its process isn't the session's any more"
+    ask_restart(view, idle(view).key)
+    press(view, "y")
+    assert view.flash.startswith("didn't restart")
+    assert server.calls[-1][-2:] == ["-u", "remain-on-exit"]
+    assert view.restarting == {}
+
+
+def test_the_footer_says_when_sessions_can_update(tmp_path: Path, terminal: None) -> None:
+    view, _, _ = restarting_view(tmp_path)
+    view.launcher = Launcher([], "/w", "/w")
+    updated = [replace(s, update="2.1.341") for s in view.sessions[:2]]
+    view.snapshot = replace(view.snapshot, sessions=[*updated, *view.sessions[2:]])
+    assert "2 sessions can update: R restarts" in view.footer(120, 0, 10)

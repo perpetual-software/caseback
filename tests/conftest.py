@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from caseback.agents import process
 from caseback.agents.claude.sessions import encode_cwd
 
 NOW = 1_800_000_000.0  # 2027-01-15 08:00:00 UTC
@@ -151,6 +152,14 @@ def no_real_tmux(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.M
     monkeypatch.delenv("TMUX", raising=False)
     monkeypatch.delenv("TMUX_PANE", raising=False)
     monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path_factory.mktemp("tmux")))
+
+
+@pytest.fixture(autouse=True)
+def no_real_agents_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never look at the agents installed on the developer's machine, whose versions
+    would otherwise mark the test sessions as having an update."""
+    monkeypatch.setattr(process, "program_path", lambda program: None)
+    monkeypatch.setattr(process, "replaced_since", lambda program, started_at, slack=60: False)
 
 
 @pytest.fixture(autouse=True)

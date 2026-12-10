@@ -533,3 +533,21 @@ def test_closing_asks_for_the_agy_process_by_name_and_start(agy: FakeAgy) -> Non
     [s] = agent.sessions(NOW)
     assert agent.close(s) is None
     assert ended == [(41, "agy", NOW - 600)]
+
+
+def test_a_session_started_before_agy_updated_itself_is_marked(agy: FakeAgy) -> None:
+    agy.conversation(A, "One", "/w")
+    agy.run(10, "/w", A)  # started ten minutes ago
+    asked: list[float] = []
+
+    def replaced(program: str, started_at: float) -> bool:
+        asked.append(started_at)
+        return program == "agy"
+
+    agent = AntigravityCLI(
+        root=agy.root, find=lambda presence: list(agy.running), was_replaced=replaced
+    )
+    [s] = agent.sessions(NOW)
+    assert s.update == "newer"
+    agent.sessions(NOW)
+    assert asked == [NOW - 600]  # looked up once, not every refresh

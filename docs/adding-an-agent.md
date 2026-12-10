@@ -153,6 +153,20 @@ the user will see. It runs on the main thread, so return quickly; don't raise (c
 reports an exception as a failure, but your reason will be clearer). Refuse sessions another app runs and would want to end itself. Leave
 `close` out and `X` says caseback can't close your agent's sessions.
 
+### Restarting sessions and updates (optional)
+
+`R` restarts a session in its tmux pane: caseback closes it with `close()`, then runs
+**`restart_command(session)`** there. By default that's `resume_command()` for the session's
+conversation, so an adapter with `close()` and `resume_command()` gets `R` for free.
+Override it if your agent restarts some other way, or return `None` to refuse.
+
+Set **`Session.update`** in `sessions()` when a newer version of your agent is installed
+than the one a session runs: the newer version (`"2.1.341"`), or `"newer"` if you can only
+tell that the program changed. The card shows it, and `R` offers to restart onto it.
+`caseback.agents.process.replaced_since(program, started_at)` is true if the program on
+`PATH` was replaced after the session started. Find out cheaply and cache it: never run the
+agent to ask its version.
+
 ### Rules that keep the dashboard reliable
 
 - **Never raise for bad input.** Agents change their file formats without warning. Skip

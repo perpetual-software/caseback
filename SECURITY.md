@@ -34,8 +34,10 @@ bugs:
   (`agy usage --json`), or
   building one from unchecked text such as a conversation id, title or folder name;
 - caseback typing into a session;
-- caseback ending any process other than the one session you chose with `X` and confirmed
-  with `y`, or ending one without that confirmation;
+- caseback ending any process other than the one session you chose with `X` or `R` and
+  confirmed with `y`, or ending one without that confirmation;
+- a restart (`R`) replacing anything in a tmux pane other than the session you chose, after
+  it ended, or caseback's own wrapper left waiting there;
 - text from a session reaching tmux as a command, format or style;
 - `Ctrl-\` bound over a binding you made yourself, acting for a terminal other than the one
   you use caseback from, or left bound after caseback quits;

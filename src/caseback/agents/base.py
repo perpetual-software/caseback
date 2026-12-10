@@ -83,6 +83,14 @@ class Agent(ABC):
         """The command that picks `conversation` up again, run in its folder."""
         return None
 
+    def restart_command(self, session: Session) -> list[str] | None:
+        """The command that brings `session` back once closed, run in its folder: by
+        default the one that resumes its conversation. Used to restart a session on
+        a newer version of the agent, or to pick up changed settings."""
+        return self.resume_command(
+            Conversation(session.agent, session.session_id, session.title, session.cwd, 0.0)
+        )
+
     def close(self, session: Session) -> str | None:
         """End one of this agent's running sessions, after the user said yes.
 

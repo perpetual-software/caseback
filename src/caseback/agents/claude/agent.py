@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import re
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -13,6 +16,35 @@ from caseback.agents.process import pid_alive
 from caseback.model import Conversation, Session, UsageLimits
 
 TERMINAL_ENTRYPOINTS = frozenset({"cli", ""})  # "": older versions, all terminal ones
+VERSION = re.compile(r"^\d+(\.\d+)+$")
+INSTALLED_CHECK_SECONDS = 30  # how long to trust what was found installed
+
+
+def installed_version(path: Path | None) -> str:
+    """The version of Claude Code at `path` (the `claude` on PATH), or "".
+
+    The native installer links `claude` to `versions/<version>`; npm installs it
+    beside its package.json.
+    """
+    if path is None:
+        return ""
+    if path.parent.name == "versions" and VERSION.fullmatch(path.name):
+        return path.name
+    try:
+        package = json.loads((path.parent / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    version = package.get("version") if isinstance(package, dict) else None
+    if package.get("name") == "@anthropic-ai/claude-code" and isinstance(version, str):
+        return version if VERSION.fullmatch(version) else ""
+    return ""
+
+
+def newer(installed: str, running: str) -> bool:
+    """True if version `installed` is newer than `running`; False if either is unclear."""
+    if not (VERSION.fullmatch(installed) and VERSION.fullmatch(running)):
+        return False
+    return tuple(map(int, installed.split("."))) > tuple(map(int, running.split(".")))
 
 
 class ClaudeCode(Agent):
@@ -30,12 +62,15 @@ class ClaudeCode(Agent):
         is_alive: Callable[[int], bool] = pid_alive,
         limits_file: Path | None = None,
         end: Callable[..., str | None] = process.end,
+        program: Callable[[str], Path | None] | None = None,
     ) -> None:
         super().__init__(options)
         self.root = root or config_dir()
         self.limits_file = limits_file
         self._reader = SessionReader(self.root, self.options, is_alive)
         self._end = end
+        self._program = program or process.program_path
+        self._installed = ("", 0.0)  # the version on PATH, and when it was looked up
 
     def available(self) -> bool:
         try:
@@ -44,7 +79,20 @@ class ClaudeCode(Agent):
             return False
 
     def sessions(self, now: float) -> list[Session]:
-        return self._reader.sessions(now)
+        found = self._reader.sessions(now)
+        installed = self.installed()
+        for s in found:
+            terminal = s.entrypoint in TERMINAL_ENTRYPOINTS  # an app updates its own
+            s.update = installed if terminal and s.alive and newer(installed, s.version) else ""
+        return found
+
+    def installed(self) -> str:
+        """The version `claude` would start now, looked up now and then."""
+        version, checked = self._installed
+        if time.monotonic() - checked >= INSTALLED_CHECK_SECONDS or not checked:
+            version = installed_version(self._program("claude"))
+            self._installed = (version, time.monotonic())
+        return version
 
     def usage_limits(self, now: float) -> UsageLimits | None:
         return limits.load(self.id, self.name, self.limits_file)

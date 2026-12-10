@@ -6,6 +6,19 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - unreleased
+
+### Added
+
+- Sessions say when a newer version of their agent is installed: an agent updates itself,
+  but the sessions already running keep the old version until restarted. Claude Code cards
+  show the version waiting for them (`↑ 2.1.341`), and Antigravity CLI cards `↑ update`. The
+  footer counts them. `--json` has it as `update_installed`.
+- `R` restarts the selected session, after you confirm with `y`: caseback closes it as `X`
+  does, then picks the same conversation up again in the same tmux pane. It won't restart a
+  session that's working, and warns if one is waiting for you. Adapters get it from
+  `close()` and `resume_command()`, or can override `restart_command()`.
+
 ## [0.5.0] - 2026-12-09
 
 ### Added
@@ -203,7 +216,8 @@ First release.
 - `--once` and `--json` snapshots, and a `--demo` mode with made-up sessions.
 - Keyboard navigation, a details view, and opening a session's folder.
 
-[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/perpetual-software/caseback/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/perpetual-software/caseback/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/perpetual-software/caseback/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/perpetual-software/caseback/compare/v0.2.0...v0.3.0

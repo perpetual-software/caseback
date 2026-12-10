@@ -10,7 +10,8 @@ Nothing is saved, so a restart forgets them.
 With tmux, Enter jumps into the selected session's pane (see `caseback.ui.tmux`).
 While you are away, caseback keeps reading, and says on tmux's status line when
 another session needs you or finishes. `n` and `r` start a session, new or picked
-up from the past, in a tmux pane of its own (see `caseback.launch`).
+up from the past, in a tmux pane of its own (see `caseback.launch`). `X` closes a
+session and `R` restarts it in its pane, each after a `y`.
 """
 
 from __future__ import annotations
@@ -68,6 +69,8 @@ SCREEN_OFF = "\x1b[?1004l\x1b[?25h\x1b[?1049l"
 Loader = Callable[[float], Snapshot]  # now -> everything to show
 WORKING = (Status.BUSY, Status.WATCHING)  # going from these to idle is finishing
 Closer = Callable[[Session], "str | None"]  # ends a session; None once asked, else why not
+# the command that brings a session back, and the variables it keeps; None if none
+Restarter = Callable[[Session], "tuple[list[str], tuple[str, ...]] | None"]
 CLOSE_WAIT_SECONDS = 8  # how long a closed session has to go before caseback says so
 Mover = Callable[[Start], bool]  # moves caseback into tmux with a session beside it
 
@@ -85,10 +88,22 @@ HELP_ROWS: tuple[tuple[str, str], ...] = (
     ("o", "open the selected session's folder"),
     ("x", "clear all done marks"),
     ("X", "close the selected session (asks first; r brings it back)"),
+    ("R", "restart the selected session, on a newer version if installed (asks first)"),
     ("Esc", "close details, filter, help, or picker"),
     ("?", "show or hide this key reference"),
     ("q", "quit caseback"),
 )
+
+
+@dataclass(frozen=True)
+class Restarting:
+    """A session being restarted: closed, then started again in its pane."""
+
+    label: str
+    pid: int  # its process before, which has to go first
+    pane: str  # the tmux pane it runs in
+    start: Start  # what brings it back
+    give_up: float  # if it is still running then, say so
 
 
 @dataclass
@@ -194,10 +209,14 @@ class LiveView:
         compact: bool = False,
         animate: bool = True,
         close: Closer | None = None,
+        restart: Restarter | None = None,
     ) -> None:
         self.load = load
         self.close = close  # None: closing sessions is off (--demo)
-        self.confirming: str | None = None  # the session X asked about
+        self.restart = restart  # None: restarting sessions is off (--demo)
+        self.confirming: str | None = None  # the session X or R asked about
+        self.action = "close"  # what the question asks to do: "close" or "restart"
+        self.restarting: dict[str, Restarting] = {}  # key -> the restart under way
         self._asked: tuple[int, float] = (0, 0.0)  # its process when asked: pid, start
         self._question_shown = False  # no answer counts before the question is on screen
         self.closing: dict[str, tuple[str, float]] = {}  # key -> (label, give up at)
@@ -373,19 +392,46 @@ class LiveView:
     def _session(self, key: str) -> Session | None:
         return next((s for s in self.sessions if s.key == key), None)
 
-    def _ask_to_close(self, key: str) -> None:
+    def _ask(self, key: str, action: str) -> None:
+        """Ask before closing or restarting a session, unless it can't be done."""
         session = self._session(key)
-        if self.close is None:
-            self.say("closing sessions is off here")
+        if self.close is None or (action == "restart" and self.restart is None):
+            self.say(f"{'closing' if action == 'close' else 'restarting'} sessions is off here")
         elif session is None or not session.alive:
             self.say("that session has already ended")
-        elif key in self.closing:
-            self.say(f"already closing {clean(session.label)}")
+        elif key in self.closing or key in self.restarting:
+            doing = "closing" if key in self.closing else "restarting"
+            self.say(f"already {doing} {clean(session.label)}")
         elif sum(s.key == key and s.alive for s in self.sessions) > 1:
-            self.say("two sessions share that conversation: close one from its own window")
+            self.say(f"two sessions share that conversation: {action} one from its own window")
+        elif action == "restart" and (why_not := self._cant_restart(session)):
+            self.say(f"can't restart {clean(session.label)}: {why_not}")
         else:
-            self.confirming, self._question_shown = key, False
+            self.confirming, self.action, self._question_shown = key, action, False
             self._asked = (session.pid, session.started_at)
+
+    def _cant_restart(self, session: Session) -> str:
+        """Why `session` can't be restarted now, or "" if it can."""
+        a = session.activity
+        if session.status in WORKING or (a is not None and a.agents_running):
+            return "it's working; restart it once it's done"
+        if self.tmux is None or session.key not in self.tmux.panes:
+            return "it isn't in a tmux pane; close it with X, then pick it up with r"
+        start = self._restart_start(session)
+        return start if isinstance(start, str) else ""
+
+    def _restart_start(self, session: Session) -> Start | str:
+        """What starts `session` again in its pane, or why nothing can."""
+        found = self.restart(session) if self.restart else None
+        if not found or not found[0]:
+            return f"caseback can't restart {clean(session.agent_name)} sessions"
+        command, env = found
+        line = shell_line(command)
+        if line is None:
+            return f"can't find {command[0]} on your PATH"
+        if not Path(session.cwd).is_dir():
+            return "its folder has gone"
+        return Start(line, session.cwd, env)
 
     def cancel_question(self, why: str = "") -> None:
         if self.confirming is not None:
@@ -397,9 +443,18 @@ class LiveView:
         session = self._session(self.confirming or "")
         if session is None:
             return ""
-        warn = {Status.BUSY: " It is working.", Status.WAITING: " It is waiting for you."}
+        label = clean(session.label)
+        if self.action == "restart":
+            update = clean(session.update)
+            on = {"": "", "newer": " on the newer version"}.get(update, f" on {update}")
+            lost = " It is waiting for you: what it asked goes."
+            return (
+                f"Restart {label}{on}?{lost if session.status is Status.WAITING else ''}"
+                "  y restarts it in the same conversation, any other key keeps it"
+            )
+        warning = {Status.BUSY: " It is working.", Status.WAITING: " It is waiting for you."}
         return (
-            f"Close {clean(session.label)}?{warn.get(session.status, '')}"
+            f"Close {label}?{warning.get(session.status, '')}"
             "  y closes it (r brings it back), any other key keeps it"
         )
 
@@ -413,9 +468,13 @@ class LiveView:
             return
         same = [s for s in self.sessions if s.key == asked and s.alive]
         if len(same) != 1 or (session.pid, session.started_at) != self._asked:
-            self.say("that session changed meanwhile: kept it; press X again")
+            again = "X" if self.action == "close" else "R"
+            self.say(f"that session changed meanwhile: kept it; press {again} again")
             return
         label = clean(session.label)
+        if self.action == "restart":
+            self._restart_now(session, label)
+            return
         why_not = self.close(session)
         if why_not:
             self.say(f"didn't close {label}: {why_not}")
@@ -423,10 +482,44 @@ class LiveView:
         self.closing[session.key] = (label, time.time() + CLOSE_WAIT_SECONDS)
         self.say(f"closing {label}…")
 
+    def _restart_now(self, session: Session, label: str) -> None:
+        """Close the session, keeping its pane open so it can start again there.
+
+        Everything needed to start it again is worked out first: if something is
+        missing, the session is left running.
+        """
+        assert self.close is not None
+        tmux = self.tmux
+        cant = self._cant_restart(session)
+        start = self._restart_start(session)
+        pane = tmux.panes.get(session.key) if tmux else None
+        if cant or not isinstance(start, Start) or tmux is None or pane is None:
+            self.say(f"didn't restart {label}: {cant or 'it changed meanwhile'}")
+            return
+        tmux.keep_open(pane.id, keep=True)
+        why_not = self.close(session)
+        if why_not:
+            tmux.keep_open(pane.id, keep=False)
+            self.say(f"didn't restart {label}: {why_not}")
+            return
+        give_up = time.time() + CLOSE_WAIT_SECONDS
+        self.restarting[session.key] = Restarting(label, session.pid, pane.id, start, give_up)
+        self.say(f"restarting {label}…")
+
     def _check_closing(self) -> None:
         """Say how each close went: the card goes once its process has."""
         now = time.time()
         alive = {s.key for s in self.sessions if s.alive}
+        running = {(s.key, s.pid) for s in self.sessions if s.alive}
+        for key, r in list(self.restarting.items()):
+            if (key, r.pid) not in running:
+                del self.restarting[key]
+                self._start_again(r)
+            elif now >= r.give_up:
+                del self.restarting[key]
+                if self.tmux:
+                    self.tmux.keep_open(r.pane, keep=False)
+                self.say(f"{r.label} is still running: close it from its own window")
         for key, (label, give_up) in list(self.closing.items()):
             if key not in alive:
                 del self.closing[key]
@@ -434,6 +527,28 @@ class LiveView:
             elif now >= give_up:
                 del self.closing[key]
                 self.say(f"{label} is still running: close it from its own window")
+
+    def _start_again(self, r: Restarting) -> None:
+        """The restarted session has ended: start it again, in its pane if it can."""
+        tmux = self.tmux
+        if tmux is None:
+            return
+        if tmux.restart_in(r.pane, r.start):
+            tmux.keep_open(r.pane, keep=False)
+            self.say(f"restarted {r.label}")
+            return
+        tmux.keep_open(r.pane, keep=False)
+        if tmux.start_hidden(r.start, near=r.pane):
+            self.say(f"restarted {r.label} in a new tmux window")
+        else:
+            self.say(f"couldn't start {r.label} again: pick it up with r")
+
+    def let_go(self) -> None:
+        """caseback is quitting: panes kept open for a restart close as usual again."""
+        if self.tmux:
+            for r in self.restarting.values():
+                self.tmux.keep_open(r.pane, keep=False)
+        self.restarting.clear()
 
     def look_at(self, key: str | None) -> None:
         """The user has seen this session, so it is no longer waiting to be looked at."""
@@ -534,7 +649,9 @@ class LiveView:
             else:
                 self.say("can't open that folder here")
         elif key == "X" and self.selected:
-            self._ask_to_close(self.selected)
+            self._ask(self.selected, "close")
+        elif key == "R" and self.selected:
+            self._ask(self.selected, "restart")
         elif key == "x":
             n, self.done = len(self.done), set()
             self.say(f"cleared {n} done" if n else "nothing marked done")
@@ -809,6 +926,11 @@ class LiveView:
         wide_help = HELP_TMUX_WIDE if has_tmux else HELP_WIDE
         narrow_help = HELP_TMUX_NARROW if has_tmux else HELP_NARROW
         help_line = wide_help if len(wide_help) <= room else narrow_help
+        updates = sum(1 for s in self.sessions if s.alive and s.update) if has_tmux else 0
+        if updates:
+            some = "a session" if updates == 1 else f"{updates} sessions"
+            update_line = f"↑ {some} can update: R restarts the selected one   ? help   q quit"
+            help_line = update_line if len(update_line) <= room else help_line
         if self.away and self.back_key and self.tmux and self.tmux.inside:
             help_line = f"you're in a session beside caseback: {self.back_key} comes back"
         if self.picker is not None:
@@ -1009,6 +1131,7 @@ class LiveView:
         finally:
             with contextlib.suppress(OSError, termios.error):  # the terminal may have gone
                 self.screen(on=False, fd=fd, saved=saved)
+            self.let_go()
             if self.tmux:
                 self.tmux.leave()
             self.finish_loading()
