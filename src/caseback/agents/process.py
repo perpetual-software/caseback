@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess
 import time
@@ -31,6 +32,34 @@ def pid_alive(pid: int) -> bool:
     except OSError:
         return False
     return True
+
+
+def program_path(program: str) -> Path | None:
+    """The file `program` on PATH runs, with links followed; None if it isn't there."""
+    found = shutil.which(program)
+    if found is None:
+        return None
+    try:
+        return Path(found).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+
+
+def replaced_since(program: str, started_at: float, slack: float = 60) -> bool:
+    """True if `program` on PATH was installed or replaced after `started_at`.
+
+    A hint that a session started then runs an older copy: an update replaces the
+    program (or the link to it) but not the processes already running.
+    """
+    found = shutil.which(program)
+    path = program_path(program)
+    if found is None or path is None or started_at <= 0:
+        return False
+    try:
+        changed = max(Path(found).lstat().st_mtime, path.stat().st_mtime)
+    except OSError:
+        return False
+    return changed > started_at + slack
 
 
 def elapsed(text: str) -> float:

@@ -14,7 +14,7 @@ from caseback.agents.base import AgentOptions
 from caseback.agents.claude import history
 from caseback.agents.claude.agent import ClaudeCode
 from caseback.launch import Launcher
-from caseback.model import Conversation
+from caseback.model import Conversation, ModelOption
 from caseback.ui import tmux as tmux_module
 from caseback.ui.live import Picker
 
@@ -169,6 +169,7 @@ class Starter(ClaudeCode):
     """A second agent for the launcher: starts `other`, with one past conversation."""
 
     id, name = "other", "Other Agent"
+    chooses_model = names_sessions = False
 
     def __init__(self, last_active: float, cwd: str) -> None:
         super().__init__()
@@ -233,3 +234,79 @@ def test_a_pane_stays_open_only_when_its_agent_failed(script: str, stays: bool) 
         ["sh", "-c", line], input="\n", capture_output=True, text=True, timeout=10, check=False
     )
     assert ("ended with an error" in done.stdout) is stays
+
+
+# ── the model and name of a new session ─────────────────────────────────────
+def asked_for(launcher: Launcher, folder: Path) -> list[str]:
+    """Walks `n` in `folder` choosing the first offer each time; the titles asked."""
+    [choice] = [c for c in launcher.new() if c.cwd == str(folder)]
+    titles = []
+    while (question := launcher.question(choice)) is not None:
+        titles.append(question.title)
+        choice = question.options()[0]
+    return titles
+
+
+def test_a_new_claude_session_is_asked_its_model_then_its_name(work: Path) -> None:
+    claude = ClaudeCode(root=work / "none")
+    launcher = Launcher([claude], home=str(work), here=str(work / "alpha"))
+    [folder] = [c for c in launcher.new() if c.cwd == str(work / "alpha")]
+    on = launcher.question(folder)
+    assert on is not None
+    assert on.title == "Claude Code in ~/alpha, on"
+    offered = on.options()
+    assert [(c.label, c.model) for c in offered][:3] == [
+        ("default", ""),
+        ("fable", "fable"),
+        ("opus", "opus"),
+    ]
+    typed = on.typed("claude-opus-5-5[1m]")  # a model not listed
+    assert (typed.model, typed.detail) == ("claude-opus-5-5[1m]", "as typed")
+    named = launcher.question(typed)
+    assert named is not None
+    assert named.title == "Claude Code in ~/alpha, named"
+    assert [c.label for c in named.options()] == ["no name"]
+    choice = named.typed("  fix\tthe   parser ")
+    assert choice.name == "fix the parser"
+    assert launcher.question(choice) is None  # nothing more to ask
+    ready = launcher.ready(choice)
+    assert ready is not None
+    assert ready.command == ("claude", "--model=claude-opus-5-5[1m]", "--name=fix the parser")
+    # the defaults change nothing
+    default_then_nameless = launcher.question(on.options()[0])
+    assert default_then_nameless is not None
+    plain = launcher.ready(default_then_nameless.options()[0])
+    assert plain is not None
+    assert plain.command == ("claude",)
+
+
+def test_agents_that_cant_name_a_session_arent_asked_to(work: Path) -> None:
+    class Picky(Starter):
+        chooses_model = True
+
+        def models(self) -> list[ModelOption]:
+            return [ModelOption("m1", "Model One", "fast")]
+
+        def start_with(self, cwd: str, *, model: str = "", name: str = "") -> list[str] | None:
+            assert not name
+            return ["other", f"--model={model}"] if model else ["other"]
+
+    launcher = Launcher([Picky(time.time(), str(work))], home=str(work), here=str(work / "beta"))
+    assert asked_for(launcher, work / "beta") == ["Other Agent in ~/beta, on"]
+    [folder] = [c for c in launcher.new() if c.cwd == str(work / "beta")]
+    question = launcher.question(folder)
+    assert question is not None
+    one = question.options()[1]
+    assert (one.label, one.detail) == ("Model One", "fast")
+    assert launcher.question(one) is None
+    ready = launcher.ready(one)
+    assert ready is not None
+    assert ready.command == ("other", "--model=m1")
+
+
+def test_resuming_asks_nothing(fake_claude: FakeClaude, work: Path) -> None:
+    conversation(fake_claude, 1, work / "alpha", [started(work / "alpha")])
+    launcher = Launcher([ClaudeCode(root=fake_claude.root)], home=str(work), here=str(work))
+    [past] = launcher.resume(running=set())
+    assert launcher.question(past) is None
+    assert launcher.ready(past) == past

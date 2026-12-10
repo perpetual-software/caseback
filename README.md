@@ -16,11 +16,11 @@ where you work from: jump into a session, come back, and start new ones from the
 > some have an *exhibition caseback*: a glass window that lets you watch the movement work.
 > caseback is that window for your agents.
 
-It supports Claude Code and Antigravity CLI out of the box. Each agent is read through its own
+It supports Claude Code, Codex CLI and Antigravity CLI out of the box. Each agent is read through its own
 adapter, so others can be added without changing the rest of caseback
 ([supported agents](#supported-agents)).
 
-![caseback in tmux with six coding-agent sessions; two need you, the longest wait first. Enter opens the one with a plan to approve beside caseback, where the plan is approved and it gets back to work. Ctrl-\\ returns to caseback, which selects the next session that needs you. n browses folders and starts a new session beside caseback. X, then y, closes a finished session and its card goes.][demo]
+![caseback in tmux with six coding-agent sessions; two need you, the longest wait first. Enter opens the one with a plan to approve beside caseback, where the plan is approved and it gets back to work. Ctrl-\\ returns to caseback, which selects the next session that needs you. n browses folders, asks which model and what name, and starts the new session beside caseback. X, then y, closes a finished session and its card goes.][demo]
 
 <sub>The caseback pane is the real live view on `caseback --demo`'s made-up sessions; the
 session beside it and the tmux window around it are mocked up for the recording. See
@@ -69,17 +69,36 @@ card says which agent it is.
 | Agent | Reads | Usage limits | Start and resume (`n`, `r`) |
 | ----- | ----- | ------------ | --------------------------- |
 | [Claude Code](https://code.claude.com) | `~/.claude` (or `$CLAUDE_CONFIG_DIR`) | 5-hour and weekly, [via the status line](#plan-usage-limits) | `claude`, `claude --resume` |
+| [Codex CLI](https://learn.chatgpt.com/docs/codex/cli) (`codex`) | `~/.codex` (or `$CODEX_HOME`) | 5-hour and weekly, [from its own files](#plan-usage-limits) | `codex`, `codex resume` |
 | [Antigravity CLI](https://antigravity.google) (`agy`) | `~/.gemini/antigravity-cli` | 5-hour and weekly, [via `agy usage`](#plan-usage-limits) | `agy`, `agy --conversation` |
 
 With sessions from more than one agent on screen, each card names its agent on its top line,
 in a colour of its own. `n` asks which agent to start once you've picked a folder.
 
-The Antigravity CLI adapter is new and was built against agy 1.5.27. agy keeps its state in
-an undocumented format, so a new agy release can break it: sessions might then show as *new*
-or *busy* when they aren't. Please [report it][support] if they do.
+The Codex CLI and Antigravity CLI adapters are new, built against Codex 0.175 and agy 1.5.27.
+Both keep their state in undocumented formats, so a new release can break them: sessions
+might then show as *new* or *busy* when they aren't. Please [report it][support] if they do.
 
-Other agents that keep their state on disk, such as OpenAI's Codex CLI, can be added with an
-adapter. See [adding an agent].
+Codex doesn't write down that it's waiting for your approval, so for Codex *needs
+permission* is a guess. caseback shows it when Codex's last step was a command asking to run
+outside its sandbox and nothing has been written since: Codex asks you before running such a
+command, and writes nothing more until you answer. A command you've already approved that
+Codex waits on quietly can look the same for a while, and approvals Codex asks for in other
+ways (an MCP tool, say) show as *busy*. A question Codex asks you in its reply shows as
+*idle*, as it does for other agents.
+
+A Codex session holds its own conversation's lock, or starts Codex's background server
+(`codex app-server`) to hold it, so caseback knows which conversation it's on. When a server
+holds conversations for more than one session, caseback matches a terminal to the
+conversation it resumed by id, or guesses from its folder when only one conversation there
+could be its own. A `codex fork`, or a session caseback can't match,
+shows as *other* (*conversation not known yet*). `R` restarts a Codex session only when
+caseback is sure which conversation it's on: never on a guess. With the background server,
+"resumed by id" comes from the terminal's command line, so after `/new` in a terminal
+started with `codex resume <id>`, caseback still shows the conversation it was started on.
+
+Other agents that keep their state on disk can be added with an adapter. See
+[adding an agent].
 An adapter can live in caseback or ship as its own package, and `caseback agents` lists
 the ones installed. The adapter interface is new and may change before 1.0.
 
@@ -133,11 +152,12 @@ window of its own and takes your terminal there ([why](#work-from-one-screen-tmu
 | `c`             | Toggle compact 3-line cards                                 |
 | `/`             | Filter sessions by title, folder, branch, agent or status   |
 | `Esc`           | Close details, filter, help, or picker                      |
-| `n`             | Start a new session (tmux)                                  |
+| `n`             | Start a new session: folder, agent, model, name (tmux)      |
 | `r`             | Pick up a past conversation (tmux)                          |
 | `o`             | Open the session's folder                                   |
 | `x`             | Clear every *done* mark                                     |
 | `X`             | Close the session, after asking (`r` brings it back)        |
+| `R`             | Restart the session in the same conversation, after asking: picks up an update (tmux) |
 | `g` `G`         | Go to the first or last session                             |
 | `PgUp` `PgDn`   | Move a screen of sessions at a time                         |
 | `?`             | Show all keyboard shortcuts                                 |
@@ -185,7 +205,11 @@ so `Enter` takes you straight to the next one.
 
 **New sessions.** `n` opens on the folders inside the one you started caseback in, and you
 move around them as in a file manager (see the keys above); folders you've worked in say
-when. `Ctrl-R` lists just the folders you've worked in, most recent first. `r` offers your recent conversations by title, newest first, leaving out
+when. `Ctrl-R` lists just the folders you've worked in, most recent first. Once you've
+picked a folder (and an agent, if you use more than one), `n` asks which model to start on:
+the agent's default, the ones it offers, or any you type. Claude Code sessions can then be
+given a name, which Claude Code shows and keeps; `Enter` skips either question. `r` offers
+your recent conversations by title, newest first, leaving out
 any already running; for Claude Code it runs `claude --resume <id>` in the folder the
 conversation began in. The session opens on caseback's right, and you're in it. If the agent
 exits with an error or crashes, its pane stays open until you press `Enter`, so you can read
@@ -193,7 +217,20 @@ why.
 Starting a session from outside tmux moves caseback into tmux first, starting tmux if it
 isn't running. With no sessions running, caseback says how to start one.
 
-**Nothing is closed** unless you close it with `X`. Sessions keep running when you leave
+**Updates.** An agent updates itself, but the sessions already running keep the old
+version until they're restarted. A card marked `↑ 2.1.341` runs an older version than the
+one now installed (`↑ update` for Antigravity CLI, which doesn't say which version a session
+runs). `R`, then `y`, restarts it in its own pane: caseback closes it as `X` does, then picks
+the same conversation up again (`claude --resume <id>`, `codex resume <id>`), so you keep its
+history (one with no conversation yet just starts again). It does
+the same for a session that's up to date, to pick up changed settings. caseback won't restart
+a session while it's working, and says so if it is waiting for you, because whatever it asked
+is lost. Only the conversation comes back, in the permission mode it was in (for Claude
+Code; except bypassing permissions, which you turn on again yourself) or on the model it was
+on (for Codex): other options it was started with aren't passed again. If the pane runs your own shell rather than the
+session alone, caseback leaves it and opens the session in a new tmux window instead.
+
+**Nothing is closed** unless you close it with `X` or restart it with `R`. Sessions keep running when you leave
 them, when caseback moves them
 out of the way (each goes to a tmux window of its own, named after it), and when you quit
 caseback (its window is then named after the session left in it).
@@ -226,6 +263,9 @@ Claude Code then shows a short status line (model, context used, and both limits
 caseback saves the limits, and each session's context window size, for the dashboard. This
 replaces any status line you already have.
 
+Codex CLI writes its limits into each conversation's file with every reply, so caseback
+shows them as of Codex's latest reply, with nothing to set up.
+
 Antigravity CLI keeps its limits on Google's servers, so caseback asks `agy usage --json` for
 them, in the background, while an agy session is running, and at most once every 5 minutes.
 It saves the answer in `~/.cache/caseback/antigravity/usage.json`. Each group of models has
@@ -252,10 +292,16 @@ matched what `claude agents --json` prints), and each conversation's transcript 
 each transcript in full once, then reads only what has been added since, so it stays fast on
 long sessions.
 
+The Codex CLI and Antigravity CLI adapters find which sessions are running from the lock
+file each running conversation holds open, then read the conversation's own files: Codex's
+rollout files in `~/.codex/sessions/`, and agy's transcripts and databases (from a private
+copy) in `~/.gemini/antigravity-cli/`.
+
 ### What it touches
 
-- **No network.** caseback makes no network requests. `agy usage`, which it runs for
-  Antigravity CLI's limits (see below), asks Google's servers, as `agy` itself does.
+- **No network.** caseback makes no network requests. `agy usage` and `agy models`, which
+  it runs for Antigravity CLI's limits and models (see below), ask Google's servers, as `agy`
+  itself does.
 - **Agents' files are read, never written.** caseback reads session files and transcripts,
   and, for agents that don't record a session's git branch, the `.git/HEAD` file of its
   folder or the nearest folder above it.
@@ -269,6 +315,9 @@ long sessions.
 - **Runs agents' usage commands when needed**, such as `agy usage` for Antigravity CLI's
   limits: only while that agent is running, at most once every 5 minutes, and never with
   `--no-usage-commands`. It writes its answer to `~/.cache/caseback/antigravity/usage.json`.
+  When you pick Antigravity CLI in `n`, it runs `agy models` once (in the background, kept
+  for 15 minutes) to list the models you can start on. Codex's list is read from its own
+  `models_cache.json`.
 - **Never types into a session.** caseback starts a session only when you press `n` or `r`,
   by running the agent's own command (such as `claude`, or `claude --resume <id>`) in a new
   tmux pane.
@@ -277,15 +326,21 @@ long sessions.
   session's: the agent's own program, started when the session did. Claude Code sessions
   run by an app (the desktop app or an IDE) are left to that app. The conversation stays
   saved, so `r` picks it up again. If caseback opened the session's tmux pane, the pane
-  closes too.
+  closes too. `R`, then `y`, does the same and then runs the agent's resume command in that
+  pane (keeping it open with tmux's `remain-on-exit` until then), or in a new tmux window if
+  your own shell runs in the pane.
+- **Checks which version is installed** by looking at the agent's program on your `PATH`
+  (where `claude` or `codex` links to, or when `agy` last changed). It never runs it to ask.
 - **Other programs it runs.** `ps`, to find which terminal each session runs in and which
-  `agy` processes are running; `lsof`, only while `agy` runs and not on Linux (which has
-  `/proc`), to find each one's folder and conversation; `open` (or `xdg-open`) when you press
+  `agy` and `codex` processes are running; `lsof`, only while one of those runs and not on
+  Linux (which has `/proc`), to find each one's folder and conversation from the lock file it
+  holds open (caseback never takes those locks itself); `open` (or `xdg-open`) when you press
   `o`; and `tmux`.
 - **tmux, when you use it.** caseback asks tmux to move, zoom, swap and open panes; to start
   a server if none is running when you start a session; to attach your terminal and, with
   `--here`, detach it again; to open a window for caseback itself; and to name the windows it
-  moves sessions into. It marks its own pane (a `@caseback` pane option holding its version)
+  moves sessions into, and to restart a session in its own pane (`respawn-pane`, only once
+  the session has ended there). It marks its own pane (a `@caseback` pane option holding its version)
   so it can find itself again, binds `Ctrl-\` while it runs inside tmux, and shows short
   messages on tmux's status line. Messages and window names are sent as plain text, so a
   session's title can't run tmux commands or restyle the status line.

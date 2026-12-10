@@ -39,8 +39,9 @@ Codex CLI (`~/.codex/sessions/`).
 ## Write the adapter
 
 Implement `available()` and `sessions()`. The rest is optional: `usage_limits()`,
-`commands()`, `close()`, and, to start and resume sessions from caseback, `start_command()`,
-`resume_command()`, `recent()` and `env` (see [below](#starting-and-resuming-sessions-optional)).
+`commands()`, `close()`, and, to start, resume and restart sessions from caseback,
+`start_command()`, `start_with()`, `models()`, `resume_command()`, `restart_command()`,
+`recent()` and `env` (see [below](#starting-and-resuming-sessions-optional)).
 
 ```python
 from pathlib import Path
@@ -131,6 +132,12 @@ and those keys simply don't offer your agent.
 
 - **`start_command(cwd)`** returns the command that starts a new session, such as
   `["codex"]`. caseback runs it in a new tmux pane in `cwd`, and never types into it.
+- **`start_with(cwd, model=..., name=...)`** (optional) starts a session on a model, with a
+  name. Set `chooses_model` and `names_sessions` on your class to say which you honour, and
+  `n` asks for them. **`models()`** lists the models to offer (`ModelOption`s), best first;
+  the agent's default and anything typed are always offered too. It's called while `n` is
+  open, so return at once, finding a slow list in the background. Only ask for a name your
+  agent keeps itself: caseback doesn't keep names of its own.
 - **`recent(limit)`** returns past conversations as `Conversation`s (from `caseback.model`),
   most recent first.
   Read as little as you can: the Claude Code adapter reads only the start and end of each
@@ -152,6 +159,32 @@ when the session did, since pids get reused. Return `None` once asked, or a shor
 the user will see. It runs on the main thread, so return quickly; don't raise (caseback
 reports an exception as a failure, but your reason will be clearer). Refuse sessions another app runs and would want to end itself. Leave
 `close` out and `X` says caseback can't close your agent's sessions.
+
+### Restarting sessions and updates (optional)
+
+`R` restarts a session in its tmux pane: caseback closes it with `close()`, then runs
+**`restart_command(session)`** there. By default that's `resume_command()` for the session's
+conversation, so an adapter with `close()` and `resume_command()` gets `R` for free.
+Override it if your agent restarts some other way, or return `None` to refuse;
+**`restart_refused(session)`** can then say why, in a few words. Refuse unless you're sure
+which conversation the session is on: a wrong guess closes one conversation and opens
+another in its place.
+
+Set **`Session.update`** in `sessions()` when a newer version of your agent is installed
+than the one a session runs: the newer version (`"2.1.341"`), or `"newer"` if you can only
+tell that the program changed. The card shows it, and `R` offers to restart onto it.
+`caseback.agents.process.replaced_since(program, started_at)` is true if the program on
+`PATH` was replaced after the session started. Find out cheaply and cache it: never run the
+agent to ask its version.
+
+### Agents that record no process per session
+
+If your agent writes only conversation files, find out which are running another way.
+Codex CLI and Antigravity CLI each hold a lock file open, named after the conversation,
+while it runs. `caseback.agents.locked.find()` lists your agent's interactive processes
+(by program name, leaving out one-off commands you name) with their folder and the locks
+they hold, using `/proc` on Linux and one `lsof` call elsewhere. Never take such a lock
+yourself: the agent would think its conversation was open elsewhere.
 
 ### Rules that keep the dashboard reliable
 

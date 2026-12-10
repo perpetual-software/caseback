@@ -7,14 +7,20 @@ carry account ids and private prompts.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+import shutil
+import subprocess
+import tempfile
+import time
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from caseback.agents import process
 from caseback.agents.claude.sessions import encode_cwd
+from caseback.ui import tmux as tmux_module
 
 NOW = 1_800_000_000.0  # 2027-01-15 08:00:00 UTC
 Record = dict[str, Any]
@@ -154,6 +160,14 @@ def no_real_tmux(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.M
 
 
 @pytest.fixture(autouse=True)
+def no_real_agents_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never look at the agents installed on the developer's machine, whose versions
+    would otherwise mark the test sessions as having an update."""
+    monkeypatch.setattr(process, "program_path", lambda program: None)
+    monkeypatch.setattr(process, "replaced_since", lambda program, started_at, slack=60: False)
+
+
+@pytest.fixture(autouse=True)
 def no_real_cache(
     tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -171,6 +185,15 @@ def no_real_antigravity(
     # nor its processes, nor run the real `agy`
     monkeypatch.setattr("caseback.agents.antigravity.processes.run_command", lambda args: "")
     monkeypatch.setattr("caseback.agents.antigravity.usage.run_usage", lambda: "")
+
+
+@pytest.fixture(autouse=True)
+def no_real_codex(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Never read the developer's own Codex CLI sessions (`~/.codex`), nor its processes."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path_factory.mktemp("codex") / "missing"))
+    monkeypatch.setattr("caseback.agents.locked.run_command", lambda args: "")
 
 
 @pytest.fixture
@@ -202,3 +225,41 @@ def snapshot(request: pytest.FixtureRequest) -> SnapshotCheck:
         assert actual == path.read_text(), f"{name} changed; re-run with UPDATE_SNAPSHOTS=1"
 
     return check
+
+
+# ── a real tmux server of the tests' own ────────────────────────────────────
+Run = Callable[[list[str]], str | None]
+
+
+@pytest.fixture
+def real_tmux(monkeypatch: pytest.MonkeyPatch) -> Iterator[Run]:
+    if shutil.which("tmux") is None:
+        pytest.skip("tmux isn't installed")
+    # its own server, never yours; a short path, as sockets' paths are limited (104 on macOS)
+    sockets = tempfile.mkdtemp(prefix="cb-", dir="/tmp")
+    monkeypatch.setenv("TMUX_TMPDIR", sockets)
+
+    def run(args: list[str]) -> str | None:
+        return tmux_module.run_tmux(["-L", "restart-test", "-f", "/dev/null", *args])
+
+    yield run
+    run(["kill-server"])
+    shutil.rmtree(sockets, ignore_errors=True)
+
+
+def wait_for(check: Callable[[], bool], seconds: float = 5) -> bool:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if check():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def pane_format(run: Run, pane: str, fmt: str) -> str:
+    return (run(["display-message", "-p", "-t", pane, fmt]) or "").strip()
+
+
+def children(pid: str) -> list[int]:
+    out = subprocess.run(["pgrep", "-P", pid], capture_output=True, text=True, check=False)
+    return [int(p) for p in out.stdout.split()]

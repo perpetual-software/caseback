@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+import os
 import signal
 from collections.abc import Sequence
+from pathlib import Path
 
 import pytest
 
 from caseback.agents import process
 
 from conftest import NOW
+
+# the real ones: conftest stands in for them in every test, so none reads your own PATH
+REAL_PROGRAM_PATH = process.program_path
+REPLACED_SINCE = process.replaced_since
 
 
 def test_elapsed_times() -> None:
@@ -89,3 +95,26 @@ def test_a_process_that_ends_meanwhile_or_isnt_yours() -> None:
         )  # fmt: skip
         assert why is not None
         assert words in why
+
+
+def test_a_program_replaced_after_a_session_started_is_noticed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = tmp_path / "versions" / "1.2"
+    real.parent.mkdir()
+    real.write_text("")
+    real.chmod(0o755)
+    os.utime(real, (1000, 1000))
+    link = tmp_path / "bin" / "agent"
+    link.parent.mkdir()
+    link.symlink_to(real)
+    os.utime(link, (5000, 5000), follow_symlinks=False)  # the update switched the link
+    monkeypatch.setenv("PATH", str(link.parent))
+    monkeypatch.setattr(process, "program_path", REAL_PROGRAM_PATH)
+    assert REAL_PROGRAM_PATH("agent") == real
+    assert REPLACED_SINCE("agent", started_at=2000)  # started before the switch
+    assert not REPLACED_SINCE("agent", started_at=4990)  # within a minute: the same install
+    assert not REPLACED_SINCE("agent", started_at=6000)
+    assert not REPLACED_SINCE("agent", started_at=0)  # unknown start
+    assert not REPLACED_SINCE("missing", started_at=2000)
+    assert REAL_PROGRAM_PATH("missing") is None

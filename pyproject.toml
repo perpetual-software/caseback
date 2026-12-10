@@ -8,7 +8,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "Perpetual Software Ltd" }]
 requires-python = ">=3.11"
 dependencies = []
-keywords = ["coding-agents", "claude-code", "ai", "terminal", "dashboard", "tui", "tmux", "monitoring"]
+keywords = ["coding-agents", "claude-code", "codex", "antigravity", "ai", "terminal", "dashboard", "tui", "tmux", "monitoring"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",

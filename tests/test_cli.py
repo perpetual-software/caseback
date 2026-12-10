@@ -99,6 +99,7 @@ def test_agents_lists_the_built_in_adapters(
     rows = {line.split()[0]: line.split() for line in out.splitlines()[1:]}
     assert rows["claude"][1:4] == ["Claude", "Code", "yes"]
     assert rows["antigravity"][1:4] == ["Antigravity", "CLI", "no"]  # none on this test machine
+    assert rows["codex"][1:4] == ["Codex", "CLI", "no"]
     assert "statusline" in out
 
 

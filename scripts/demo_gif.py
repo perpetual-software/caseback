@@ -28,10 +28,11 @@ from PIL import Image
 from rich.console import Console
 from rich.text import Text
 
+from caseback.agents.claude.agent import MODEL_ALIASES
 from caseback.collect import gather
 from caseback.demo import demo_agents
 from caseback.launch import Launcher
-from caseback.model import Session, Snapshot, Status
+from caseback.model import ModelOption, Session, Snapshot, Status
 from caseback.ui import live
 from caseback.ui.live import LiveView
 from caseback.ui.text import Painter, width
@@ -172,6 +173,12 @@ SCRIPT: list[tuple[str | Action, str | None, int]] = [
     ("n", "n · start a session: browse folders from where caseback started", 12),
     ("b", "type to narrow the folders", 2),
     ("i", "type to narrow the folders", 8),
+    ("\r", "⏎ · then pick a model, or keep the agent's default", 8),
+    *[(k, "type to narrow the models", 2) for k in "son"],
+    ("", "type to narrow the models", 6),
+    ("\r", "⏎ · and give it a name, if you like", 4),
+    *[(k, "⏎ · and give it a name, if you like", 1) for k in "pdf invoices"],
+    ("", "⏎ · and give it a name, if you like", 6),
     ("\r", "⏎ · it starts beside caseback", 1),
     (start_billing, "⏎ · it starts beside caseback", 30),
     (back_to("Write the v2 upgrade guide"), "Ctrl-\\ · back, and select a finished session", 8),
@@ -206,12 +213,20 @@ class _Tmux(Tmux):
 
 
 class _Starter:
-    """The one agent the folder picker offers to start (never run)."""
+    """The one agent the folder picker offers to start (never run), asking for a model and
+    a name as Claude Code does."""
 
     id, name, env = "demo", "Claude Code (demo)", ()
+    chooses_model = names_sessions = True
 
     def start_command(self, cwd: str) -> list[str]:
         return ["claude"]
+
+    def start_with(self, cwd: str, *, model: str = "", name: str = "") -> list[str]:
+        return ["claude"]
+
+    def models(self) -> list[ModelOption]:
+        return list(MODEL_ALIASES)
 
     def recent(self, limit: int) -> list[object]:
         return []

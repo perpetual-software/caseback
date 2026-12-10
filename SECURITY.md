@@ -25,17 +25,22 @@ bugs:
 - caseback changing anything in an agent's folder, including by opening its SQLite
   databases in place (it reads Antigravity CLI's from a private copy), or leaving such a
   copy behind;
-- caseback making any network request (agents' own usage commands, such as `agy usage`,
-  which caseback runs unless you pass `--no-usage-commands`, are the agent's own requests);
+- caseback making any network request (agents' own commands, such as `agy usage`, which
+  caseback runs unless you pass `--no-usage-commands`, and `agy models` when you start an
+  agy session, are the agent's own requests);
 - text from a transcript reaching the terminal as an escape sequence;
 - an agent command, such as `caseback claude statusline`, writing anywhere other than its
   own cache folder (`~/.cache/caseback/<agent>/`);
 - caseback running any command other than an adapter's own start, resume or usage command
   (`agy usage --json`), or
   building one from unchecked text such as a conversation id, title or folder name;
+- caseback taking a lock an agent uses to mark a running conversation (Codex CLI's
+  `thread-writer-locks`, Antigravity CLI's `presence`), which it may only see is held;
 - caseback typing into a session;
-- caseback ending any process other than the one session you chose with `X` and confirmed
-  with `y`, or ending one without that confirmation;
+- caseback ending any process other than the one session you chose with `X` or `R` and
+  confirmed with `y`, or ending one without that confirmation;
+- a restart (`R`) replacing anything in a tmux pane other than the session you chose, after
+  it ended, or caseback's own wrapper left waiting there;
 - text from a session reaching tmux as a command, format or style;
 - `Ctrl-\` bound over a binding you made yourself, acting for a terminal other than the one
   you use caseback from, or left bound after caseback quits;

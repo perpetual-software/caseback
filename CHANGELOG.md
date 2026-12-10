@@ -6,6 +6,39 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-10
+
+### Added
+
+- Codex CLI support. caseback finds running `codex` sessions by the lock file each holds
+  open (or the background server it started holds for it) and reads Codex's own files
+  (`~/.codex`, or `$CODEX_HOME`): title, model, context window, tokens, the commands it ran,
+  edited files, sub-agents, and your plan's 5-hour and weekly limits. A session shows as
+  needing permission while its last step is a command asking to leave Codex's sandbox, which
+  Codex doesn't write down, so this is a guess (the README says what it misses). `n` starts
+  `codex`, and `r` and `R` use `codex resume`. Built against Codex 0.175.
+- `R` restarts the selected session, after you confirm with `y`: caseback closes it as `X`
+  does, then picks the same conversation up again in the same tmux pane, in the permission
+  mode (Claude Code) or on the model (Codex) it was on. It won't restart a session that's
+  working, warns if one is waiting for you, and refuses one whose conversation it can only
+  guess.
+- Sessions say when a newer version of their agent is installed: an agent updates itself,
+  but the sessions already running keep the old version until restarted. Claude Code and
+  Codex cards show the version waiting for them (`↑ 2.1.341`), and Antigravity CLI cards
+  `↑ update`. The footer counts the ones `R` can restart. `--json` has it as
+  `update_installed`.
+- `n` asks which model to start a new session on (the agent's default, the ones it offers,
+  or one you type), and, for Claude Code, what to name it (`--name`, which Claude Code shows
+  and keeps). `Enter` skips both. Codex's models come from its own list, and Antigravity
+  CLI's from `agy models`.
+- For adapters: `restart_command()` and `restart_refused()`, `start_with()`, `models()`,
+  `chooses_model` and `names_sessions`, `Session.update` and `ModelOption`. The lock-file
+  session finder Antigravity CLI used is now shared as `caseback.agents.locked`.
+
+### Changed
+
+- CI installs tmux, so the tests that drive a real (throwaway) tmux server run there too.
+
 ## [0.5.0] - 2026-12-09
 
 ### Added
@@ -203,7 +236,8 @@ First release.
 - `--once` and `--json` snapshots, and a `--demo` mode with made-up sessions.
 - Keyboard navigation, a details view, and opening a session's folder.
 
-[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/perpetual-software/caseback/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/perpetual-software/caseback/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/perpetual-software/caseback/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/perpetual-software/caseback/compare/v0.2.0...v0.3.0

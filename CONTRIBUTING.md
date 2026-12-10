@@ -48,13 +48,15 @@ src/caseback/
     base.py          Agent: the interface every adapter implements
     registry.py      finds adapters: built-in, and plugins via entry points
     contract.py      check_agent(): the checks every adapter must pass
-    process.py       helpers for checking on an agent's process
+    process.py       helpers for checking on an agent's process, and the version installed
+    locked.py        finds sessions by the lock file each holds open (Codex, Antigravity)
     io.py            helpers adapters share: JSONL tailing, timestamps, cache files, git branch
     claude/          the Claude Code adapter (sessions, transcripts, limits, status line)
-    antigravity/     the Antigravity CLI adapter (SQLite copies, processes, transcripts, usage)
+    codex/           the Codex CLI adapter (lock holders, rollout files, limits, models)
+    antigravity/     the Antigravity CLI adapter (SQLite copies, processes, transcripts, usage, models)
   collect.py         gathers one Snapshot from every agent, isolating failures
   export.py          the --json format
-  launch.py          what n and r offer: folders and past conversations, from the adapters
+  launch.py          what n and r offer: folders, agents, models, names and past conversations
   ui/text.py         terminal width, safe text, styled segments
   ui/theme.py        colours and symbols
   ui/view.py         cards and header; pure functions of a Snapshot

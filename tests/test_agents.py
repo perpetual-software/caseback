@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from importlib.metadata import EntryPoint
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from caseback.agents.claude import ClaudeCode
 from caseback.agents.contract import check_agent
 from caseback.collect import gather
 from caseback.demo import DemoAgent
-from caseback.model import Activity, Status, UsageLimits
+from caseback.model import Activity, Session, Status, UsageLimits
 from caseback.ui.text import Painter
 from caseback.ui.view import Context, render
 
@@ -31,7 +32,7 @@ def plugins(monkeypatch: pytest.MonkeyPatch, **targets: str) -> None:
 def test_plugins_are_found_through_entry_points(monkeypatch: pytest.MonkeyPatch) -> None:
     plugins(monkeypatch, other="plugin_agents:OtherAgent")
     known = registry.specs()
-    assert set(known) == {"antigravity", "claude", "other"}
+    assert set(known) == {"antigravity", "claude", "codex", "other"}
     assert known["other"].load() is OtherAgent
 
 
@@ -247,3 +248,26 @@ def test_a_branch_switch_shows_and_the_adapters_own_activity_is_untouched(
     assert second is not None
     assert second.git_branch == "fix"
     assert kept.git_branch == ""
+
+
+def test_restarting_resumes_the_conversation_or_starts_afresh_without_one() -> None:
+    sid = "0f6c7a3e-1d2b-4c5d-8e9f-0a1b2c3d4e5f"
+    s = Session(
+        agent="claude", agent_name="Claude Code", session_id=sid, pid=1, cwd="/w",
+        status=Status.IDLE, raw_status="idle", alive=True, started_at=NOW, status_since=NOW,
+    )  # fmt: skip
+    agent = ClaudeCode()
+    assert agent.restart_command(s) == ["claude", "--resume", sid]
+    assert agent.restart_command(replace(s, status=Status.NEW)) == ["claude"]
+    in_mode = replace(s, activity=Activity(permission_mode="auto"))
+    assert agent.restart_command(in_mode) == [
+        "claude",
+        "--resume",
+        sid,
+        "--permission-mode",
+        "auto",
+    ]
+    bypassing = replace(s, activity=Activity(permission_mode="bypassPermissions"))
+    assert agent.restart_command(bypassing) == ["claude", "--resume", sid]  # yours to turn on
+    odd = replace(s, activity=Activity(permission_mode="--dangerously-skip-permissions"))
+    assert agent.restart_command(odd) == ["claude", "--resume", sid]
