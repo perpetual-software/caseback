@@ -60,7 +60,11 @@ def session_json(s: Session) -> dict[str, Any]:
 
 
 def snapshot_json(snap: Snapshot) -> str:
-    data = {
+    return json.dumps(snapshot_dict(snap), indent=2)
+
+
+def snapshot_dict(snap: Snapshot) -> dict[str, Any]:
+    return {
         "schema_version": SCHEMA_VERSION,
         "generated_at": snap.taken_at,
         "watching": snap.watching,
@@ -78,4 +82,3 @@ def snapshot_json(snap: Snapshot) -> str:
         ],
         "problems": snap.problems,
     }
-    return json.dumps(data, indent=2)

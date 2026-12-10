@@ -37,7 +37,7 @@ from typing import Any
 from caseback.agents.io import read_json, write_json_atomic
 from caseback.agents.process import pid_alive
 from caseback.launch import Choice, Launcher
-from caseback.model import Session, Snapshot, Status, WaitReason
+from caseback.model import Session, Snapshot, Status, WaitReason, matches
 from caseback.ui import theme as t
 from caseback.ui.text import Painter, Seg, clean, short_home, width
 from caseback.ui.tmux import BACK_KEY_NAME, Pane, Start, Tmux, shell_line
@@ -184,30 +184,6 @@ def _trim_word(text: str) -> str:
         return ""
     cut = max(trimmed.rfind(" "), trimmed.rfind("/"))
     return trimmed[: cut + 1] if cut >= 0 else ""
-
-
-def _matches_filter(session: Session, query: str) -> bool:
-    words = query.lower().split()
-    if not words:
-        return True
-    parts = [
-        session.label,
-        session.title,
-        session.cwd,
-        session.agent,
-        session.agent_name,
-        session.status.value,
-    ]
-    if session.activity is not None:
-        parts += [
-            session.activity.git_branch,
-            session.activity.model,
-            session.activity.last_prompt,
-            session.activity.last_action,
-            session.activity.waiting_on,
-        ]
-    haystack = " ".join(parts).lower()
-    return all(w in haystack for w in words)
 
 
 def load_marks(path: Path | None) -> set[str]:
@@ -898,7 +874,7 @@ class LiveView:
     def _display_snapshot(self) -> Snapshot:
         if not self.filter_text:
             return self.snapshot
-        matched = [s for s in self.snapshot.sessions if _matches_filter(s, self.filter_text)]
+        matched = [s for s in self.snapshot.sessions if matches(s, self.filter_text)]
         return replace(self.snapshot, sessions=matched)
 
     def draw(self, tick: int) -> tuple[Frame, int]:

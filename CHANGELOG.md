@@ -8,6 +8,11 @@ All notable changes to caseback are listed here. The format follows
 
 ### Added
 
+- `caseback --watch` prints the sessions as JSON, then one JSON line for each change
+  (started, ended, needs you, done, other status), for scripts.
+- `caseback wait` waits until a session needs you or finishes (or `--for needs-you`,
+  `done`, `idle`, `ended`), optionally only sessions some words match, prints it as a
+  JSON line and exits; 124 after `--timeout`.
 - *Done* marks are kept when caseback restarts, for sessions still idle
   (`~/.cache/caseback/live/done.json`).
 - `Tab` goes to the next session that needs you: waiting, or done and not yet looked at.

@@ -8,6 +8,8 @@ caseback <agent> <command> ...   a command an agent adapter provides
 from __future__ import annotations
 
 import argparse
+import contextlib
+import json
 import os
 import shutil
 import sys
@@ -15,7 +17,7 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
-from caseback import __version__
+from caseback import __version__, events
 from caseback.agents import registry
 from caseback.agents.base import Agent, AgentOptions
 from caseback.agents.io import cache_path
@@ -32,6 +34,7 @@ DESCRIPTION = (
 EPILOG = """\
 other commands:
   caseback agents                 list installed agent adapters and their commands
+  caseback wait [WORDS]           wait until a session needs you or finishes (--help)
   caseback <agent> <command>      run an adapter-specific command (see `caseback agents`)
 
 keys:
@@ -111,6 +114,11 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     out = ap.add_mutually_exclusive_group()
     out.add_argument("--once", action="store_true", help="print one snapshot and exit")
     out.add_argument("--json", action="store_true", help="print one snapshot as JSON and exit")
+    out.add_argument(
+        "--watch",
+        action="store_true",
+        help="print the sessions as JSON, then a JSON line for each change, until stopped",
+    )
     ap.add_argument(
         "--demo",
         action="store_true",
@@ -197,9 +205,55 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     if argv[:1] == ["agents"]:
         return list_agents()
+    if argv[:1] == ["wait"]:
+        return wait_command(argv[1:])
     if argv and argv[0] in registry.specs():
         return run_agent_command(argv[0], argv[1:])
     return dashboard(parse_args(argv), argv)
+
+
+def _write_line(line: str) -> None:
+    sys.stdout.write(line + "\n")
+    sys.stdout.flush()
+
+
+def wait_command(argv: Sequence[str]) -> int:
+    """`caseback wait`: block until a session needs you, finishes, or the like."""
+    ap = argparse.ArgumentParser(
+        prog="caseback wait",
+        description="Wait until a session needs you or finishes (by default), print it as "
+        "a JSON line, and exit. Exits 124 if --timeout passes first.",
+    )
+    ap.add_argument("words", nargs="*", help="only sessions with all these words, as / filters")
+    ap.add_argument(
+        "--for",
+        dest="until",
+        choices=events.WAITS,
+        default="attention",
+        help="attention: needs you or finishes (default); needs-you and idle: already so "
+        "counts; done and ended: only a change after caseback wait starts",
+    )
+    ap.add_argument("--timeout", type=float, metavar="SECONDS", help="give up after this long")
+    ap.add_argument("-a", "--agent", action="append", metavar="ID", help="only this agent")
+    ap.add_argument("-i", "--interval", type=float, default=2.0, metavar="SECONDS")
+    ap.add_argument("--no-usage-commands", action="store_true", help=argparse.SUPPRESS)
+    args = ap.parse_args(argv)
+    args.demo = args.all = args.desktop = False
+    agents, problems = watched_agents(args, str(Path.home()))
+    deadline = None if args.timeout is None else time.time() + max(args.timeout, 0)
+    try:
+        found = events.wait(
+            events.follow(lambda now: gather(agents, now, problems), max(args.interval, 0.5)),
+            until=args.until,
+            query=" ".join(args.words),
+            deadline=deadline,
+        )
+    except KeyboardInterrupt:
+        return 130
+    if found is None:
+        return events.TIMED_OUT
+    _write_line(json.dumps(found))
+    return 0
 
 
 def watched_agents(args: argparse.Namespace, home: str) -> tuple[list[Agent], dict[str, str]]:
@@ -235,6 +289,14 @@ def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
 
     if args.json:
         print(snapshot_json(load(time.time())))
+        return 0
+    if args.watch:
+        with contextlib.suppress(KeyboardInterrupt, BrokenPipeError):  # stopped, or reader gone
+            events.watch(
+                events.follow(load, max(args.interval, 0.5)),
+                _write_line,
+                gone=lambda: events.reader_gone(sys.stdout.fileno()),
+            )
         return 0
 
     painter = make_painter(args.no_color)

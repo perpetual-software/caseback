@@ -149,6 +149,8 @@ caseback --bell       # also ring the terminal bell when a session finishes or n
 caseback --all        # include sessions that have exited
 caseback --once               # print one snapshot and exit
 caseback --json               # print one snapshot as JSON, for scripts
+caseback --watch              # the same, then a JSON line for each change
+caseback wait                 # wait until a session needs you or finishes
 caseback --compact            # start with compact 3-line cards
 caseback --no-animation       # no spinners; redraw only for changes, keys, once a minute
 caseback --no-usage-commands  # don't run agents' usage-limit commands
@@ -298,6 +300,23 @@ its own allowances; groups you haven't used are left out, unless you haven't use
 usage limits and any agent that couldn't be read. The output has a
 `schema_version`, which goes up when a field is removed or changes meaning. New fields can
 appear at any time.
+
+`caseback --watch` prints the same first, then one JSON line for each change, for as long
+as it runs: a session `started` or `ended`, `needs-you`, is `done` (finished its work), or
+changed `status` otherwise. Each says when, the session's state before, and the session as
+`--json` has it.
+
+`caseback wait` blocks until a session needs you or finishes, prints that event as one
+JSON line, and exits, so a script (or another agent) can wait on one:
+
+```sh
+caseback wait invoices --for done && say "invoices is done"
+caseback wait --for needs-you --timeout 600   # exits 124 if nobody needs you in 10 minutes
+```
+
+Words narrow it to the sessions they match, as `/` does. `--for needs-you` and `--for idle`
+are met by a session already so; `done` and `ended` only by a change after `wait` starts.
+Both look every 2 seconds (`-i`), so a change that comes and goes in between isn't seen.
 
 ## How it works
 

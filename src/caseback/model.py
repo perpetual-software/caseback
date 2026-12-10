@@ -219,3 +219,30 @@ def sort_sessions(sessions: list[Session], done: Collection[str] = ()) -> list[S
         return (2 + STATUS_ORDER[s.status], -s.started_at)
 
     return sorted(sessions, key=rank)
+
+
+def matches(session: Session, query: str) -> bool:
+    """Whether every word of `query` is in the session's title, folder, agent, status,
+    branch, model, last prompt, action or what it waits on (case ignored): the live
+    view's `/` filter, and `caseback wait`'s."""
+    words = query.lower().split()
+    if not words:
+        return True
+    parts = [
+        session.label,
+        session.title,
+        session.cwd,
+        session.agent,
+        session.agent_name,
+        session.status.value,
+    ]
+    if session.activity is not None:
+        parts += [
+            session.activity.git_branch,
+            session.activity.model,
+            session.activity.last_prompt,
+            session.activity.last_action,
+            session.activity.waiting_on,
+        ]
+    haystack = " ".join(parts).lower()
+    return all(w in haystack for w in words)
