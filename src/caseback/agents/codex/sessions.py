@@ -20,7 +20,7 @@ import json
 import re
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 
@@ -288,7 +288,7 @@ class SessionReader:
         """`ps` gives whole seconds: keep the first start worked out for a pid."""
         first = self._started.get(p.pid)
         if first is not None and abs(first - p.started_at) < 2:
-            return Process(p.pid, first, p.cwd, p.conversation_id, p.argv, p.held)
+            return replace(p, started_at=first)
         return p
 
     def _claim(self, running: list[Process], hosts: list[Process], now: float) -> dict[int, Claim]:
@@ -311,6 +311,17 @@ class SessionReader:
             if how.verb == "resume" and how.target in free and not how.remote:
                 out[p.pid] = Claim(self._family(how.target, metas), Known.HELD)
                 del free[how.target]
+        for p in waiting:  # a server it started itself, serving one conversation, is its own
+            mine = [h for h in hosts if h.parent == p.pid and h.held]  # not its helpers
+            if p.pid in out or len(mine) != 1 or len(waiting) != 1:
+                continue  # another session without a lock of its own could be using it
+            ids = [c for c in mine[0].held if CONVERSATION_ID.fullmatch(c) and c not in taken]
+            if not ids or any(metas.get(c) is None for c in ids):
+                continue  # one not written yet could be anyone's
+            roots = [c for c in ids if (m := metas.get(c)) is not None and is_root(m)]
+            if len(roots) == 1 and set(ids) <= set(self._family(roots[0], metas)):
+                out[p.pid] = Claim(self._family(roots[0], metas), Known.HELD)
+                free.pop(roots[0], None)
         for p in waiting:  # otherwise, the only one in its folder; never for a fork, a
             # resume of another, or a session whose folder isn't its own
             how = asked[p.pid]

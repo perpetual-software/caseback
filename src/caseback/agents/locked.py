@@ -33,6 +33,7 @@ class Process:
     conversation_id: str  # the first lock it holds; "" if none (yet)
     argv: tuple[str, ...] = ()
     held: tuple[str, ...] = ()  # every lock it holds (a session's sub-agents may have theirs)
+    parent: int = 0  # the process that started it
 
 
 def run_command(args: Sequence[str]) -> str:
@@ -93,7 +94,8 @@ def find(
     def process(pid: int) -> Process:
         cwd, held = where.get(pid, ("", ()))
         first = held[0] if held else ""
-        return Process(pid, found[pid][1], cwd, first, tuple(found[pid][2]), held)
+        parent, started, argv = found[pid]
+        return Process(pid, started, cwd, first, tuple(argv), held, parent)
 
     sessions = sorted((process(pid) for pid in pids), key=lambda p: p.started_at)
     return Found(sessions, [process(pid) for pid in host_pids])

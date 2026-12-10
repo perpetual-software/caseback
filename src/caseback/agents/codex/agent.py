@@ -144,7 +144,11 @@ class CodexCLI(Agent):
             return self.start_command(session.cwd)
         if known is not Known.HELD:
             return None
-        return super().restart_command(session)
+        command = super().restart_command(session)
+        model = session.activity.model if session.activity else ""
+        if command and model and not model.startswith("-"):  # on the model it was on
+            command.append(f"--model={model}")
+        return command
 
     def restart_refused(self, session: Session) -> str:
         known = self._reader.known.get(session.key)

@@ -614,6 +614,8 @@ def test_restart_resumes_only_a_conversation_caseback_is_sure_of(codex: FakeCode
     codex.rollout(A, [meta(A), asked("hello"), said("hi")])
     codex.run(41, A)
     assert restart_of(codex.agent()) == (["codex", "resume", A], "")
+    codex.rollout(A, [turn_context()])  # it has been on a model: it comes back on it
+    assert restart_of(codex.agent()) == (["codex", "resume", A, "--model=gpt-6.2-sol"], "")
 
 
 def test_restart_starts_afresh_a_codex_not_yet_asked_anything(codex: FakeCodex) -> None:
@@ -817,3 +819,39 @@ def test_a_new_codex_session_starts_on_the_model_asked(codex: FakeCodex) -> None
     assert not agent.names_sessions
     assert agent.start_with("/w", model="gpt-6.2-sol") == ["codex", "--model=gpt-6.2-sol"]
     assert agent.start_with("/w") == ["codex"]
+
+
+def test_a_server_a_session_started_itself_holds_its_conversation(codex: FakeCodex) -> None:
+    """Seen on a real machine: `codex` starts the background server as its own child, and
+    the server, not the session, holds the conversation's lock."""
+    codex.rollout(A, [meta(A, cwd="/work/app"), asked("review the site")])
+    codex.rollout(SUB, [sub_meta()])
+    server = replace(SERVER, held=(A, SUB), parent=41)
+    helper = replace(SERVER, pid=10, argv=("codex", "app-server", "daemon"), parent=41)
+    codex.hosts = [server, helper]
+    codex.run(41, argv=("codex", "--model=gpt-6.2-sol"), cwd="/elsewhere")
+    agent = codex.agent()
+    [s] = agent.sessions(NOW)
+    assert s.session_id == A  # its folder didn't need to match
+    assert restart_of(agent) == (["codex", "resume", A], "")
+
+
+@pytest.mark.parametrize("case", ["two sessions", "two conversations", "not written yet"])
+def test_a_servers_parent_isnt_enough_when_it_could_be_anothers(
+    codex: FakeCodex, case: str
+) -> None:
+    codex.rollout(A, [meta(A, cwd="/work/app")])
+    held: tuple[str, ...] = (A,)
+    if case == "two conversations":
+        codex.rollout(B, [meta(B, cwd="/work/other")])
+        held = (A, B)
+    elif case == "not written yet":
+        held = (A, B)
+    codex.hosts = [replace(SERVER, held=held, parent=41)]
+    codex.run(41, cwd="/work/elsewhere")
+    if case == "two sessions":  # the other may be using its server
+        codex.run(42, cwd="/work/elsewhere")
+    agent = codex.agent()
+    first = next(s for s in agent.sessions(NOW) if s.pid == 41)
+    assert agent.restart_command(first) is None
+    assert agent.restart_refused(first)

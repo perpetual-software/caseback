@@ -87,10 +87,11 @@ Codex waits on quietly can look the same for a while, and approvals Codex asks f
 ways (an MCP tool, say) show as *busy*. A question Codex asks you in its reply shows as
 *idle*, as it does for other agents.
 
-A Codex session usually holds its own conversation's lock, so caseback knows which it is.
-With Codex's background server (`codex app-server`) holding them instead, caseback matches
-a terminal to the conversation it resumed by id, or guesses from its folder when only one
-conversation there could be its own. A `codex fork`, or a session caseback can't match,
+A Codex session holds its own conversation's lock, or starts Codex's background server
+(`codex app-server`) to hold it, so caseback knows which conversation it's on. When a server
+holds conversations for more than one session, caseback matches a terminal to the
+conversation it resumed by id, or guesses from its folder when only one conversation there
+could be its own. A `codex fork`, or a session caseback can't match,
 shows as *other* (*conversation not known yet*). `R` restarts a Codex session only when
 caseback is sure which conversation it's on: never on a guess. With the background server,
 "resumed by id" comes from the terminal's command line, so after `/new` in a terminal
