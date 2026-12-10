@@ -49,6 +49,13 @@ jobs:
           python-version: ${{ matrix.python }}
           enable-cache: true
       - run: uv sync --locked
+      - name: Install tmux, for the tests that drive a throwaway tmux server
+        run: |
+          command -v tmux || if [ "$RUNNER_OS" = macOS ]; then
+            brew install tmux
+          else
+            sudo apt-get update -q && sudo apt-get install -y -q tmux
+          fi
       - run: uv run pytest --cov --cov-report=term
 
   package:

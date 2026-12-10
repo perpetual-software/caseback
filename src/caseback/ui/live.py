@@ -34,6 +34,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
+from caseback.agents.process import pid_alive
 from caseback.launch import Choice, Launcher
 from caseback.model import Session, Snapshot, Status, WaitReason
 from caseback.ui import theme as t
@@ -103,7 +104,7 @@ class Restarting:
     pid: int  # its process before, which has to go first
     pane: str  # the tmux pane it runs in
     start: Start  # what brings it back
-    give_up: float  # if it is still running then, say so
+    slow: float  # if it is still running then, say so (once): it restarts when it ends
 
 
 @dataclass
@@ -214,6 +215,7 @@ class LiveView:
         self.load = load
         self.close = close  # None: closing sessions is off (--demo)
         self.restart = restart  # None: restarting sessions is off (--demo)
+        self.pid_alive = pid_alive  # whether a session's process is still there
         self.confirming: str | None = None  # the session X or R asked about
         self.action = "close"  # what the question asks to do: "close" or "restart"
         self.restarting: dict[str, Restarting] = {}  # key -> the restart under way
@@ -502,8 +504,8 @@ class LiveView:
             tmux.keep_open(pane.id, keep=False)
             self.say(f"didn't restart {label}: {why_not}")
             return
-        give_up = time.time() + CLOSE_WAIT_SECONDS
-        self.restarting[session.key] = Restarting(label, session.pid, pane.id, start, give_up)
+        slow = time.time() + CLOSE_WAIT_SECONDS
+        self.restarting[session.key] = Restarting(label, session.pid, pane.id, start, slow)
         self.say(f"restarting {label}…")
 
     def _check_closing(self) -> None:
@@ -512,14 +514,13 @@ class LiveView:
         alive = {s.key for s in self.sessions if s.alive}
         running = {(s.key, s.pid) for s in self.sessions if s.alive}
         for key, r in list(self.restarting.items()):
-            if (key, r.pid) not in running:
+            # not just unlisted: an agent can drop its record before its process has gone
+            if (key, r.pid) not in running and not self.pid_alive(r.pid):
                 del self.restarting[key]
                 self._start_again(r)
-            elif now >= r.give_up:
-                del self.restarting[key]
-                if self.tmux:
-                    self.tmux.keep_open(r.pane, keep=False)
-                self.say(f"{r.label} is still running: close it from its own window")
+            elif r.slow and now >= r.slow:
+                self.restarting[key] = replace(r, slow=0.0)
+                self.say(f"{r.label} is taking a while to close: it restarts once it has")
         for key, (label, give_up) in list(self.closing.items()):
             if key not in alive:
                 del self.closing[key]
@@ -926,10 +927,13 @@ class LiveView:
         wide_help = HELP_TMUX_WIDE if has_tmux else HELP_WIDE
         narrow_help = HELP_TMUX_NARROW if has_tmux else HELP_NARROW
         help_line = wide_help if len(wide_help) <= room else narrow_help
-        updates = sum(1 for s in self.sessions if s.alive and s.update) if has_tmux else 0
-        if updates:
-            some = "a session" if updates == 1 else f"{updates} sessions"
-            update_line = f"↑ {some} can update: R restarts the selected one   ? help   q quit"
+        panes = self.tmux.panes if self.tmux else {}
+        updates = sum(
+            1 for s in self.sessions
+            if s.alive and s.update and s.key in panes and s.status not in WORKING
+        )  # fmt: skip
+        if updates:  # ones R could restart now, before the usual keys
+            update_line = f"↑ {updates} can update (R)   {narrow_help}"
             help_line = update_line if len(update_line) <= room else help_line
         if self.away and self.back_key and self.tmux and self.tmux.inside:
             help_line = f"you're in a session beside caseback: {self.back_key} comes back"

@@ -198,7 +198,8 @@ isn't running. With no sessions running, caseback says how to start one.
 version until they're restarted. A card marked `↑ 2.1.341` runs an older version than the
 one now installed (`↑ update` for Antigravity CLI, which doesn't say which version a session
 runs). `R`, then `y`, restarts it in its own pane: caseback closes it as `X` does, then picks
-the same conversation up again (`claude --resume <id>`), so you keep its history. It does
+the same conversation up again (`claude --resume <id>`), so you keep its history (one
+with no conversation yet just starts again). It does
 the same for a session that's up to date, to pick up changed settings. caseback won't restart
 a session while it's working, and says so if it is waiting for you, because whatever it asked
 is lost. Only the conversation comes back: options it was started with, such as

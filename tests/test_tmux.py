@@ -5,9 +5,7 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
-import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Sequence
 
 import pytest
 
@@ -16,7 +14,7 @@ from caseback.model import Session, Status
 from caseback.ui import tmux as tmux_module
 from caseback.ui.tmux import BACK_KEY, Tmux, ttys_of
 
-from conftest import NOW
+from conftest import NOW, Run, children, pane_format, wait_for
 
 
 class FakeServer:
@@ -491,47 +489,10 @@ def test_an_older_caseback_is_restarted_as_this_one_in_place(tmux_installed: Non
 
 
 # ── restarting a session in its pane, on a real (throwaway) tmux server ────────
-Run = Callable[[list[str]], str | None]
-
-
-@pytest.fixture
-def real_tmux(monkeypatch: pytest.MonkeyPatch) -> Iterator[Run]:
-    if shutil.which("tmux") is None:
-        pytest.skip("tmux isn't installed")
-    # its own server, never yours; a short path, as sockets' paths are limited (104 on macOS)
-    sockets = tempfile.mkdtemp(prefix="cb-", dir="/tmp")
-    monkeypatch.setenv("TMUX_TMPDIR", sockets)
-
-    def run(args: list[str]) -> str | None:
-        return tmux_module.run_tmux(["-L", "restart-test", "-f", "/dev/null", *args])
-
-    yield run
-    run(["kill-server"])
-    shutil.rmtree(sockets, ignore_errors=True)
-
-
-def _wait_for(check: Callable[[], bool], seconds: float = 5) -> bool:
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        if check():
-            return True
-        time.sleep(0.05)
-    return False
-
-
 def _new_pane(run: Run, line: str) -> str:
     made = run(["new-session", "-d", "-P", "-F", "#{pane_id}", "sh", "-c", line])
     assert made is not None
     return made.strip()
-
-
-def _state(run: Run, pane: str, fmt: str) -> str:
-    return (run(["display-message", "-p", "-t", pane, fmt]) or "").strip()
-
-
-def _children(pid: str) -> list[int]:
-    out = subprocess.run(["pgrep", "-P", pid], capture_output=True, text=True, check=False)
-    return [int(p) for p in out.stdout.split()]
 
 
 NEW_TEST_LINE = "sleep 41"
@@ -542,14 +503,14 @@ def test_a_restarted_sessions_pane_runs_it_again_in_place(real_tmux: Run) -> Non
     pane = _new_pane(run, tmux_module.shell_line(["sleep", "40"]) or "")
     tmux = Tmux(run=run)
     assert tmux.keep_open(pane, keep=True)
-    shell = _state(run, pane, "#{pane_pid}")
-    assert _wait_for(lambda: bool(_children(shell)))
-    for child in _children(shell):  # the session, ended as X ends it
+    shell = pane_format(run, pane, "#{pane_pid}")
+    assert wait_for(lambda: bool(children(shell)))
+    for child in children(shell):  # the session, ended as X ends it
         os.kill(child, signal.SIGTERM)
-    assert _wait_for(lambda: _state(run, pane, "#{pane_dead}") == "1")  # kept, not closed
+    assert wait_for(lambda: pane_format(run, pane, "#{pane_dead}") == "1")  # kept, not closed
     assert tmux.restart_in(pane, tmux_module.Start(NEW_TEST_LINE, "/"))
-    assert _state(run, pane, "#{pane_dead}") == "0"
-    assert NEW_TEST_LINE in _state(run, pane, "#{pane_start_command}")
+    assert pane_format(run, pane, "#{pane_dead}") == "0"
+    assert NEW_TEST_LINE in pane_format(run, pane, "#{pane_start_command}")
 
 
 def test_a_pane_left_waiting_by_an_older_caseback_is_reused(real_tmux: Run) -> None:
@@ -557,13 +518,13 @@ def test_a_pane_left_waiting_by_an_older_caseback_is_reused(real_tmux: Run) -> N
     old = f"sleep 40 || {{ echo; echo {tmux_module.FAILED}; read _; }}"  # caseback 0.4
     pane = _new_pane(run, old)
     tmux = Tmux(run=run)
-    shell = _state(run, pane, "#{pane_pid}")
-    assert _wait_for(lambda: bool(_children(shell)))
-    for child in _children(shell):  # the session ends; its wrapper waits for Enter
+    shell = pane_format(run, pane, "#{pane_pid}")
+    assert wait_for(lambda: bool(children(shell)))
+    for child in children(shell):  # the session ends; its wrapper waits for Enter
         os.kill(child, signal.SIGTERM)
-    assert _wait_for(lambda: not _children(shell))
+    assert wait_for(lambda: not children(shell))
     assert tmux.restart_in(pane, tmux_module.Start(NEW_TEST_LINE, "/"))
-    assert _wait_for(lambda: NEW_TEST_LINE in _state(run, pane, "#{pane_start_command}"))
+    assert wait_for(lambda: NEW_TEST_LINE in pane_format(run, pane, "#{pane_start_command}"))
 
 
 def test_a_pane_running_your_own_shell_is_never_taken_over(real_tmux: Run) -> None:
@@ -571,7 +532,7 @@ def test_a_pane_running_your_own_shell_is_never_taken_over(real_tmux: Run) -> No
     pane = _new_pane(run, "sleep 40")  # not caseback's: the session ended, your shell is left
     tmux = Tmux(run=run)
     assert not tmux.restart_in(pane, tmux_module.Start(NEW_TEST_LINE, "/"))
-    assert _state(run, pane, "#{pane_start_command}") == 'sh -c "sleep 40"'
+    assert "sleep 40" in pane_format(run, pane, "#{pane_start_command}")  # as it was
     assert not tmux.restart_in("%999", tmux_module.Start(NEW_TEST_LINE, "/"))  # gone
 
 
@@ -584,4 +545,5 @@ def test_a_restart_that_cant_reuse_the_pane_opens_a_window_without_switching(
     tmux.refresh([])
     assert tmux.start_hidden(tmux_module.Start(NEW_TEST_LINE, "/"), near=pane)
     windows = run(["list-windows", "-a", "-F", "#{window_active} #{pane_start_command}"]) or ""
-    assert f'0 sh -c "{NEW_TEST_LINE}"' in windows.splitlines()  # made, but not switched to
+    [made] = [w for w in windows.splitlines() if NEW_TEST_LINE in w]
+    assert made.startswith("0 ")  # made, but not switched to

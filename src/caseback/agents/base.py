@@ -17,7 +17,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from caseback.model import Conversation, Session, UsageLimits
+from caseback.model import Conversation, Session, Status, UsageLimits
 
 AGENT_ID = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
 
@@ -86,7 +86,10 @@ class Agent(ABC):
     def restart_command(self, session: Session) -> list[str] | None:
         """The command that brings `session` back once closed, run in its folder: by
         default the one that resumes its conversation. Used to restart a session on
-        a newer version of the agent, or to pick up changed settings."""
+        a newer version of the agent, or to pick up changed settings. A session with
+        no conversation yet has nothing to resume, so it starts afresh in its folder."""
+        if session.status is Status.NEW:
+            return self.start_command(session.cwd)
         return self.resume_command(
             Conversation(session.agent, session.session_id, session.title, session.cwd, 0.0)
         )
