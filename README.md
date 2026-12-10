@@ -16,7 +16,7 @@ where you work from: jump into a session, come back, and start new ones from the
 > some have an *exhibition caseback*: a glass window that lets you watch the movement work.
 > caseback is that window for your agents.
 
-It supports Claude Code and Antigravity CLI out of the box. Each agent is read through its own
+It supports Claude Code, Codex CLI and Antigravity CLI out of the box. Each agent is read through its own
 adapter, so others can be added without changing the rest of caseback
 ([supported agents](#supported-agents)).
 
@@ -69,17 +69,25 @@ card says which agent it is.
 | Agent | Reads | Usage limits | Start and resume (`n`, `r`) |
 | ----- | ----- | ------------ | --------------------------- |
 | [Claude Code](https://code.claude.com) | `~/.claude` (or `$CLAUDE_CONFIG_DIR`) | 5-hour and weekly, [via the status line](#plan-usage-limits) | `claude`, `claude --resume` |
+| [Codex CLI](https://developers.openai.com/codex/cli) (`codex`) | `~/.codex` (or `$CODEX_HOME`) | 5-hour and weekly, [from its own files](#plan-usage-limits) | `codex`, `codex resume` |
 | [Antigravity CLI](https://antigravity.google) (`agy`) | `~/.gemini/antigravity-cli` | 5-hour and weekly, [via `agy usage`](#plan-usage-limits) | `agy`, `agy --conversation` |
 
 With sessions from more than one agent on screen, each card names its agent on its top line,
 in a colour of its own. `n` asks which agent to start once you've picked a folder.
 
-The Antigravity CLI adapter is new and was built against agy 1.5.27. agy keeps its state in
-an undocumented format, so a new agy release can break it: sessions might then show as *new*
-or *busy* when they aren't. Please [report it][support] if they do.
+The Codex CLI and Antigravity CLI adapters are new, built against Codex 0.175 and agy 1.5.27.
+Both keep their state in undocumented formats, so a new release can break them: sessions
+might then show as *new* or *busy* when they aren't. Please [report it][support] if they do.
 
-Other agents that keep their state on disk, such as OpenAI's Codex CLI, can be added with an
-adapter. See [adding an agent].
+Codex doesn't write down that it's waiting for your approval until you answer. caseback
+shows a Codex session as needing permission while a command that asked to run outside
+Codex's sandbox has no result yet, which is when Codex asks you. A question Codex asks you
+in its reply shows as *idle*, as it does for other agents. With Codex's background server
+(`codex app-server`), each terminal is matched to its conversation by the id it was resumed
+with, or by its folder when only one conversation there could be its own.
+
+Other agents that keep their state on disk can be added with an adapter. See
+[adding an agent].
 An adapter can live in caseback or ship as its own package, and `caseback agents` lists
 the ones installed. The adapter interface is new and may change before 1.0.
 
@@ -239,6 +247,9 @@ Claude Code then shows a short status line (model, context used, and both limits
 caseback saves the limits, and each session's context window size, for the dashboard. This
 replaces any status line you already have.
 
+Codex CLI writes its limits into each conversation's file with every reply, so caseback
+shows them as of Codex's latest reply, with nothing to set up.
+
 Antigravity CLI keeps its limits on Google's servers, so caseback asks `agy usage --json` for
 them, in the background, while an agy session is running, and at most once every 5 minutes.
 It saves the answer in `~/.cache/caseback/antigravity/usage.json`. Each group of models has
@@ -294,10 +305,11 @@ long sessions.
   pane (keeping it open with tmux's `remain-on-exit` until then), or in a new tmux window if
   your own shell runs in the pane.
 - **Checks which version is installed** by looking at the agent's program on your `PATH`
-  (where `claude` links to, or when `agy` last changed). It never runs it to ask.
+  (where `claude` or `codex` links to, or when `agy` last changed). It never runs it to ask.
 - **Other programs it runs.** `ps`, to find which terminal each session runs in and which
-  `agy` processes are running; `lsof`, only while `agy` runs and not on Linux (which has
-  `/proc`), to find each one's folder and conversation; `open` (or `xdg-open`) when you press
+  `agy` and `codex` processes are running; `lsof`, only while one of those runs and not on
+  Linux (which has `/proc`), to find each one's folder and conversation from the lock file it
+  holds open (caseback never takes those locks itself); `open` (or `xdg-open`) when you press
   `o`; and `tmux`.
 - **tmux, when you use it.** caseback asks tmux to move, zoom, swap and open panes; to start
   a server if none is running when you start a session; to attach your terminal and, with

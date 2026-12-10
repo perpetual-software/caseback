@@ -10,6 +10,13 @@ All notable changes to caseback are listed here. The format follows
 
 ### Added
 
+- Codex CLI support. caseback finds running `codex` sessions by the lock file each holds
+  open and reads Codex's own files (`~/.codex`, or `$CODEX_HOME`): title, model, context
+  window, tokens, the commands it ran, edited files, sub-agents, and your plan's 5-hour and
+  weekly limits. A session shows as needing permission while a command that asked to leave
+  Codex's sandbox has no result yet. `n` starts `codex`, and `r` and `R` use `codex resume`.
+  Built against Codex 0.175.
+
 - Sessions say when a newer version of their agent is installed: an agent updates itself,
   but the sessions already running keep the old version until restarted. Claude Code cards
   show the version waiting for them (`↑ 2.1.341`), and Antigravity CLI cards `↑ update`. The

@@ -167,6 +167,15 @@ tell that the program changed. The card shows it, and `R` offers to restart onto
 `PATH` was replaced after the session started. Find out cheaply and cache it: never run the
 agent to ask its version.
 
+### Agents that record no process per session
+
+If your agent writes only conversation files, find out which are running another way.
+Codex CLI and Antigravity CLI each hold a lock file open, named after the conversation,
+while it runs. `caseback.agents.locked.find()` lists your agent's interactive processes
+(by program name, leaving out one-off commands you name) with their folder and the locks
+they hold, using `/proc` on Linux and one `lsof` call elsewhere. Never take such a lock
+yourself: the agent would think its conversation was open elsewhere.
+
 ### Rules that keep the dashboard reliable
 
 - **Never raise for bad input.** Agents change their file formats without warning. Skip

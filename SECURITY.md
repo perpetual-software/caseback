@@ -33,6 +33,8 @@ bugs:
 - caseback running any command other than an adapter's own start, resume or usage command
   (`agy usage --json`), or
   building one from unchecked text such as a conversation id, title or folder name;
+- caseback taking a lock an agent uses to mark a running conversation (Codex CLI's
+  `thread-writer-locks`, Antigravity CLI's `presence`), which it may only see is held;
 - caseback typing into a session;
 - caseback ending any process other than the one session you chose with `X` or `R` and
   confirmed with `y`, or ending one without that confirmation;
