@@ -1200,6 +1200,16 @@ def test_r_refuses_a_session_outside_tmux_or_with_its_agents_running(tmp_path: P
     assert closed == []
 
 
+def test_r_says_why_its_agent_wont_restart_a_session(tmp_path: Path) -> None:
+    view, closed, _ = restarting_view(tmp_path)
+    view.restart = lambda s: "caseback doesn't know which conversation it's on yet"
+    view.selected = idle(view).key
+    press(view, "R")
+    assert view.confirming is None
+    assert "doesn't know which conversation" in view.flash
+    assert closed == []
+
+
 def test_r_warns_that_a_waiting_question_goes(tmp_path: Path) -> None:
     view, _, _ = restarting_view(tmp_path)
     waiting = next(s for s in view.sessions if s.status is Status.WAITING)

@@ -17,9 +17,10 @@ from caseback.agents.codex.sessions import (
     COMMAND,
     CONVERSATION_ID,
     Finder,
+    Known,
     SessionReader,
 )
-from caseback.model import Conversation, Session, UsageLimits
+from caseback.model import Conversation, Session, Status, UsageLimits
 
 VERSION = re.compile(r"^\d+(\.\d+)+$")
 INSTALLED_CHECK_SECONDS = 30
@@ -114,9 +115,8 @@ class CodexCLI(Agent):
 
     def usage_limits(self, now: float) -> UsageLimits | None:
         """The plan's limits, as Codex last heard them with a reply."""
-        windows, at = self._reader.limits
-        if not windows:
-            windows, at = self._reader.newest_limits(now)
+        # the newest Codex heard, from a session here or another conversation's file
+        windows, at = max(self._reader.limits, self._reader.newest_limits(now), key=lambda f: f[1])
         if not windows:
             return None
         return UsageLimits(self.id, self.name, at, windows)
@@ -126,6 +126,24 @@ class CodexCLI(Agent):
 
     def start_command(self, cwd: str) -> list[str] | None:
         return [COMMAND]
+
+    def restart_command(self, session: Session) -> list[str] | None:
+        """Only for a session whose conversation caseback is sure of: a guess could close
+        one conversation and open another in its place."""
+        known = self._reader.known.get(session.key)
+        if known is Known.FRESH and session.status is Status.NEW:
+            return self.start_command(session.cwd)
+        if known is not Known.HELD:
+            return None
+        return super().restart_command(session)
+
+    def restart_refused(self, session: Session) -> str:
+        known = self._reader.known.get(session.key)
+        if known is Known.FOLDER:
+            return "caseback only guessed its conversation, from its folder"
+        if known is Known.UNKNOWN:
+            return "caseback doesn't know which conversation it's on yet"
+        return ""
 
     def resume_command(self, conversation: Conversation) -> list[str] | None:
         if not CONVERSATION_ID.fullmatch(conversation.session_id):

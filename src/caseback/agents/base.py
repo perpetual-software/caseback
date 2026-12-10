@@ -94,6 +94,11 @@ class Agent(ABC):
             Conversation(session.agent, session.session_id, session.title, session.cwd, 0.0)
         )
 
+    def restart_refused(self, session: Session) -> str:
+        """Why `restart_command` gives nothing for `session`, in a few words, if there is
+        a reason better than that this agent can't be restarted (optional)."""
+        return ""
+
     def close(self, session: Session) -> str | None:
         """End one of this agent's running sessions, after the user said yes.
 

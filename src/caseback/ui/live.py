@@ -71,7 +71,8 @@ Loader = Callable[[float], Snapshot]  # now -> everything to show
 WORKING = (Status.BUSY, Status.WATCHING)  # going from these to idle is finishing
 Closer = Callable[[Session], "str | None"]  # ends a session; None once asked, else why not
 # the command that brings a session back, and the variables it keeps; None if none
-Restarter = Callable[[Session], "tuple[list[str], tuple[str, ...]] | None"]
+# how to start a session again (command, environment), why not, or None if its agent can't
+Restarter = Callable[[Session], "tuple[list[str], tuple[str, ...]] | str | None"]
 CLOSE_WAIT_SECONDS = 8  # how long a closed session has to go before caseback says so
 Mover = Callable[[Start], bool]  # moves caseback into tmux with a session beside it
 
@@ -425,6 +426,8 @@ class LiveView:
     def _restart_start(self, session: Session) -> Start | str:
         """What starts `session` again in its pane, or why nothing can."""
         found = self.restart(session) if self.restart else None
+        if isinstance(found, str):
+            return clean(found)
         if not found or not found[0]:
             return f"caseback can't restart {clean(session.agent_name)} sessions"
         command, env = found

@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,7 @@ from caseback.agents.base import AgentOptions
 from caseback.agents.codex import CodexCLI
 from caseback.agents.codex import sessions as codex_sessions
 from caseback.agents.codex.agent import installed_version
-from caseback.agents.codex.rollout import Rollout, scripted_commands, summarize
+from caseback.agents.codex.rollout import Rollout, escalation, scripted_commands, summarize
 from caseback.agents.contract import check_agent
 from caseback.agents.locked import Found, Process
 from caseback.model import Conversation, Status, WaitReason
@@ -501,7 +502,7 @@ def test_a_fork_isnt_taken_for_the_conversation_it_came_from(codex: FakeCodex) -
     codex.run(41, argv=("codex", "fork", A), cwd="/work/app")
     [s] = codex.agent().sessions(NOW)
     assert s.session_id == ""  # not its source, nor a guess: R can't resume the wrong one
-    assert s.status is Status.NEW
+    assert s.status is Status.OTHER
 
 
 def test_a_fork_isnt_matched_to_another_conversation_in_its_folder(codex: FakeCodex) -> None:
@@ -522,3 +523,210 @@ def test_past_conversations_come_by_last_activity_not_by_start(codex: FakeCodex)
     agent = codex.agent(include_exited=True)
     assert [c.session_id for c in agent.recent(1)] == [A]
     assert [s.session_id for s in agent.sessions(NOW)] == [A, B]
+
+
+# ── which conversation a session is on, and restarting it ───────────────────
+SERVER = Process(9, NOW - 900, "/", "", ("codex", "app-server", "--listen", "unix://"), ())
+
+
+def serving(codex: FakeCodex, *held: str) -> None:
+    codex.hosts = [replace(SERVER, held=held)]
+
+
+@pytest.mark.parametrize(
+    ("argv", "verb", "target", "session"),
+    [
+        (["codex"], "", "", True),
+        (["codex", "fix the failing test"], "", "", True),
+        (["codex", "-m", "gpt-6.2-sol", "fork", A], "fork", A, True),
+        (["codex", "--model=gpt-6.2-sol", "resume", A], "resume", A, True),
+        (["codex", "--env", A, "resume", "--last"], "resume", "", True),
+        (["codex", "-m", "gpt-6.2-sol", "exec", "make test"], "exec", "make test", False),
+        (["codex", "-c", "x=1", "app-server", "--listen", "unix://"], "app-server", "", False),
+        (["codex", "resume", "--help"], "resume", "", False),
+        (["codex", "--", "exec this plan"], "", "", True),
+    ],
+)
+def test_a_codex_command_line_is_read_past_its_options(
+    argv: list[str], verb: str, target: str, session: bool
+) -> None:
+    found = codex_sessions.invocation(argv)
+    assert (found.verb, found.target) == (verb, target)
+    assert codex_sessions.is_session(argv) is session
+    assert codex_sessions.is_server(argv) is (verb == "app-server")
+
+
+def test_a_fork_with_options_isnt_matched_by_folder(codex: FakeCodex) -> None:
+    codex.rollout(B, [meta(B, cwd="/work/app")])  # unrelated
+    serving(codex, A, B)
+    codex.run(41, argv=("codex", "-m", "gpt-6.2-sol", "fork", A), cwd="/work/app")
+    assert one(codex).status is Status.OTHER
+
+
+def test_a_resume_its_server_doesnt_hold_isnt_matched_by_folder(codex: FakeCodex) -> None:
+    codex.rollout(A, [meta(A, cwd="/work/app")])
+    serving(codex, A)
+    codex.run(41, argv=("codex", "resume", B), cwd="/work/app")
+    s = one(codex)
+    assert (s.session_id, s.status) == ("", Status.OTHER)
+
+
+def test_a_session_in_another_folder_isnt_matched_by_its_own(codex: FakeCodex) -> None:
+    codex.rollout(A, [meta(A, cwd="/work/app")])
+    serving(codex, A)
+    codex.run(41, argv=("codex", "-C", "/work/other"), cwd="/work/app")
+    assert one(codex).status is Status.OTHER
+
+
+def test_no_folder_match_while_a_conversation_has_no_file_yet(codex: FakeCodex) -> None:
+    """The one without a file may be this session's own, just begun."""
+    codex.rollout(A, [meta(A, cwd="/work/app")])
+    serving(codex, A, B)
+    codex.run(41, cwd="/work/app")
+    assert one(codex).status is Status.OTHER
+
+
+def restart_of(agent: CodexCLI, now: float = NOW) -> tuple[list[str] | None, str]:
+    [s] = agent.sessions(now)
+    return agent.restart_command(s), agent.restart_refused(s)
+
+
+def test_restart_resumes_only_a_conversation_caseback_is_sure_of(codex: FakeCodex) -> None:
+    # holds its conversation's lock: certain
+    codex.rollout(A, [meta(A), asked("hello"), said("hi")])
+    codex.run(41, A)
+    assert restart_of(codex.agent()) == (["codex", "resume", A], "")
+
+
+def test_restart_starts_afresh_a_codex_not_yet_asked_anything(codex: FakeCodex) -> None:
+    codex.run(41, A)  # its lock, but no file until your first prompt
+    agent = codex.agent()
+    assert agent.sessions(NOW)[0].status is Status.NEW
+    assert restart_of(agent) == (["codex"], "")
+
+
+def test_restart_resumes_a_conversation_resumed_by_id(codex: FakeCodex) -> None:
+    codex.rollout(A, [meta(A, cwd="/work/app")])
+    serving(codex, A)
+    codex.run(41, argv=("codex", "resume", A), cwd="/work/app")
+    assert restart_of(codex.agent()) == (["codex", "resume", A], "")
+
+
+def test_restart_wont_act_on_a_guess(codex: FakeCodex) -> None:
+    codex.rollout(A, [meta(A, cwd="/work/app")])
+    serving(codex, A)
+    codex.run(41, cwd="/work/app")
+    agent = codex.agent()
+    assert agent.sessions(NOW)[0].session_id == A  # shown, as a good guess
+    command, why = restart_of(agent)
+    assert command is None
+    assert "guessed" in why
+
+
+@pytest.mark.parametrize("case", ["fork", "child first", "two roots"])
+def test_restart_wont_act_when_the_conversation_isnt_known(codex: FakeCodex, case: str) -> None:
+    if case == "fork":
+        codex.rollout(B, [meta(B)])
+        serving(codex, B)
+        codex.run(41, argv=("codex", "fork", A))
+    elif case == "child first":  # a sub-agent's file read before its parent's is written
+        codex.rollout(SUB, [sub_meta()])
+        codex.run(41, A, SUB)
+    else:
+        codex.rollout(A, [meta(A)])
+        codex.rollout(B, [meta(B)])
+        codex.run(41, A, B)
+    command, why = restart_of(codex.agent())
+    assert command is None
+    assert "doesn't know which conversation" in why
+
+
+def test_a_server_hosted_session_counts_its_sub_agents(codex: FakeCodex) -> None:
+    codex.rollout(A, [meta(A), turn_started(), asked("split the work"), turn_done()])
+    codex.rollout(SUB, [sub_meta(), turn_started()])
+    serving(codex, A, SUB)
+    codex.run(41, argv=("codex", "resume", A))
+    s = one(codex)
+    assert s.session_id == A
+    assert s.activity.agents_running == 1
+    assert s.status is Status.BUSY
+
+
+def test_a_conversation_its_server_holds_isnt_shown_as_exited(codex: FakeCodex) -> None:
+    codex.rollout(A, [meta(A), asked("in the editor")])
+    serving(codex, A)  # held for something caseback can't see, such as an editor
+    assert codex.agent(include_exited=True).sessions(NOW) == []
+
+
+# ── more found in review ─────────────────────────────────────────────────────
+def test_text_inside_a_command_or_patch_isnt_taken_for_asking(codex: FakeCodex) -> None:
+    patch = 'tools.apply_patch("+ sandbox_permissions:\\"require_escalated\\"")'
+    for source in ('tools.exec_command({cmd:"rg require_escalated src"})', patch):
+        assert escalation(source) is None
+    asking = (
+        'tools.exec_command({cmd:"curl x",'
+        'sandbox_permissions:"require_escalated",justification:"May I?"})'
+    )
+    assert escalation(asking) == "May I?"
+    assert escalation({"command": ["ls"], "sandbox_permissions": "require_escalated"}) == ""
+    assert escalation({"command": ["ls"], "with_escalated_permissions": False}) is None
+    call = {"type": "custom_tool_call", "call_id": "c1", "name": "exec",
+            "input": 'tools.exec_command({cmd:"rg require_escalated src"})'}  # fmt: skip
+    codex.rollout(A, [meta(A), turn_started(), turn_context(), line("response_item", call)])
+    codex.run(41, A)
+    assert one(codex).status is Status.BUSY
+
+
+def test_the_newest_limits_win_whichever_file_has_them(codex: FakeCodex) -> None:
+    codex.rollout(A, [meta(A), tokens(at=NOW - 600, used=14.0)])
+    other = codex.rollout(B, [meta(B), tokens(at=NOW - 30, used=83.0)])  # `codex exec`, say
+    os.utime(other, (NOW - 30, NOW - 30))
+    codex.run(41, A)
+    agent = codex.agent()
+    agent.sessions(NOW)
+    limits = agent.usage_limits(NOW)
+    assert limits is not None
+    assert limits.windows[0].used_percent == 83.0
+
+
+def test_limits_for_another_allowance_arent_taken_for_codexs(codex: FakeCodex) -> None:
+    other = tokens(used=99.0)
+    other["payload"]["rate_limits"]["limit_id"] = "codex_bengalfox"
+    codex.rollout(A, [meta(A), tokens(at=NOW - 60, used=12.0), other])
+    codex.run(41, A)
+    agent = codex.agent()
+    agent.sessions(NOW)
+    limits = agent.usage_limits(NOW)
+    assert limits is not None
+    assert limits.windows[0].used_percent == 12.0
+
+
+def test_a_moved_rollout_is_found_again(codex: FakeCodex) -> None:
+    path = codex.rollout(A, [meta(A), asked("first")])
+    codex.run(41, A)
+    agent = codex.agent()
+    agent.sessions(NOW)
+    moved = codex.root / "sessions/2027/01/16" / path.name
+    moved.parent.mkdir(parents=True)
+    path.rename(moved)
+    with moved.open("a") as fh:
+        fh.write(json.dumps(turn_started()) + "\n")
+    assert agent.sessions(NOW)[0].status is Status.BUSY
+
+
+def test_a_record_of_an_unknown_shape_doesnt_lose_the_next(codex: FakeCodex) -> None:
+    odd = line("event_msg", {"type": ["not", "a", "name"]})
+    codex.rollout(A, [meta(A), odd, turn_started()])
+    codex.run(41, A)
+    assert one(codex).status is Status.BUSY
+
+
+def test_a_direct_shell_call_is_counted_once(codex: FakeCodex) -> None:
+    call = {"type": "function_call", "call_id": "c1", "name": "shell",
+            "arguments": json.dumps({"command": ["bash", "-lc", "make"]})}  # fmt: skip
+    out = {"type": "function_call_output", "call_id": "c1", "output": "Exit code: 2"}
+    codex.rollout(A, [meta(A), turn_started(), line("response_item", call), ran("make", code=2),
+                      line("response_item", out), turn_done()])  # fmt: skip
+    codex.run(41, A)
+    a = one(codex).activity
+    assert (a.tools["shell"], a.errors) == (1, 1)

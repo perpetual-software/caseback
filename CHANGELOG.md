@@ -14,7 +14,8 @@ All notable changes to caseback are listed here. The format follows
   open and reads Codex's own files (`~/.codex`, or `$CODEX_HOME`): title, model, context
   window, tokens, the commands it ran, edited files, sub-agents, and your plan's 5-hour and
   weekly limits. A session shows as needing permission while a command that asked to leave
-  Codex's sandbox has no result yet. `n` starts `codex`, and `r` and `R` use `codex resume`.
+  Codex's sandbox has no result yet. `n` starts `codex`, and `r` and `R` use `codex resume`;
+  `R` only acts on a session whose conversation caseback is sure of.
   Built against Codex 0.175.
 
 - Sessions say when a newer version of their agent is installed: an agent updates itself,

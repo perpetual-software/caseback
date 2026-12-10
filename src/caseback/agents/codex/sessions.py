@@ -21,6 +21,7 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
 from caseback.agents import locked
@@ -44,6 +45,17 @@ SUBCOMMANDS = frozenset({
     "git-credential", "execpolicy", "stdio-to-uds", "help",
 })  # fmt: skip
 ONE_OFF_FLAGS = frozenset({"-V", "--version", "-h", "--help"})
+# options that take a value (`-m gpt`), so that the value isn't taken for a subcommand
+VALUE_OPTIONS = frozenset({
+    "-c", "--config", "--enable", "--disable", "--remote", "--remote-auth-token-env", "--env",
+    "-i", "--image", "-m", "--model", "--local-provider", "-p", "--profile", "-s", "--sandbox",
+    "-C", "--cd", "--add-dir", "-a", "--ask-for-approval", "--listen",
+})  # fmt: skip
+# options after which the conversation's folder, or the server holding it, isn't the
+# process's own: it can't be matched by folder
+ELSEWHERE_OPTIONS = frozenset({"-C", "--cd", "--worktree", "--remote"})
+OPENS_SESSION = frozenset({"", "resume", "fork"})
+LISTING_SECONDS = 5  # how long a listing of every rollout is reused
 INTERACTIVE_SOURCES = frozenset({"cli", "vscode", ""})  # not `codex exec`, not sub-agents
 EXITED_WINDOW_SECONDS = 24 * 3600
 MAX_EXITED = 20
@@ -54,15 +66,51 @@ TAIL_BYTES = 256 * 1024
 Finder = Callable[[Path], Found]
 
 
+@dataclass(frozen=True)
+class Invocation:
+    """What a `codex` command line asks for."""
+
+    verb: str = ""  # its subcommand; "" for `codex`, perhaps with a prompt
+    target: str = ""  # the first argument after the subcommand: `resume <id>`'s id
+    elsewhere: bool = False  # its folder, or the server it uses, isn't the process's
+    one_off: bool = False  # --help, --version
+
+
+def invocation(argv: list[str] | tuple[str, ...]) -> Invocation:
+    verb, target, elsewhere, one_off = None, "", False, False
+    args = iter(argv[1:])
+    for arg in args:
+        if arg == "--":
+            break  # what follows is a prompt
+        if arg.startswith("-") and len(arg) > 1:
+            name = arg.split("=", 1)[0]
+            one_off = one_off or name in ONE_OFF_FLAGS
+            elsewhere = elsewhere or name in ELSEWHERE_OPTIONS
+            if name in VALUE_OPTIONS and "=" not in arg:
+                next(args, None)
+            continue
+        if verb is None:
+            if arg not in SUBCOMMANDS and arg not in ("resume", "fork"):
+                break  # a prompt to start with
+            verb = arg
+        elif not target:
+            target = arg
+    return Invocation(verb or "", target, elsewhere, one_off)
+
+
 def is_session(argv: list[str]) -> bool:
-    if ONE_OFF_FLAGS & set(argv):
-        return False
-    return len(argv) < 2 or argv[1].startswith("-") or argv[1] not in SUBCOMMANDS
+    found = invocation(argv)
+    return not found.one_off and found.verb in OPENS_SESSION
 
 
 def is_server(argv: list[str]) -> bool:
     """Codex's background server, which can hold the conversations of several sessions."""
-    return len(argv) > 1 and argv[1] == "app-server"
+    return invocation(argv).verb == "app-server"
+
+
+def is_root(meta: Meta) -> bool:
+    """A conversation you have with Codex, not a sub-agent's or `codex exec`'s."""
+    return bool(meta.conversation_id) and not meta.parent and meta.source in INTERACTIVE_SOURCES
 
 
 def find(lock_dir: Path) -> Found:
@@ -147,6 +195,21 @@ class _Found:
     looked_at: float
 
 
+class Known(StrEnum):
+    """How sure caseback is which conversation a session is on."""
+
+    HELD = "held"  # it holds the conversation's lock, or resumed it by id: certain
+    FOLDER = "folder"  # its server's only conversation in its folder: a good guess
+    FRESH = "fresh"  # a new `codex` that hasn't been asked anything yet
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class Claim:
+    conversations: tuple[str, ...]  # its own, and its sub-agents'
+    known: Known
+
+
 class SessionReader:
     def __init__(
         self, root: Path, find: Finder = find, options: AgentOptions | None = None
@@ -163,13 +226,18 @@ class SessionReader:
         self._limit_files: dict[
             Path, tuple[tuple[int, int], tuple[tuple[LimitWindow, ...], float]]
         ] = {}
+        self._listing: tuple[float, list[tuple[float, Path]]] = (0.0, [])
+        self._unclaimed: list[str] = []  # conversations a server holds for no session here
+        self.known: dict[str, Known] = {}  # session key -> how its conversation is known
 
     # ── files ────────────────────────────────────────────────────────────────
     def rollout_path(self, cid: str, now: float) -> Path | None:
         """Where conversation `cid` is written; None until it has been (first message)."""
         known = self._paths.get(cid)
-        if known is not None and (known.path or now - known.looked_at < FIND_AGAIN_SECONDS):
+        if known is not None and known.path is not None and known.path.exists():
             return known.path
+        if known is not None and known.path is None and now - known.looked_at < FIND_AGAIN_SECONDS:
+            return None
         found = next(iter(sorted(self.root.glob(f"sessions/*/*/*/rollout-*-{cid}.jsonl"))), None)
         self._paths[cid] = _Found(found, now)
         return found
@@ -192,13 +260,25 @@ class SessionReader:
         running = [self._steady(p) for p in found.sessions]
         self._started = {p.pid: p.started_at for p in running}
         claimed = self._claim(running, found.hosts, now)
+        mine = {c for claim in claimed.values() for c in claim.conversations}
+        self._unclaimed = [c for h in found.hosts for c in h.held if c not in mine]
+        self.known = {}
         used: set[str] = set()
-        out = [self._session(p, claimed.get(p.pid, ()), used, now) for p in running]
+        out = [self._session(p, claimed.get(p.pid), used, now) for p in running]
         if self.options.include_exited:
-            out += self._exited({s.session_id for s in out}, used, now)
+            # a conversation whose lock is held is running, even if not in a session here
+            held = {c for p in [*running, *found.hosts] for c in p.held}
+            out += self._exited(held | {s.session_id for s in out}, used, now)
         self._rollouts = {k: v for k, v in self._rollouts.items() if k in used}
         self._since = {k: v for k, v in self._since.items() if k in {s.key for s in out}}
         return out
+
+    def listing(self, now: float) -> list[tuple[float, Path]]:
+        """`by_last_activity`, looked at again every few seconds."""
+        at, found = self._listing
+        if not found or not 0 <= now - at < LISTING_SECONDS:
+            self._listing = (now, by_last_activity(self.root))
+        return self._listing[1]
 
     def _steady(self, p: Process) -> Process:
         """`ps` gives whole seconds: keep the first start worked out for a pid."""
@@ -207,48 +287,65 @@ class SessionReader:
             return Process(p.pid, first, p.cwd, p.conversation_id, p.argv, p.held)
         return p
 
-    def _claim(
-        self, running: list[Process], hosts: list[Process], now: float
-    ) -> dict[int, tuple[str, ...]]:
-        """Each session's conversations: those it holds, or else one its server holds."""
-        out = {p.pid: p.held for p in running if p.held}
+    def _claim(self, running: list[Process], hosts: list[Process], now: float) -> dict[int, Claim]:
+        """Each session's conversations, and how caseback knows they are its own: those
+        it holds, or else those its server holds that it resumed by id, or that are the
+        only ones in its folder."""
+        out = {p.pid: Claim(p.held, Known.HELD) for p in running if p.held}
         served = [c for h in hosts for c in h.held if CONVERSATION_ID.fullmatch(c)]
+        waiting = [p for p in running if not p.held]
         if not served:
             return out
-        taken = {c for held in out.values() for c in held}
-        free = [c for c in served if c not in taken]
-        waiting = [p for p in running if not p.held]
-        for p in list(waiting):
-            verb = p.argv[1] if len(p.argv) > 1 else ""
-            named = next((a for a in p.argv[2:] if CONVERSATION_ID.fullmatch(a)), "")
-            if verb == "resume" and named in free:  # `codex resume <id>` says which
-                out[p.pid] = (named,)
-                free.remove(named)
-                waiting.remove(p)
-            elif verb == "fork":
-                # a new conversation, made from another: nothing on disk says which is
-                # its own, so it isn't guessed (and R can't pick up the wrong one)
-                waiting.remove(p)
-        roots = {c: m for c in free if (m := self._meta(c, now)) and not m.parent}
-        for p in waiting:  # otherwise, the only one in its folder
-            here = [c for c, m in roots.items() if p.cwd and m.cwd == p.cwd]
-            if len(here) == 1 and sum(1 for q in waiting if q.cwd == p.cwd) == 1:
-                out[p.pid] = (here[0],)
+        taken = {c for claim in out.values() for c in claim.conversations}
+        metas = {c: self._meta(c, now) for c in served if c not in taken}
+        free = {c: m for c, m in metas.items() if m is not None and is_root(m)}
+        unread = [c for c, m in metas.items() if m is None]  # not written yet: anyone's
+        asked = {p.pid: invocation(p.argv) for p in waiting}
+        for p in waiting:
+            how = asked[p.pid]
+            if how.verb == "resume" and how.target in free:  # `codex resume <id>` says which
+                out[p.pid] = Claim(self._family(how.target, metas), Known.HELD)
+                del free[how.target]
+        for p in waiting:  # otherwise, the only one in its folder; never for a fork, a
+            # resume of another, or a session whose folder isn't its own
+            how = asked[p.pid]
+            if p.pid in out or how.verb or how.elsewhere or not p.cwd:
+                continue
+            here = [c for c, m in free.items() if m.cwd == p.cwd]
+            rivals = [q for q in waiting if q.cwd == p.cwd and q.pid not in out]
+            if len(here) == 1 and len(rivals) == 1 and not unread:
+                out[p.pid] = Claim(self._family(here[0], metas), Known.FOLDER)
         return out
+
+    def _family(self, root: str, metas: dict[str, Meta | None]) -> tuple[str, ...]:
+        """`root` and the conversations its sub-agents (and theirs) hold."""
+        family = [root]
+        for c in family:  # grows as it goes
+            family += [d for d, m in metas.items() if m and m.parent == c and d not in family]
+        return tuple(family)
 
     def _meta(self, cid: str, now: float) -> Meta | None:
         path = self.rollout_path(cid, now)
         return read_meta(path) if path else None
 
-    def _session(self, p: Process, held: tuple[str, ...], used: set[str], now: float) -> Session:
-        rollouts = {
-            c: r for c in held if CONVERSATION_ID.fullmatch(c) and (r := self.rollout(c, now))
-        }
-        roots = [
-            c for c, r in rollouts.items()
-            if not r.meta.parent and r.meta.source in INTERACTIVE_SOURCES
-        ]  # fmt: skip
-        cid = roots[0] if roots else next((c for c in held if CONVERSATION_ID.fullmatch(c)), "")
+    def _session(self, p: Process, claim: Claim | None, used: set[str], now: float) -> Session:
+        held = claim.conversations if claim else ()
+        ids = [c for c in held if CONVERSATION_ID.fullmatch(c)]
+        rollouts = {c: r for c in ids if (r := self.rollout(c, now))}
+        roots = [c for c, r in rollouts.items() if is_root(r.meta)]
+        how = invocation(p.argv)
+        if claim and len(roots) == 1:
+            cid, known = roots[0], claim.known
+        elif (
+            claim and claim.known is Known.HELD and len(ids) == 1 and not rollouts and not how.verb
+        ):
+            cid, known = ids[0], Known.FRESH  # a new `codex`: its file comes with your first prompt
+        elif not claim and not how.verb and not self._unclaimed:
+            cid, known = "", Known.FRESH  # its server hasn't begun its conversation yet
+        else:
+            # no conversation of its own read yet (a fork, say), a sub-agent's read before
+            # it, or more than one: caseback won't guess which
+            cid, known = "", Known.UNKNOWN
         root = rollouts.get(cid)
         used.update(rollouts)
         session = Session(
@@ -265,6 +362,9 @@ class SessionReader:
             version=root.meta.version if root else "",
             title=self.names.get().get(cid, "") or (root.title if root else ""),
         )
+        self.known[session.key] = known
+        if known is Known.UNKNOWN:
+            session.status, session.raw_status = Status.OTHER, "conversation not known yet"
         if root is not None:
             session.activity = a = root.activity
             helpers = [r for c, r in rollouts.items() if c != cid and r.turn_open]
@@ -287,12 +387,12 @@ class SessionReader:
 
     def _exited(self, running: set[str], used: set[str], now: float) -> list[Session]:
         out: list[Session] = []
-        for modified, path in by_last_activity(self.root):
+        for modified, path in self.listing(now):
             if len(out) >= MAX_EXITED or modified < now - EXITED_WINDOW_SECONDS:
                 break
             meta = read_meta(path)
             cid = meta.conversation_id
-            if not cid or cid in running or meta.parent or meta.source not in INTERACTIVE_SOURCES:
+            if cid in running or not is_root(meta):
                 continue
             r = self.rollout(cid, now)
             used.add(cid)
@@ -333,7 +433,7 @@ class SessionReader:
 
         Only the end of each file is read: Codex writes them with every reply.
         """
-        for _, path in by_last_activity(self.root)[:LIMIT_FILES]:
+        for _, path in self.listing(now)[:LIMIT_FILES]:
             try:
                 stat = path.stat()
             except OSError:
@@ -354,12 +454,9 @@ class SessionReader:
             if len(out) >= limit:
                 break
             meta = read_meta(path)
-            if (
-                not CONVERSATION_ID.fullmatch(meta.conversation_id)
-                or meta.parent
-                or meta.source not in INTERACTIVE_SOURCES
-                or not meta.cwd
-            ):
+            if not CONVERSATION_ID.fullmatch(meta.conversation_id) or not is_root(meta):
+                continue
+            if not meta.cwd:
                 continue
             title = names.get(meta.conversation_id) or _first_prompt(path) or "(untitled)"
             out.append(Conversation(AGENT_ID, meta.conversation_id, title, meta.cwd, modified))

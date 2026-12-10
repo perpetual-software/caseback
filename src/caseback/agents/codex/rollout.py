@@ -43,11 +43,19 @@ _PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", re.M)
 _MOVE_TO = re.compile(r"^\*\*\* Move to: (.+)$", re.M)
 _EXIT_CODE = re.compile(r"(?:Exit code|exit_code|Process exited with code)\W+(-?\d+)", re.I)
 _TURN_ENDS = frozenset({"task_complete", "turn_aborted"})
-# Codex's `exec` tool runs a script calling its other tools: `tools.exec_command({cmd: "…"})`
-_SCRIPTED_CMD = re.compile(r'\bcmd\s*:\s*("(?:[^"\\]|\\.)*")')
-# a command that asks to run outside the sandbox, which Codex asks you about first
-_ESCALATES = re.compile(r'require_escalated|with_escalated_permissions["\s:]+true')
-_JUSTIFICATION = re.compile(r'\bjustification\s*:\s*("(?:[^"\\]|\\.)*")')
+# Codex's `exec` tool runs a script calling its other tools: `tools.exec_command({cmd: "…"})`.
+# Read left to right, a `key: value` pair or a string literal at a time, so that text inside
+# a string (a command, a patch) is never taken for one of the script's own fields.
+_STRING = r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'|`(?:[^`\\]|\\.)*`'
+_JS_FIELD = re.compile(
+    rf'(?P<key>[A-Za-z_$][\w$]*|"[A-Za-z_]\w*")\s*:\s*(?P<value>{_STRING}|true|false)|{_STRING}',
+    re.S,
+)
+_ESCALATING = frozenset(
+    {("sandbox_permissions", "require_escalated"), ("with_escalated_permissions", True)}
+)
+# Codex's own limits; others (a model's own allowance, say) are left out
+CODEX_LIMIT_IDS = frozenset({"codex", ""})
 
 
 @dataclass(frozen=True)
@@ -63,17 +71,55 @@ class Meta:
     started_at: float = 0.0
 
 
+def script_fields(script: str) -> list[tuple[str, object]]:
+    """The `key: value` pairs an `exec` script writes, with string and boolean values,
+    in order; anything inside a string is part of that string."""
+    out: list[tuple[str, object]] = []
+    for m in _JS_FIELD.finditer(script):
+        if m.group("key") is None:
+            continue  # a string on its own
+        key, raw = m.group("key").strip('"'), m.group("value")
+        value: object = raw == "true" if raw in ("true", "false") else _js_string(raw)
+        if value is not None:
+            out.append((key, value))
+    return out
+
+
+def _js_string(literal: str) -> str | None:
+    if literal.startswith('"'):
+        try:
+            text = json.loads(literal)
+        except json.JSONDecodeError:
+            return None
+        return text if isinstance(text, str) else None
+    return literal[1:-1]  # '…' or `…`: near enough for a summary
+
+
 def scripted_commands(script: str) -> list[str]:
     """The shell commands an `exec` script runs, as far as can be read from it."""
-    out = []
-    for quoted in _SCRIPTED_CMD.findall(script):
-        try:
-            command = json.loads(quoted)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(command, str) and command.strip():
-            out.append(" ".join(command.split()))
-    return out
+    return [
+        " ".join(value.split())
+        for key, value in script_fields(script)
+        if key == "cmd" and isinstance(value, str) and value.strip()
+    ]
+
+
+def escalation(args: object) -> str | None:
+    """Why a call asks to run outside the sandbox ("" if it doesn't say), or None if it
+    doesn't ask: Codex asks you before running such a call."""
+    if isinstance(args, dict):
+        fields = list(args.items())
+    elif isinstance(args, str):
+        fields = script_fields(args)
+    else:
+        return None
+    asks, why = False, ""
+    for key, value in fields:
+        if isinstance(value, str | bool) and (key, value) in _ESCALATING:
+            asks = asks or value is True or value == "require_escalated"
+        elif key == "justification" and isinstance(value, str):
+            why = why or value
+    return why if asks else None
 
 
 def summarize(name: str, args: object) -> str:
@@ -149,6 +195,8 @@ class Rollout:
         self.limits_at = 0.0
         self._pending: dict[str, str] = {}  # call id -> the call in one line
         self._asks: dict[str, str] = {}  # call id -> why, for calls that need your approval
+        self._direct: list[str] = []  # shell calls made directly, oldest first, not yet run
+        self._reported: set[str] = set()  # those whose command has been reported as run
 
     @property
     def waiting_call(self) -> str:
@@ -175,7 +223,9 @@ class Rollout:
             except (json.JSONDecodeError, UnicodeDecodeError):
                 continue
             if isinstance(record, dict) and isinstance(record.get("payload"), dict):
-                self._ingest(record)
+                # a record of a shape not seen before is skipped, not the ones after it
+                with contextlib.suppress(TypeError, ValueError, AttributeError, KeyError):
+                    self._ingest(record)
         self.activity.waiting_on = self.waiting_call if self.turn_open else ""
         prune_sparkline(self.activity.tool_calls_per_minute, now, SPARK_HISTORY_MINUTES)
 
@@ -236,12 +286,14 @@ class Rollout:
         a = self.activity
         if kind == "task_started":
             self.turn_open, self._pending, self._asks = True, {}, {}
+            self._direct, self._reported = [], set()
             self.turn_started = _num(p.get("started_at")) or ts
             window = p.get("model_context_window")
             if isinstance(window, int) and window > 0:
                 a.context_window = window
         elif kind in _TURN_ENDS:
             self.turn_open, self._pending, self._asks = False, {}, {}
+            self._direct, self._reported = [], set()
             end = _num(p.get("completed_at")) or ts
             took = p.get("duration_ms")
             if isinstance(took, int) and took >= 0:
@@ -280,8 +332,14 @@ class Rollout:
                     args = json.loads(args)
             self._call(_str(p.get("call_id")) or _str(p.get("id")), name, args, ts)
         elif kind in ("function_call_output", "custom_tool_call_output"):
-            self._asks.pop(_str(p.get("call_id")), None)
-            summary = self._pending.pop(_str(p.get("call_id")), "")
+            call_id = _str(p.get("call_id"))
+            self._asks.pop(call_id, None)
+            summary = self._pending.pop(call_id, "")
+            if call_id in self._direct:
+                self._direct.remove(call_id)
+            if call_id in self._reported:  # its command's own record counted it
+                self._reported.discard(call_id)
+                return
             output = p.get("output")
             text = output if isinstance(output, str) else json.dumps(output)
             match = _EXIT_CODE.search(text[:2000])
@@ -303,9 +361,11 @@ class Rollout:
         text = args if isinstance(args, str) else json.dumps(args)
         if call_id:
             self._pending[call_id] = summary
-            if _ESCALATES.search(text):
-                why = _JUSTIFICATION.search(text)
-                self._asks[call_id] = _unquote(why.group(1)) if why else ""
+            why = escalation(args)
+            if why is not None:
+                self._asks[call_id] = " ".join(why.split())
+            if name in _SHELL_TOOLS:
+                self._direct.append(call_id)
         if "*** Begin Patch" in text and name != "apply_patch":
             args = text  # a patch applied from a script: its files were edited too
             name = "apply_patch"
@@ -320,7 +380,10 @@ class Rollout:
         command = item.get("command")
         if isinstance(command, list) and command and all(isinstance(c, str) for c in command):
             command = _detail("shell", {"command": command})
-        self._count("shell", f"shell: {command}" if isinstance(command, str) else "shell", ts)
+        if self._direct:  # a direct shell call's, counted when it was made
+            self._reported.add(self._direct.pop(0))
+        else:
+            self._count("shell", f"shell: {command}" if isinstance(command, str) else "shell", ts)
         code = item.get("exit_code")
         if (isinstance(code, int) and code != 0) or item.get("status") == "failed":
             self.activity.errors += 1
@@ -372,6 +435,8 @@ class Rollout:
     def _limits(self, raw: object, ts: float) -> None:
         if not isinstance(raw, dict):
             return
+        if _str(raw.get("limit_id")) not in CODEX_LIMIT_IDS:
+            return
         windows = [w for k in ("primary", "secondary") if (w := limit_window(raw.get(k)))]
         if windows:
             self.limits, self.limits_at = tuple(windows), ts
@@ -400,14 +465,6 @@ def read_meta(path: Path) -> Meta:
 def _bookkeeping(kind: object, p: Record) -> bool:
     """Records Codex writes as a call is made, before any approval: token counts."""
     return kind == "token_usage_record" or (kind == "event_msg" and p.get("type") == "token_count")
-
-
-def _unquote(quoted: str) -> str:
-    try:
-        text = json.loads(quoted)
-    except json.JSONDecodeError:
-        return ""
-    return " ".join(text.split()) if isinstance(text, str) else ""
 
 
 def _text(content: object) -> str:

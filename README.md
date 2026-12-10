@@ -85,10 +85,14 @@ outside its sandbox and nothing has been written since: Codex asks you before ru
 command, and writes nothing more until you answer. A command you've already approved that
 Codex waits on quietly can look the same for a while, and approvals Codex asks for in other
 ways (an MCP tool, say) show as *busy*. A question Codex asks you in its reply shows as
-*idle*, as it does for other agents. With Codex's background server
-(`codex app-server`), each terminal is matched to its conversation by the id it was resumed
-with, or by its folder when only one conversation there could be its own. A `codex fork`
-isn't matched (nothing says which new conversation is its own), so it shows as *new*.
+*idle*, as it does for other agents.
+
+A Codex session usually holds its own conversation's lock, so caseback knows which it is.
+With Codex's background server (`codex app-server`) holding them instead, caseback matches
+a terminal to the conversation it resumed by id, or guesses from its folder when only one
+conversation there could be its own. A `codex fork`, or a session caseback can't match,
+shows as *other* (*conversation not known yet*). `R` restarts a Codex session only when
+caseback is sure which conversation it's on: never on a guess.
 
 Other agents that keep their state on disk can be added with an adapter. See
 [adding an agent].
