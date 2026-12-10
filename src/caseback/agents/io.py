@@ -14,7 +14,7 @@ from collections import Counter
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 SPARK_HISTORY_MINUTES = 120
 
@@ -94,39 +94,67 @@ def git_branch(cwd: str) -> str:
 class JsonlTail:
     """Incremental line reader for append-only JSONL files.
 
-    Tracks the byte offset of the last complete newline-terminated line. If the
-    file shrinks (rewritten or truncated), `on_reset` is invoked and reading
-    restarts from byte 0.
+    Tracks the byte offset of the last complete newline-terminated line. If the file
+    is rewritten (it shrank, it was replaced by another file, or the last line read is
+    no longer where it was), `on_reset` is invoked and reading restarts from byte 0: an
+    agent that tidies its transcript may rewrite it, and grow it past where caseback
+    had read, between two looks.
     """
+
+    MARK = 2048  # how much of the last line's start and end is checked to be still there
 
     def __init__(self, path: Path, on_reset: Callable[[], None] | None = None) -> None:
         self.path = path
         self.offset = 0
         self._on_reset = on_reset
+        self._file: tuple[int, int] | None = None  # (device, inode) last read
+        self._last = (0, b"", b"")  # the last line read: where it starts, its start, its end
 
     def reset(self) -> None:
-        self.offset = 0
+        self.offset, self._file, self._last = 0, None, (0, b"", b"")
 
     def read_lines(self) -> list[bytes]:
         """Return newly appended complete lines since the last call."""
         try:
-            size = self.path.stat().st_size
+            st = self.path.stat()
         except OSError:
             return []
-        if size < self.offset:
-            self.offset = 0
-            if self._on_reset is not None:
-                self._on_reset()
+        size, file = st.st_size, (st.st_dev, st.st_ino)
+        if size < self.offset or (self._file is not None and file != self._file):
+            self._restart()
         if size == self.offset:
+            self._file = file
             return []
         try:
             with self.path.open("rb") as fh:
+                if not self._still_there(fh):  # rewritten in place
+                    self._restart()
                 fh.seek(self.offset)
                 data = fh.read(size - self.offset)
         except OSError:
             return []
+        self._file = file
         end = data.rfind(b"\n")
         if end < 0:
             return []  # incomplete line; wait for the newline
+        lines = data[: end + 1].splitlines()
+        last_start = self.offset + data.rfind(b"\n", 0, end) + 1
+        last = data[last_start - self.offset : end + 1]
         self.offset += end + 1
-        return data[: end + 1].splitlines()
+        self._last = (last_start, last[: self.MARK], last[-self.MARK :])
+        return lines
+
+    def _still_there(self, fh: IO[bytes]) -> bool:
+        start, head, tail = self._last
+        if not head:
+            return True
+        fh.seek(start)
+        if fh.read(len(head)) != head:
+            return False
+        fh.seek(self.offset - len(tail))
+        return fh.read(len(tail)) == tail
+
+    def _restart(self) -> None:
+        self.reset()
+        if self._on_reset is not None:
+            self._on_reset()

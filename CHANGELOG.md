@@ -18,6 +18,9 @@ All notable changes to caseback are listed here. The format follows
 
 ### Fixed
 
+- A transcript rewritten and grown past where caseback had read, between two looks (as
+  Claude Code can when it tidies one), is read again from the start, rather than from the
+  middle of a record.
 - A Claude Code session's context gauge measures against where Claude Code compacts it
   (400k on a 1M model by default), as `/context` and the status line do since Claude Code
   2.1.336, rather than against the whole window: a gauge at 40% could mean compaction was
