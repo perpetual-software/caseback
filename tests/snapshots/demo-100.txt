@@ -1,4 +1,4 @@
- caseback <version>   ◆ 2 need you · longest 4m10s  ● 2 busy  ○ 1 idle  ◌ 1 new                08:00:00
+ caseback <version>   ◆ 2 need you · longest 4m10s  ● 2 busy  ○ 1 idle  ◌ 1 new               08:00:00
  out 521k   tools 477   files edited 10   watching Claude Code
  ◷ plan   5h ━━━─────── 34%  ↻ 10:41 (2h41m)   week ━━━━━━──── 61%  ↻ Mon 12:00 (3d4h)
 

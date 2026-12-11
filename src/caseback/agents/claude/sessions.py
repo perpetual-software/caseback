@@ -217,7 +217,7 @@ class SessionReader:
                 # Code records that call (ExitPlanMode) only once it's answered
                 session.waiting_for = WaitReason.PLAN
                 session.activity.waiting_on = plan_title(plan)
-                session.activity.set_response(plan)
+                session.activity.set_response(plan, session.activity.last_written)
         return session
 
     def _subagents_of(self, transcript: Transcript) -> SubAgents:

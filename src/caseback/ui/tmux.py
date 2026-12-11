@@ -9,7 +9,9 @@ messages on tmux's status line.
 A session's pane is found by its terminal: the agent's process and the pane
 share a tty, so this works for any agent, however the session was started.
 
-caseback never types into a pane. Where it runs decides what Enter does:
+caseback types into a pane only for `caseback send`, which is off until you turn it
+on in config.toml, and only into a session waiting for its next prompt (see
+`caseback.send`). Where it runs decides what Enter does:
 
 - In a tmux pane of its own, the session's pane is moved next to caseback, on
   the right half of its window, and the next jump swaps another session in.
@@ -43,8 +45,10 @@ from pathlib import Path
 from caseback import __version__
 from caseback.agents.io import cache_path
 from caseback.model import Session
+from caseback.ui.text import char_width
 
 Runner = Callable[[list[str]], "str | None"]
+Feeder = Callable[[list[str], str], bool]  # a tmux command given text on its stdin
 TtyReader = Callable[[list[int]], dict[int, str]]
 
 PANE_ID = re.compile(r"%\d+")
@@ -87,6 +91,22 @@ def run_tmux(args: list[str]) -> str | None:
     except (OSError, subprocess.SubprocessError):
         return None
     return done.stdout if done.returncode == 0 else None
+
+
+def feed_tmux(args: list[str], text: str) -> bool:
+    """Run one tmux command with `text` on its stdin (`load-buffer -`); whether it worked.
+    Text given this way is never on a command line, where `ps` would show it."""
+    try:
+        done = subprocess.run(
+            ["tmux", *args],
+            input=text.encode("utf-8"),
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
 
 
 def ttys_of(pids: list[int]) -> dict[int, str]:
@@ -145,6 +165,19 @@ class Pane:
     pid: int = 0  # #{pane_pid} when requested
 
 
+@dataclass(frozen=True)
+class PaneState:
+    """What decides whether text can be typed into a pane."""
+
+    tty: str
+    pid: int  # its root process
+    dead: bool  # what ran in it has ended (kept open by remain-on-exit)
+    in_mode: bool  # scrolled back (copy mode) or in another mode: keys go to tmux
+    input_off: bool  # input to it is turned off
+    # what runs in it takes a paste as one piece of text; None: tmux before 3.7 can't say
+    bracketed_paste: bool | None
+
+
 class Tmux:
     """What tmux knows about the sessions' terminals, refreshed with each snapshot."""
 
@@ -153,8 +186,10 @@ class Tmux:
         run: Runner = run_tmux,
         ttys: TtyReader = ttys_of,
         tty: str | None = None,
+        feed: Feeder = feed_tmux,
     ) -> None:
         self.run = run
+        self.feed = feed
         self.ttys = ttys
         self.tty = tty  # caseback's own terminal
         self.running = False  # a tmux server answered
@@ -330,6 +365,84 @@ class Tmux:
         if dead == "1" or not pid.isdigit():
             return 0
         return int(pid)
+
+    def pane_state(self, pane: str) -> PaneState | None:
+        """`pane`'s state, or None if there is no such pane."""
+        if not PANE_ID.fullmatch(pane):
+            return None
+        fields = (
+            "#{pane_tty}\t#{pane_pid}\t#{pane_dead}\t#{pane_in_mode}\t#{pane_input_off}"
+            "\t#{bracket_paste_flag}"
+        )
+        state = self.run(["display-message", "-p", "-t", pane, fields])
+        parts = (state or "").rstrip("\n").split("\t")
+        if len(parts) != 6 or not TTY.fullmatch(parts[0]):
+            return None
+        tty, pid, dead, mode, off, paste = parts
+        return PaneState(
+            tty=tty,
+            pid=int(pid) if pid.isdigit() else 0,
+            dead=dead == "1",
+            in_mode=mode not in ("", "0"),
+            input_off=off == "1",
+            bracketed_paste=None if paste == "" else paste == "1",
+        )
+
+    def typed_in_since(self, pane: str, since: float) -> bool:
+        """Whether a terminal showing `pane` has had a key pressed since `since` (epoch
+        seconds): someone may be typing there."""
+        if not PANE_ID.fullmatch(pane):
+            return False
+        listing = self.run(["list-clients", "-F", "#{pane_id}\t#{client_activity}"])
+        for line in (listing or "").splitlines():
+            shown, _, active = line.partition("\t")
+            if shown == pane and active.isdigit() and int(active) >= since:
+                return True
+        return False
+
+    def before_cursor(self, pane: str) -> str | None:
+        """What `pane` shows on the cursor's line, left of the cursor: at an agent's prompt,
+        its prompt mark and anything typed there and not sent. None if the cursor is hidden
+        or tmux can't say."""
+        if not PANE_ID.fullmatch(pane):
+            return None
+        state = self.run(
+            ["display-message", "-p", "-t", pane, "#{cursor_flag}\t#{cursor_x}\t#{cursor_y}"]
+        )
+        shown, _, rest = (state or "").strip().partition("\t")
+        x, _, y = rest.partition("\t")
+        if shown != "1" or not x.isdigit() or not y.isdigit():
+            return None
+        line = self.run(["capture-pane", "-p", "-t", pane, "-S", y, "-E", y])
+        if line is None:
+            return None
+        cells, left = 0, []
+        for ch in line.rstrip("\n"):
+            if cells >= int(x):
+                break
+            left.append(ch)
+            cells += char_width(ch)
+        return "".join(left)
+
+    def paste(self, pane: str, text: str) -> bool:
+        """Paste `text` into `pane` as one piece: bracketed, if what runs there asked for
+        that, so its line breaks don't send it. Through a buffer of its own, deleted once
+        pasted, and loaded from stdin, never a command line."""
+        if not PANE_ID.fullmatch(pane):
+            return False
+        buffer = f"caseback-send-{secrets.token_hex(6)}"
+        if not self.feed(["load-buffer", "-b", buffer, "-"], text):
+            return False
+        if self.run(["paste-buffer", "-p", "-d", "-b", buffer, "-t", pane]) is None:
+            self.run(["delete-buffer", "-b", buffer])
+            return False
+        return True
+
+    def press_enter(self, pane: str) -> bool:
+        """Press Enter in `pane`."""
+        if not PANE_ID.fullmatch(pane):
+            return False
+        return self.run(["send-keys", "-t", pane, "Enter"]) is not None
 
     def pane_alive(self, pane: str) -> bool:
         """True if `pane` still exists and has not exited (`pane_dead != 1`)."""

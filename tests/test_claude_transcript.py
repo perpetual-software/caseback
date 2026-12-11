@@ -142,6 +142,18 @@ def test_injected_and_meta_messages_are_not_prompts(tmp_path: Path) -> None:
     assert [e.text for e in tr.activity.recent if e.kind == "prompt"] == ["real prompt"]
 
 
+def test_text_pasted_over_several_lines_is_the_prompt_without_its_tags(tmp_path: Path) -> None:
+    # Claude Code 2.1.345 wraps a paste of several lines in these tags
+    pasted = (
+        '\n\n<pasted_content id="727c">\nfirst line\n<b>second</b>\n</pasted_content id="727c">\n'
+    )
+    tr = parse(tmp_path / "t.jsonl", [prompt(pasted, at=NOW - 30), said("ok", at=NOW - 20)])
+    a = tr.activity
+    assert (a.last_prompt, a.last_prompt_at) == ("first line\n<b>second</b>", NOW - 30)
+    assert [e.text for e in a.recent if e.kind == "prompt"] == ["first line\n<b>second</b>"]
+    assert (a.last_response, a.last_response_at) == ("ok", NOW - 20)
+
+
 def test_reading_in_pieces_matches_reading_at_once(tmp_path: Path) -> None:
     records = [
         prompt("one"),

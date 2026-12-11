@@ -184,6 +184,7 @@ def test_its_reply_is_its_final_answer_not_what_it_said_on_the_way(codex: FakeCo
     a = one(codex).activity
     assert (a.last_response, a.last_error) == ("The N+1 query in list_orders.", "")
     assert a.last_action == "said: The N+1 query in list_orders."
+    assert a.last_response_at == NOW - 30
 
 
 def test_a_stopped_turn_has_no_reply_and_says_so(codex: FakeCodex) -> None:

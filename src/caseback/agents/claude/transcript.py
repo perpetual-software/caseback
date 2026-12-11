@@ -48,6 +48,9 @@ _AGENT_ID = re.compile(r"agentId:\s*([\w-]+)")
 # only ever used to forget launches we know about, so text that merely quotes a
 # notice can't add anything
 _NOTICE = re.compile(rb"<task-notification>.*?<tool-use-id>([\w-]{1,100})</tool-use-id>")
+# Claude Code wraps text pasted into its prompt over several lines in these tags
+PASTED = "<pasted_content"
+_PASTED_TAG = re.compile(r'</?pasted_content(?: id="[^"<>\n]{0,64}")?>')
 
 Record = dict[str, Any]
 
@@ -345,7 +348,7 @@ class Transcript:
                         and isinstance(tool_input.get("plan"), str)
                         and tool_input["plan"].strip()
                     ):
-                        a.set_response(tool_input["plan"])
+                        a.set_response(tool_input["plan"], ts)
             elif block.get("type") == "text" and not side:
                 text = str(block.get("text") or "")
                 if text.strip():
@@ -358,7 +361,7 @@ class Transcript:
                         self._event(ts, "said", text)
                         texts.append(text.strip())
         if texts:
-            a.set_response("\n\n".join(texts))
+            a.set_response("\n\n".join(texts), ts)
 
     def _user(self, d: Record, message: Record, ts: float) -> None:
         a = self.activity
@@ -387,11 +390,14 @@ class Transcript:
         ):
             return  # the harness's own: a compaction's summary of the conversation, say
         text = _text_of(content)
+        pasted = text.lstrip().startswith(PASTED)
+        if pasted:  # what was pasted is the prompt, not the tags around it
+            text = _PASTED_TAG.sub("", text).strip()
         # tool results, text the harness injects (<command-name>, …) and the marker an
         # interrupt leaves ("[Request interrupted by user]") are not prompts
         if (
             text.strip()
-            and not text.lstrip().startswith("<")
+            and (pasted or not text.lstrip().startswith("<"))
             and not text.lstrip().startswith(INTERRUPTED)
         ):
             a.last_prompt = text  # a later `last-prompt` record, if any, has the final word

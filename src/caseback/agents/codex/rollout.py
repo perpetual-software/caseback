@@ -442,7 +442,7 @@ class Rollout:
         if text:
             self.activity.last_action = "said: " + " ".join(text.split())
             if reply:
-                self.activity.set_response(text)
+                self.activity.set_response(text, ts)
             self._event(ts, "said", text)
 
     def _tokens(self, info: object, ts: float) -> None:

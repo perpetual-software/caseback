@@ -156,7 +156,7 @@ class Transcript:
         if said:
             self._event(ts, "said", said)
             a.last_action = "said: " + " ".join(said.split())
-            a.set_response(said)
+            a.set_response(said, ts)
             a.last_turn_end = ts
         calls = d.get("tool_calls")
         has_calls = False

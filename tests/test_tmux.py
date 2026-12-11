@@ -622,3 +622,84 @@ def test_a_folder_with_a_hash_in_its_name_is_started_in_as_itself(
 
     wait_for(lambda: where() == folder.resolve())
     assert where() == folder.resolve()
+
+
+# ── typing into a pane (caseback send), on a real (throwaway) tmux server ──────
+PROMPT_SCRIPT = r"""
+import os, sys, termios, tty
+out = sys.argv[1]
+fd = sys.stdin.fileno()
+tty.setraw(fd)
+os.write(1, b"\x1b[?2004h> ")  # as an agent at its prompt: pastes come bracketed
+got, pasting = b"", False
+while True:
+    got += os.read(fd, 4096)
+    pasting = got.rfind(b"\x1b[200~") > got.rfind(b"\x1b[201~")
+    if not pasting and got.endswith(b"\r"):
+        break
+with open(out, "wb") as f:
+    f.write(got)
+"""
+
+
+def test_a_paste_arrives_as_one_piece_and_enter_sends_it(real_tmux: Run, tmp_path: Path) -> None:
+    run = real_tmux
+    script, out = tmp_path / "prompt.py", tmp_path / "got"
+    script.write_text(PROMPT_SCRIPT)
+    pane = _new_pane(run, f"{sys.executable} {script} {out}")
+
+    def feed(args: list[str], text: str) -> bool:
+        return tmux_module.feed_tmux(["-L", "restart-test", "-f", "/dev/null", *args], text)
+
+    tmux = Tmux(run=run, feed=feed)
+    assert wait_for(lambda: tmux.before_cursor(pane) == ">")  # tmux drops trailing spaces
+    state = tmux.pane_state(pane)
+    assert state is not None
+    assert (state.dead, state.in_mode, state.input_off) == (False, False, False)
+    assert state.bracketed_paste is not False  # None: a tmux before 3.7 can't say
+    assert state.tty.startswith("/dev/")
+    assert tmux.paste(pane, "[caseback message abc123 from a terminal]\n\nline one\nline two")
+    assert tmux.press_enter(pane)
+    assert wait_for(out.exists)
+    assert out.read_bytes() == (
+        b"\x1b[200~[caseback message abc123 from a terminal]\r\rline one\rline two\x1b[201~\r"
+    )
+    assert "caseback-send" not in (run(["list-buffers"]) or "")  # its buffer is deleted
+
+
+def test_a_pane_that_isnt_there_takes_nothing(real_tmux: Run) -> None:
+    run = real_tmux
+    _new_pane(run, "sleep 30")
+    tmux = Tmux(run=run, feed=lambda args, text: False)
+    assert tmux.pane_state("%99") is None
+    assert tmux.before_cursor("%99") is None
+    assert not tmux.paste("%0", "x")  # its buffer couldn't be loaded
+    assert not tmux.paste("not-a-pane", "x")
+    assert not tmux.press_enter("not-a-pane")
+
+
+def test_what_is_left_of_the_cursor_counts_wide_characters() -> None:
+    server = FakeServer()
+    tmux = make(server)
+    server.calls.clear()
+
+    def answer(args: list[str]) -> str | None:
+        server.calls.append(args)
+        if args[0] == "display-message":
+            return "1\t6\t3\n"  # the cursor after "> 日本": 2 + 2 + 2 cells
+        return "> 日本語です\n"
+
+    tmux.run = answer
+    assert tmux.before_cursor("%1") == "> 日本"
+    assert server.calls[1] == ["capture-pane", "-p", "-t", "%1", "-S", "3", "-E", "3"]
+    tmux.run = lambda args: "0\t2\t3\n"  # the cursor hidden: nothing can be told
+    assert tmux.before_cursor("%1") is None
+
+
+def test_a_key_pressed_lately_in_a_terminal_showing_the_pane_is_typing() -> None:
+    server = FakeServer(clients=["%1\t1000", "%2\t5000"])
+    tmux = make(server)
+    assert tmux.typed_in_since("%1", 900)
+    assert not tmux.typed_in_since("%1", 1001)
+    assert tmux.typed_in_since("%2", 5000)
+    assert not tmux.typed_in_since("%3", 0)

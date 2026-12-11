@@ -295,3 +295,89 @@ def test_what_route_and_ask_print_from_agents_files_cant_reach_the_terminal(
     assert "\x1b" not in out
     assert "\x07" not in out
     assert "\x9b" not in out
+
+
+# ── caseback send ───────────────────────────────────────────────────────────
+def _turn_send_on(config_file: Path) -> None:
+    config_file.parent.mkdir(parents=True, exist_ok=True)
+    config_file.write_text("[send]\nenabled = true\n")
+
+
+def test_send_is_off_until_turned_on(routing: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["send", "--no-usage-commands", "invoices", "hello"]) == 2
+    err = capsys.readouterr().err
+    assert "caseback send is off" in err
+    assert f"add this to {routing}" in err
+
+
+@pytest.mark.parametrize("argv", [["send"], ["send", "--timeout", "5", "invoices", "hi"]])
+def test_send_options_that_cant_be_right_are_refused(routing: Path, argv: list[str]) -> None:
+    with pytest.raises(SystemExit) as exited:
+        main([*argv, "--no-usage-commands"])
+    assert exited.value.code == 2
+
+
+def test_send_prints_the_reply_or_the_sessions_to_choose_from(
+    routing: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from caseback import send
+    from caseback.model import Session, Status
+
+    _turn_send_on(routing)
+    two = tuple(
+        Session("claude", "Claude Code", sid, 1, "/w", Status.IDLE, "idle", True, 0, 0, title=t)
+        for sid, t in (("a1", "Invoices"), ("b2", "Invoices \x1b[31mPR"))
+    )
+    asked: list[dict[str, object]] = []
+
+    def fake_send(target: str, message: str, **kw: object) -> send.SendResult:
+        asked.append({"target": target, "message": message, **kw})
+        if target == "invoices":
+            return send.SendResult("failed", 2, "'invoices' matches 2 sessions", matches=two)
+        return send.SendResult("done", 0, "sent", two[0], response="Added \x1b[2Jit")
+
+    monkeypatch.setattr(send, "send", fake_send)
+    assert main(["send", "--no-usage-commands", "invoices", "add", "the", "fix"]) == 2
+    err = capsys.readouterr().err
+    assert "claude:a1  Claude Code  Invoices  /w" in err
+    assert "\x1b" not in err
+    assert main(["send", "--no-usage-commands", "--wait", "claude:a1", "add it"]) == 0
+    assert capsys.readouterr().out == "Added [2Jit\n"
+    assert asked[0]["message"] == "add the fix"
+    assert asked[1]["timeout"] == send.DEFAULT_TIMEOUT
+    assert asked[1]["wait"] is True
+    assert isinstance(asked[1]["my_pid"], int)
+    assert asked[1]["terminal"] is False  # stdin isn't a terminal under pytest
+    monkeypatch.setenv("CODEX_THREAD_ID", "019a-th")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "not-used")  # no adapter names it
+    assert main(["send", "--no-usage-commands", "claude:a1", "again"]) == 0
+    assert asked[2]["env_keys"] == ["codex:019a-th"]
+
+
+def test_send_list_says_why_a_session_cant_take_a_message(
+    routing: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from caseback import cli
+    from caseback.model import Session, Snapshot, Status
+
+    s = Session("claude", "Claude Code", "a1", 4242, "/w", Status.IDLE, "idle", True, 0, 0)
+    monkeypatch.setattr(cli, "gather", lambda agents, now, problems: Snapshot(now, [s]))
+    monkeypatch.setattr("caseback.cli.shutil.which", lambda name: f"/bin/{name}")
+    assert main(["send", "--list", "--json", "--no-usage-commands"]) == 0
+    rows = json.loads(capsys.readouterr().out)["sessions"]
+    assert rows == [
+        {
+            "session_key": "claude:a1",
+            "agent": "claude",
+            "title": "a1",
+            "cwd": "/w",
+            "status": "idle",
+            "pane_id": None,
+            "ready": False,
+            "reason": "no tmux server is running, so no session can be reached",
+        }
+    ]
+    assert main(["send", "--list", "--no-usage-commands", "nothing"]) == 0
+    out = capsys.readouterr().out
+    assert "sending is off until" in out
+    assert "no running sessions match 'nothing'" in out

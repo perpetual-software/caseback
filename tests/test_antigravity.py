@@ -165,6 +165,7 @@ def test_a_running_session_with_what_it_has_done(agy: FakeAgy) -> None:
     assert a.turn_durations_ms == [30_000]
     assert a.recent[-1].text == "Fixed: the parser now handles empty lines."
     assert a.last_action == "said: Fixed: the parser now handles empty lines."
+    assert a.last_response_at >= a.last_prompt_at > 0
 
 
 def test_states(agy: FakeAgy) -> None:
