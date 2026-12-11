@@ -402,6 +402,7 @@ class Transcript:
         ):
             a.last_prompt = text  # a later `last-prompt` record, if any, has the final word
             a.last_prompt_at = ts
+            a.last_error = ""  # an error belongs to the turn before; Codex's adapter does the same
             self._plan_path = self._plan_written = ""
             self._event(ts, "prompt", text)
 

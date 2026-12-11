@@ -630,7 +630,7 @@ def send_command(argv: Sequence[str]) -> int:
         print(f"{ap.prog}: {_safe(result.reason)}", file=sys.stderr)
         for m in result.matches:
             print(
-                f"  {m.key}  {_safe(m.agent_name)}  {_safe(m.label)}  {_safe(m.cwd)}",
+                f"  {_safe(m.key)}  {_safe(m.agent_name)}  {_safe(m.label)}  {_safe(m.cwd)}",
                 file=sys.stderr,
             )
     elif result.status == "dry_run":
@@ -677,7 +677,7 @@ def _send_list(
         print("no running sessions" + (f" match {query!r}" if query else ""))
     for row in rows:
         state = "ready" if row["ready"] else _safe(row["reason"])
-        print(f"{row['session_key']}  {_safe(row['title'])}  ({_safe(row['cwd'])})")
+        print(f"{_safe(row['session_key'])}  {_safe(row['title'])}  ({_safe(row['cwd'])})")
         print(f"    {state}")
     return 0
 

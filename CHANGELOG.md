@@ -39,6 +39,9 @@ the context for it, rather than asking you to paste it across.
   prompt. Claude Code 2.1.345 records such a paste inside `<pasted_content>` tags, which
   caseback took for text of Claude Code's own and skipped, so the card showed an older
   prompt.
+- An API error in a Claude Code session is forgotten once a new prompt arrives. It was kept
+  until the next reply, so `caseback ask` could blame a later turn that ended without one
+  on the error from the turn before.
 
 ## [0.9.0] - 2026-12-10
 

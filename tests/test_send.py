@@ -510,8 +510,123 @@ def test_wait_reports_a_session_that_ends_before_replying() -> None:
         return replace(s, alive=False)
 
     world = World([_session()], after=[_busy, gone])
+    res = _send(world, wait=True, timeout=60, is_alive=lambda pid: _running(world, pid))
+    assert (res.exit_code, res.reason) == (1, "Claude Code ended before replying")
+
+
+def _running(world: World, pid: int) -> bool:
+    return all(s.alive for s in world.sessions if s.pid == pid)
+
+
+def _missing_on(world: World, *looks: int) -> Callable[[float], Snapshot]:
+    """`world.load`, but the scan misses every session on the given looks after Enter (a
+    slow `ps`, say), while the processes go on."""
+    seen = 0
+
+    def load(now: float) -> Snapshot:
+        nonlocal seen
+        snap = world.load(now)
+        if world.entered:
+            seen += 1
+            if seen in looks:
+                return Snapshot(now, sessions=[])
+        return snap
+
+    return load
+
+
+def _says(text: str, *, at: float = NOW + 12) -> Callable[[Session], Session]:
+    def step(s: Session) -> Session:
+        a = replace(s.activity or Activity(), last_response=text, last_response_at=at)
+        return replace(s, status=Status.BUSY, activity=a)
+
+    return step
+
+
+def test_one_scan_that_misses_the_session_doesnt_end_the_wait() -> None:
+    # it wrote a line before using tools, then one scan missed it: that line isn't the reply
+    said = _says("Let me check the file")
+    world = World([_session()], after=[said, said, said, _replied("Added it")])
+    res = _send(world, wait=True, timeout=60, load=_missing_on(world, 2))
+    assert (res.status, res.exit_code, res.response) == ("done", 0, "Added it")
+
+
+def test_a_process_now_running_another_conversation_has_ended_this_one() -> None:
+    def cleared(s: Session) -> Session:
+        return replace(s, session_id="new456")  # `/clear`: same process, new conversation
+
+    world = World([_session()], after=[_busy, cleared])
     res = _send(world, wait=True, timeout=60)
     assert (res.exit_code, res.reason) == (1, "Claude Code ended before replying")
+
+
+def test_one_scan_that_misses_the_session_after_enter_doesnt_fail_the_send() -> None:
+    world = World([_session()])
+    res = _send(world, load=_missing_on(world, 1))
+    assert (res.status, res.exit_code) == ("sent", 0)
+    assert world.entered == 1
+
+
+class Clock:
+    """A clock that `sleep` moves on, so a test can see how long `send` would sleep."""
+
+    def __init__(self) -> None:
+        self.now = NOW
+        self.naps: list[float] = []
+
+    def time(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.naps.append(round(seconds, 6))
+        self.now += seconds
+
+
+def test_queue_sends_nothing_once_the_timeout_has_passed(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = Clock()
+    monkeypatch.setattr(send, "time", clock)
+    world = World([replace(_session(), status=Status.BUSY)])
+    looks = iter([world.sessions, [_session()]])  # free on the look after the timeout
+
+    def load(now: float) -> Snapshot:
+        world.sessions = next(looks, world.sessions)
+        return Snapshot(now, sessions=list(world.sessions))
+
+    res = _send(world, load=load, queue=True, timeout=5, interval=30, sleep=clock.sleep)
+    assert (res.status, res.exit_code) == ("timed_out", events.TIMED_OUT)
+    assert _typed(world) == []
+    assert clock.naps == [5.0]  # slept only until the timeout, not the whole interval
+
+
+def test_wait_looks_a_last_time_at_the_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = Clock()
+    monkeypatch.setattr(send, "time", clock)
+    world = World([_session()], after=[_busy, _busy, _replied("Added it", at=NOW + 14)])
+    res = _send(world, wait=True, timeout=5, interval=30, sleep=clock.sleep)
+    assert (res.status, res.response) == ("done", "Added it")
+    assert clock.naps == [1.0, 4.0]  # seeing it took the message, then until the timeout
+
+
+def test_queue_isnt_ended_by_one_scan_that_misses_the_session() -> None:
+    busy = replace(_session(), status=Status.BUSY)
+    world = World([busy])
+    looks = iter([world.sessions, [], [_session()]])
+
+    def load(now: float) -> Snapshot:
+        if not world.entered:
+            world.sessions = next(looks, world.sessions)
+        return Snapshot(now, sessions=list(world.sessions))
+
+    assert _send(world, load=load, queue=True, timeout=60).status == "sent"
+
+
+@pytest.mark.parametrize("change", ["in_mode", "input_off"])
+def test_enter_isnt_pressed_in_a_pane_that_changed_as_it_was_pasted(change: str) -> None:
+    world = World([_session()])
+    world.on_paste = lambda w: setattr(w, change, True)
+    res = _send(world)
+    assert "Enter wasn't pressed" in res.reason
+    assert world.entered == 0
 
 
 # ── --list ──────────────────────────────────────────────────────────────────

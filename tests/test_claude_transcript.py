@@ -464,3 +464,19 @@ def test_claude_plan_tool_populates_last_response_and_synthetic_api_errors_do_no
     b = parse(tmp_path / "err.jsonl", [prompt("hi"), said("Earlier"), api_err]).activity
     assert b.last_response == ""
     assert b.last_error == "API Error: 529 Overloaded"
+
+
+def test_a_new_prompt_clears_the_error_of_the_turn_before(tmp_path: Path) -> None:
+    api_err = {
+        "type": "assistant",
+        "timestamp": iso(NOW - 50),
+        "isApiErrorMessage": True,
+        "message": {
+            "id": "msg_err",
+            "model": "<synthetic>",
+            "content": [{"type": "text", "text": "API Error: 529 Overloaded"}],
+        },
+    }
+    records = [prompt("hi", at=NOW - 60), api_err, prompt("try again", at=NOW - 30)]
+    a = parse(tmp_path / "again.jsonl", records).activity
+    assert a.last_error == ""

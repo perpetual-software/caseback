@@ -433,6 +433,7 @@ class _Delivery:
     in_fg: PidCheck
     is_alive: PidCheck
     sleep: Callable[[float], None]
+    prompt_at: float = 0.0  # when the session recorded the message, once it has
 
     def result(
         self,
@@ -453,34 +454,58 @@ class _Delivery:
     ) -> tuple[Session, Pane] | SendResult:
         """The session and its pane once a message can be typed there: now, or with
         `queue`, once it's free (until the deadline)."""
-        told = ""
+        session, why, where, told = first, "", "", ""
         while True:
-            session = _session(snap, self.key)
-            if session is None:
+            found = _session(snap, self.key)
+            if found is None and self._gone(snap, first.pid):
                 return self.result("failed", 1, f"{_name(first)} has ended", first)
-            self.runner.refresh(snap.sessions)
-            pane, not_ready = readiness(
-                session,
-                self.runner,
-                several_lines=self.several_lines,
-                now=time.time(),
-                in_fg=self.in_fg,
-            )
-            if not_ready is None and pane is not None:
-                return session, pane
-            why = not_ready.reason if not_ready else "it can't be reached"
-            where = pane.id if pane else ""
-            if not (queue and not_ready and not_ready.can_wait):
-                more = "; --queue waits until it's free" if not_ready and not_ready.can_wait else ""
-                return self.result("failed", 1, f"{why}{more}", session, pane=where)
-            if self.deadline is not None and time.time() >= self.deadline:
-                why = f"timed out waiting to send: {why}; nothing was sent"
-                return self.result("timed_out", events.TIMED_OUT, why, session, pane=where)
-            if self.on_status is not None and why != told:
-                told = why
-                self.on_status(f"waiting to send: {why}")
-            self.sleep(self.interval)
+            if found is not None:
+                session = found
+                self.runner.refresh(snap.sessions)
+                pane, not_ready = readiness(
+                    session,
+                    self.runner,
+                    several_lines=self.several_lines,
+                    now=time.time(),
+                    in_fg=self.in_fg,
+                )
+                if not_ready is None and pane is not None:
+                    return session, pane
+                why = not_ready.reason if not_ready else "it can't be reached"
+                where = pane.id if pane else ""
+                if not (queue and not_ready and not_ready.can_wait):
+                    can_wait = not_ready is not None and not_ready.can_wait
+                    more = "; --queue waits until it's free" if can_wait else ""
+                    return self.result("failed", 1, f"{why}{more}", session, pane=where)
+                if self.on_status is not None and why != told:
+                    told = why
+                    self.on_status(f"waiting to send: {why}")
+            elif not queue:
+                return self.result("failed", 1, f"{_name(first)} can't be read now", first)
+            # else one scan that missed it while it runs: look again
+            self._nap()
             snap = self.load(time.time())
+            if self._past_deadline():  # what that look found is too late to act on
+                return self._gave_up(why or "it couldn't be read", session, where)
+
+    def _gone(self, snap: Snapshot, pid: int) -> bool:
+        """Whether a session this scan didn't find has ended: its process has, or now runs
+        another conversation (after `/clear`, say). Otherwise the scan only missed it."""
+        return not self.is_alive(pid) or any(
+            s.pid == pid and s.key != self.key for s in snap.sessions if s.alive
+        )
+
+    def _gave_up(self, why: str, session: Session, where: str) -> SendResult:
+        why = f"timed out waiting to send: {why}; nothing was sent"
+        return self.result("timed_out", events.TIMED_OUT, why, session, pane=where)
+
+    def _past_deadline(self) -> bool:
+        return self.deadline is not None and time.time() >= self.deadline
+
+    def _nap(self) -> None:
+        """Sleep an interval, or only until the deadline if that comes first."""
+        left = None if self.deadline is None else self.deadline - time.time()
+        self.sleep(self.interval if left is None else max(min(self.interval, left), 0.0))
 
     def type_in(self, session: Session, pane: Pane) -> SendResult:
         """Paste the message into the pane, press Enter, and see the session take it."""
@@ -505,13 +530,17 @@ class _Delivery:
         confirm_by = sent_at + CONFIRM_SECONDS
         while True:
             self.sleep(min(self.interval, 1.0))
-            current = _session(self.load(time.time()), self.key)
-            if current is None:
+            snap = self.load(time.time())
+            current = _session(snap, self.key)
+            if current is None and self._gone(snap, session.pid):
                 why = f"{_name(session)} ended before taking the message"
                 return self.result("failed", 1, why, session, pane=pane.id)
-            if _arrived(current, self.tag, before, sent_at):
+            arrived = _arrived(current, self.tag, before, sent_at) if current else 0.0
+            if current is not None and arrived:
+                self.prompt_at = arrived
                 why = f"sent to {_name(current)} in tmux pane {pane.id}"
                 return self.result("sent", 0, why, current, pane=pane.id)
+            current = current or session  # a scan that missed it; it's still running
             if time.time() >= confirm_by:
                 why = (
                     f"typed the message into tmux pane {pane.id} and pressed Enter, but "
@@ -526,6 +555,8 @@ class _Delivery:
         return (
             state is not None
             and not state.dead
+            and not state.in_mode
+            and not state.input_off
             and state.tty == pane.tty
             and self.is_alive(session.pid)
             and self.runner.ttys([session.pid]).get(session.pid) == pane.tty
@@ -536,14 +567,19 @@ class _Delivery:
         """Wait until the session has answered the message, and give its answer."""
         last = sent.session
         name = last.agent_name if last else "the session"
-        prompt_at = _arrived(last, self.tag, 0.0, time.time()) if last else 0.0
+        prompt_at = self.prompt_at
         saw_busy = looked = False
         told = ""
+        # sleeps end at the deadline, so the last look is taken then, and a reply it finds
+        # is given rather than thrown away
         while self.deadline is None or time.time() < self.deadline:
             if looked:
-                self.sleep(self.interval)
+                self._nap()
             looked = True
-            current = _session(self.load(time.time()), self.key)
+            snap = self.load(time.time())
+            current = _session(snap, self.key)
+            if current is None and last is not None and not self._gone(snap, last.pid):
+                continue  # one scan that missed it, not its end: look again
             if current is None:
                 reply = _fresh_reply(last, prompt_at) if last else ""
                 if reply:
