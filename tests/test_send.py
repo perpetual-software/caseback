@@ -1,0 +1,680 @@
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+import pytest
+
+from caseback import config, events, send
+from caseback.agents.base import MAX_PROMPT_BYTES
+from caseback.model import Activity, Session, Snapshot, Status, WaitReason
+from caseback.ui.tmux import Tmux
+
+from conftest import NOW
+
+ON = config.RoutingConfig(send_enabled=True)
+PANE, TTY, PID = "%5", "/dev/ttys005", 700
+SENDER_PID = 900
+
+
+def _session(
+    key_id: str = "abc123",
+    *,
+    agent: str = "claude",
+    title: str = "Invoices",
+    cwd: str = "/w/invoices",
+    pid: int = PID,
+    status: Status = Status.IDLE,
+    waiting_for: WaitReason | None = None,
+    prompt: str = "old prompt",
+    prompt_at: float = NOW - 100,
+    response: str = "old reply",
+    response_at: float = NOW - 90,
+    branch: str = "pdf-export",
+) -> Session:
+    a = Activity(git_branch=branch, last_prompt=prompt, last_prompt_at=prompt_at)
+    a.last_response, a.last_response_at = response, response_at
+    return Session(
+        agent,
+        "Claude Code" if agent == "claude" else "Codex CLI",
+        key_id,
+        pid,
+        cwd,
+        status,
+        status.value,
+        True,
+        NOW - 1000,
+        NOW - 50,
+        title=title,
+        waiting_for=waiting_for,
+        activity=a,
+    )
+
+
+@dataclass
+class World:
+    """Sessions as caseback reads them, and a tmux pane the target runs in. Enter makes the
+    target take what was pasted; `after` then plays the turn, one step per look."""
+
+    sessions: list[Session]
+    pane_tty: str = TTY
+    dead: bool = False
+    in_mode: bool = False
+    input_off: bool = False
+    bracketed: bool = True
+    cursor: str = "> "  # text left of the cursor
+    client_activity: float = 0.0
+    pasted: list[str] = field(default_factory=list)
+    calls: list[list[str]] = field(default_factory=list)
+    entered: int = 0
+    takes_it: bool = True  # the session records the message once Enter is pressed
+    after: list[Callable[[Session], Session]] = field(default_factory=list)
+    on_paste: Callable[[World], None] | None = None
+
+    def load(self, now: float) -> Snapshot:
+        if self.entered and self.after:
+            step = self.after.pop(0)
+            self.sessions = [step(s) if s.pid == PID else s for s in self.sessions]
+        return Snapshot(now, sessions=list(self.sessions))
+
+    def run(self, args: list[str]) -> str | None:
+        self.calls.append(args)
+        if args[0] == "paste-buffer" and self.on_paste is not None:
+            self.on_paste(self)
+        if args[0] == "send-keys":
+            self.entered += 1
+            if self.takes_it:
+                text = self.pasted[-1]
+                self.sessions = [_took(s, text) if s.pid == PID else s for s in self.sessions]
+        if args[0] == "display-message":
+            return self._display(args[-1])
+        panes = f"{PANE}\t$1\t@1\t{self.pane_tty}\t0\tw\t\t\n%6\t$1\t@2\t/dev/ttys006\t0\tw\t\t\n"
+        clients = f"{PANE}\t{int(self.client_activity)}\n" if "client_activity" in args[-1] else ""
+        answers = {
+            "list-panes": panes,
+            "list-clients": clients,
+            "capture-pane": self.cursor + "Ask anything\n",
+        }
+        return answers.get(args[0], "")
+
+    def _display(self, fmt: str) -> str:
+        if "#{bracket_paste_flag}" in fmt:
+            flags = (self.dead, self.in_mode, self.input_off, self.bracketed)
+            dead, mode, off, paste = ("1" if f else "0" for f in flags)
+            return f"{self.pane_tty}\t{PID - 1}\t{dead}\t{mode}\t{off}\t{paste}\n"
+        if "#{cursor_flag}" in fmt:
+            return f"1\t{len(self.cursor)}\t20\n"
+        return ""
+
+    def feed(self, args: list[str], text: str) -> bool:
+        self.calls.append(args)
+        self.pasted.append(text)
+        return True
+
+    def tmux(self) -> Tmux:
+        return Tmux(
+            run=self.run, ttys=lambda pids: dict.fromkeys(pids, self.pane_tty), feed=self.feed
+        )
+
+
+def _took(s: Session, text: str) -> Session:
+    a = replace(s.activity or Activity(), last_prompt=text, last_prompt_at=NOW + 10)
+    return replace(s, status=Status.BUSY, activity=a)
+
+
+def _replied(text: str, *, at: float = NOW + 20) -> Callable[[Session], Session]:
+    def step(s: Session) -> Session:
+        a = replace(s.activity or Activity(), last_response=text, last_response_at=at)
+        a.last_turn_end = at
+        return replace(s, status=Status.IDLE, activity=a)
+
+    return step
+
+
+def _busy(s: Session) -> Session:
+    return replace(s, status=Status.BUSY)
+
+
+def _send(
+    world: World, target: str = "invoices", message: str = "Add the fix", **kw: object
+) -> send.SendResult:
+    options: dict[str, object] = {
+        "load": world.load,
+        "cfg": ON,
+        "tmux": world.tmux(),
+        "my_pid": 1234,
+        "ancestors_of": lambda pid: [1000, 999],
+        "in_fg": lambda pid: True,
+        "is_alive": lambda pid: True,
+        "sleep": lambda s: None,
+    }
+    options.update(kw)
+    return send.send(target, message, **options)  # type: ignore[arg-type]
+
+
+def _typed(world: World) -> list[str]:
+    return [c[0] for c in world.calls if c[0] in ("load-buffer", "paste-buffer", "send-keys")]
+
+
+# ── what it sends ─────────────────────────────────────────────────────────────
+def test_sends_to_the_idle_session_and_sees_it_arrive() -> None:
+    world = World([_session()])
+    res = _send(world, terminal=True)
+    assert (res.status, res.exit_code) == ("sent", 0)
+    assert _typed(world) == ["load-buffer", "paste-buffer", "send-keys"]
+    paste = next(c for c in world.calls if c[0] == "paste-buffer")
+    assert paste[1:3] == ["-p", "-d"]
+    assert paste[-2:] == ["-t", PANE]
+    # a space after it, so no completion is left open where Enter is pressed
+    assert world.pasted == [f"[caseback message {res.message_id} from a terminal] Add the fix "]
+    assert res.message == f"[caseback message {res.message_id} from a terminal] Add the fix"
+    assert res.session is not None
+    assert res.session.key == "claude:abc123"
+    assert res.to_dict()["session_key"] == "claude:abc123"
+
+
+def test_a_message_over_several_lines_starts_on_a_line_of_its_own() -> None:
+    world = World([_session()])
+    res = _send(world, message="first\r\nsecond\tthird\x1b[201~ fourth\x07")
+    head, _, body = world.pasted[0].partition("\n\n")
+    assert head == f"[caseback message {res.message_id} from an unknown sender]"
+    assert body == "first\nsecond    third[201~ fourth "  # no escape can end the paste early
+
+
+def test_the_session_it_comes_from_is_named_and_never_the_target() -> None:
+    sender = _session("me1", title="Billing invoices launch", cwd="/w/site", pid=1000)
+    world = World([sender, _session()])
+    res = _send(world)
+    assert res.status == "sent"
+    assert res.sender == "claude:me1"
+    assert world.pasted[0].startswith(
+        f'[caseback message {res.message_id} from Claude Code session "Billing invoices launch"'
+        " (claude:me1) in /w/site] "
+    )
+
+
+def test_a_sender_out_of_the_process_tree_is_named_by_its_agents_variable() -> None:
+    codex = _session("th1", agent="codex", title="Fix login", cwd="/w/web", pid=1500)
+    world = World([codex, _session()])
+    res = _send(world, "claude:abc123", env_keys=["codex:th1"])
+    assert res.sender == "codex:th1"
+    assert 'from Codex CLI session "Fix login" (codex:th1) in /w/web]' in world.pasted[0]
+
+
+def test_the_process_tree_beats_a_variable_inherited_from_elsewhere() -> None:
+    mine = _session("me1", title="Mine", pid=1000)
+    other = _session("far", agent="codex", title="Far", pid=1500)
+    world = World([mine, other, _session()])
+    assert _send(world, "claude:abc123", env_keys=["codex:far"]).sender == "claude:me1"
+
+
+def test_variables_naming_several_sessions_name_none() -> None:
+    a = _session("a", agent="codex", title="A", pid=1500)
+    b = _session("b", title="B", pid=1600)
+    world = World([a, b, _session()])
+    res = _send(
+        world, "claude:abc123", env_keys=["codex:a", "claude:b"], ancestors_of=lambda pid: []
+    )
+    assert res.sender == ""
+    assert world.pasted[0].startswith(f"[caseback message {res.message_id} from an unknown")
+
+
+def test_a_message_to_the_session_it_comes_from_is_refused() -> None:
+    world = World([_session("me1", title="Invoices", pid=1000)])
+    res = _send(world)
+    assert (res.exit_code, res.reason) == (2, "that's the session this runs in")
+    assert _typed(world) == []
+
+
+def test_words_naming_several_sessions_are_refused_with_the_choices() -> None:
+    world = World([_session("a1"), _session("b2", agent="codex", pid=701)])
+    res = _send(world)
+    assert res.exit_code == 2
+    assert [m.key for m in res.matches] == ["claude:a1", "codex:b2"]
+    assert res.to_dict()["matches"][1]["session_key"] == "codex:b2"
+    assert _typed(world) == []
+
+
+def test_a_key_or_the_start_of_one_picks_one_session() -> None:
+    world = World([_session("a1b2c3"), _session("a1zz", pid=701)])
+    res = _send(world, "claude:a1b2")
+    assert res.session is not None
+    assert res.session.key == "claude:a1b2c3"
+
+
+def test_words_match_titles_folders_and_branches_not_prompts() -> None:
+    s = _session(prompt="ask the billing session", branch="pdf-export")
+    assert send.named(s, "invoices pdf")
+    assert send.named(s, "INVOICES")
+    assert not send.named(s, "billing")
+    assert not send.named(s, "")
+
+
+def test_no_matching_session_says_how_to_list_them() -> None:
+    res = _send(World([_session()]), "nothing-like-it")
+    assert res.exit_code == 1
+    assert "caseback send --list" in res.reason
+
+
+@pytest.mark.parametrize(
+    ("message", "target", "why"),
+    [
+        ("   \x00 ", "invoices", "the message is empty"),
+        ("x" * (MAX_PROMPT_BYTES + 1), "invoices", "the message is too large"),
+        ("hello", "  ", "say which session"),
+    ],
+)
+def test_requests_that_cant_be_right(message: str, target: str, why: str) -> None:
+    world = World([_session()])
+    res = _send(world, target, message)
+    assert res.exit_code == 2
+    assert res.reason.startswith(why)
+    assert _typed(world) == []
+
+
+def test_it_is_off_until_turned_on() -> None:
+    world = World([_session()])
+    res = _send(world, cfg=config.RoutingConfig())
+    assert res.exit_code == 2
+    assert "[send]\nenabled = true" in res.reason
+    assert world.calls == []
+
+
+def test_without_tmux_it_says_so() -> None:
+    res = send.send("x", "y", load=World([]).load, cfg=ON, which=lambda name: None)
+    assert (res.exit_code, res.reason) == (1, "caseback send needs tmux")
+
+
+def test_dry_run_types_nothing() -> None:
+    world = World([_session()])
+    res = _send(world, dry_run=True)
+    assert (res.status, res.exit_code) == ("dry_run", 0)
+    assert res.message.endswith("] Add the fix")
+    assert _typed(world) == []
+
+
+# ── when it won't type ──────────────────────────────────────────────────────
+@pytest.mark.parametrize(
+    ("change", "why", "can_wait"),
+    [
+        ({"status": Status.BUSY}, "Claude Code is working", True),
+        ({"status": Status.WATCHING}, "Claude Code is working", True),
+        (
+            {"status": Status.WAITING, "waiting_for": WaitReason.PERMISSION},
+            "Claude Code is waiting on you (permission)",
+            True,
+        ),
+        ({"status": Status.NEW}, "Claude Code hasn't started a conversation", True),
+        (
+            {"status": Status.OTHER, "raw_status": "conversation not known yet"},
+            "Claude Code isn't waiting for a prompt (conversation not known yet)",
+            False,
+        ),
+    ],
+)
+def test_only_a_session_waiting_for_its_next_prompt_is_typed_into(
+    change: dict[str, object], why: str, can_wait: bool
+) -> None:
+    world = World([replace(_session(), **change)])  # type: ignore[arg-type]
+    res = _send(world)
+    assert res.exit_code == 1
+    assert res.reason.startswith(why)
+    assert ("--queue waits" in res.reason) is can_wait
+    assert _typed(world) == []
+
+
+@pytest.mark.parametrize(
+    ("world_change", "why"),
+    [
+        ({"dead": True}, f"its tmux pane {PANE} has gone"),
+        ({"input_off": True}, "input to its tmux pane"),
+        ({"in_mode": True}, "its tmux pane %5 is scrolled back (copy mode)"),
+        ({"client_activity": 10**10}, "someone is typing in its tmux pane"),
+        ({"cursor": "> half a thought"}, "its prompt box doesn't look empty"),
+    ],
+)
+def test_a_pane_that_cant_take_it_now_is_left_alone(
+    world_change: dict[str, object], why: str
+) -> None:
+    world = World([_session()], **world_change)  # type: ignore[arg-type]
+    res = _send(world)
+    assert res.exit_code == 1
+    assert res.reason.startswith(why)
+    assert _typed(world) == []
+
+
+def test_a_session_outside_tmux_cant_be_reached() -> None:
+    world = World([replace(_session(), entrypoint="claude-desktop")], pane_tty="/dev/ttys099")
+    res = _send(world, tmux=Tmux(run=world.run, ttys=lambda pids: {PID: TTY}, feed=world.feed))
+    assert res.reason == (
+        "it isn't running in tmux (it runs in claude-desktop), so caseback can't type into it"
+    )
+
+
+def test_something_else_in_the_foreground_is_left_alone() -> None:
+    world = World([_session()])
+    res = _send(world, in_fg=lambda pid: False)
+    assert res.reason.startswith("something other than Claude Code is running in its terminal")
+    assert _typed(world) == []
+
+
+def test_several_lines_need_a_paste_taken_as_one_piece() -> None:
+    world = World([_session()], bracketed=False)
+    res = _send(world, message="one\ntwo")
+    assert res.exit_code == 1
+    assert "put it on one line" in res.reason
+    assert _send(World([_session()], bracketed=False), message="one line").status == "sent"
+
+
+def test_a_tmux_that_cant_say_about_pastes_is_trusted_with_several_lines() -> None:
+    world = World([_session()])
+    tmux = world.tmux()
+    tmux.run = lambda args: (
+        f"{TTY}\t{PID - 1}\t0\t0\t0\t\n"  # tmux 3.4: #{bracket_paste_flag} is empty
+        if args[0] == "display-message" and "#{bracket_paste_flag}" in args[-1]
+        else world.run(args)
+    )
+    assert _send(world, message="one\ntwo", tmux=tmux).status == "sent"
+
+
+@pytest.mark.parametrize("left", ["> ", "\u276f ", "\u203a", " > "])
+def test_an_empty_prompt_box_shows_only_its_mark(left: str) -> None:
+    assert send._prompt_problem(left) is None
+
+
+@pytest.mark.parametrize(
+    ("left", "why"),
+    [
+        ("> x", "its prompt box doesn't look empty ('> x' is left of the cursor)"),
+        ("\u276f fix the", "its prompt box doesn't look empty"),
+        ("! ", "its prompt box doesn't look empty ('!' is left of the cursor)"),  # a shell
+        ("> /", "its prompt box doesn't look empty"),
+        ("x", "its prompt box doesn't look empty"),
+        ("   ", "caseback can't see its prompt box (no prompt left of the cursor)"),
+        (None, "caseback can't see its prompt box (the cursor is hidden)"),
+    ],
+)
+def test_anything_else_at_the_prompt_holds_it_back(left: str | None, why: str) -> None:
+    problem = send._prompt_problem(left)
+    assert problem is not None
+    assert problem.reason.startswith(why)
+    assert problem.can_wait
+
+
+# ── --queue ─────────────────────────────────────────────────────────────────
+def test_queue_waits_until_the_session_is_free() -> None:
+    busy = replace(_session(), status=Status.BUSY)
+    world = World([busy])
+    looks = iter([world.sessions, [_session()]])
+    told: list[str] = []
+
+    def load(now: float) -> Snapshot:
+        if not world.entered:
+            world.sessions = next(looks, world.sessions)
+        return Snapshot(now, sessions=list(world.sessions))
+
+    res = _send(world, load=load, queue=True, timeout=60, on_status=told.append)
+    assert res.status == "sent"
+    assert told == ["waiting to send: Claude Code is working"]
+
+
+def test_queue_gives_up_at_the_timeout_having_sent_nothing() -> None:
+    world = World([replace(_session(), status=Status.BUSY)])
+    res = _send(world, queue=True, timeout=0)
+    assert (res.status, res.exit_code) == ("timed_out", events.TIMED_OUT)
+    assert "nothing was sent" in res.reason
+    assert _typed(world) == []
+
+
+def test_queue_doesnt_wait_for_what_wont_change() -> None:
+    world = World([_session()], input_off=True)
+    assert _send(world, queue=True, timeout=60).exit_code == 1
+
+
+# ── typing it ───────────────────────────────────────────────────────────────
+def test_enter_isnt_pressed_if_the_session_left_its_pane() -> None:
+    world = World([_session()])
+
+    def agent_exits(w: World) -> None:
+        w.pane_tty = "/dev/ttys077"  # the pane's terminal is something else's now
+
+    world.on_paste = agent_exits
+    res = _send(world)
+    assert res.exit_code == 1
+    assert "Enter wasn't pressed" in res.reason
+    assert world.entered == 0
+
+
+def test_a_message_the_session_never_records_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(send, "CONFIRM_SECONDS", 0.0)
+    world = World([_session()], takes_it=False)
+    res = _send(world)
+    assert res.exit_code == 1
+    assert "hasn't recorded it" in res.reason
+    assert world.entered == 1  # pressed once, never again
+
+
+def test_an_earlier_prompt_doesnt_count_as_arriving(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(send, "CONFIRM_SECONDS", 0.0)
+    old = _session(prompt="[caseback message ffffff from a terminal] earlier")
+    res = _send(World([old], takes_it=False))
+    assert res.status == "failed"
+
+
+# ── --wait ──────────────────────────────────────────────────────────────────
+def test_wait_gives_the_reply_to_this_message_not_the_one_before() -> None:
+    world = World([_session()], after=[_busy, _busy, _replied("Added it to the PR")])
+    res = _send(world, wait=True, timeout=60)
+    assert (res.status, res.exit_code, res.response) == ("done", 0, "Added it to the PR")
+
+
+def test_wait_without_a_new_reply_fails() -> None:
+    def errored(s: Session) -> Session:
+        a = replace(s.activity or Activity(), last_error="API error", last_turn_end=NOW + 30)
+        return replace(s, status=Status.IDLE, activity=a)
+
+    world = World([_session()], after=[_busy, errored])
+    res = _send(world, wait=True, timeout=60)
+    assert (res.status, res.exit_code, res.reason) == ("failed", 1, "Claude Code: API error")
+
+
+def test_wait_says_when_the_session_waits_on_you() -> None:
+    def asks(s: Session) -> Session:
+        return replace(s, status=Status.WAITING, waiting_for=WaitReason.PERMISSION)
+
+    told: list[str] = []
+    world = World([_session()], after=[asks, asks, _replied("done")])
+    res = _send(world, wait=True, timeout=60, on_status=told.append)
+    assert res.response == "done"
+    assert told == [f"Claude Code is waiting on you (permission) in tmux pane {PANE}"]
+
+
+def test_wait_takes_a_plan_to_approve_as_the_reply() -> None:
+    def plan(s: Session) -> Session:
+        a = replace(s.activity or Activity(), last_response="1. do it", last_response_at=NOW + 15)
+        return replace(s, status=Status.WAITING, waiting_for=WaitReason.PLAN, activity=a)
+
+    world = World([_session()], after=[plan])
+    assert _send(world, wait=True, timeout=60).response == "1. do it"
+
+
+def test_wait_gives_up_at_the_timeout() -> None:
+    world = World([_session()], after=[_busy] * 5)
+    res = _send(world, wait=True, timeout=0)
+    assert (res.status, res.exit_code) == ("timed_out", events.TIMED_OUT)
+
+
+def test_wait_reports_a_session_that_ends_before_replying() -> None:
+    def gone(s: Session) -> Session:
+        return replace(s, alive=False)
+
+    world = World([_session()], after=[_busy, gone])
+    res = _send(world, wait=True, timeout=60, is_alive=lambda pid: _running(world, pid))
+    assert (res.exit_code, res.reason) == (1, "Claude Code ended before replying")
+
+
+def _running(world: World, pid: int) -> bool:
+    return all(s.alive for s in world.sessions if s.pid == pid)
+
+
+def _missing_on(world: World, *looks: int) -> Callable[[float], Snapshot]:
+    """`world.load`, but the scan misses every session on the given looks after Enter (a
+    slow `ps`, say), while the processes go on."""
+    seen = 0
+
+    def load(now: float) -> Snapshot:
+        nonlocal seen
+        snap = world.load(now)
+        if world.entered:
+            seen += 1
+            if seen in looks:
+                return Snapshot(now, sessions=[])
+        return snap
+
+    return load
+
+
+def _says(text: str, *, at: float = NOW + 12) -> Callable[[Session], Session]:
+    def step(s: Session) -> Session:
+        a = replace(s.activity or Activity(), last_response=text, last_response_at=at)
+        return replace(s, status=Status.BUSY, activity=a)
+
+    return step
+
+
+def test_one_scan_that_misses_the_session_doesnt_end_the_wait() -> None:
+    # it wrote a line before using tools, then one scan missed it: that line isn't the reply
+    said = _says("Let me check the file")
+    world = World([_session()], after=[said, said, said, _replied("Added it")])
+    res = _send(world, wait=True, timeout=60, load=_missing_on(world, 2))
+    assert (res.status, res.exit_code, res.response) == ("done", 0, "Added it")
+
+
+def test_a_process_now_running_another_conversation_has_ended_this_one() -> None:
+    def cleared(s: Session) -> Session:
+        return replace(s, session_id="new456")  # `/clear`: same process, new conversation
+
+    world = World([_session()], after=[_busy, cleared])
+    res = _send(world, wait=True, timeout=60)
+    assert (res.exit_code, res.reason) == (1, "Claude Code ended before replying")
+
+
+def test_one_scan_that_misses_the_session_after_enter_doesnt_fail_the_send() -> None:
+    world = World([_session()])
+    res = _send(world, load=_missing_on(world, 1))
+    assert (res.status, res.exit_code) == ("sent", 0)
+    assert world.entered == 1
+
+
+class Clock:
+    """A clock that `sleep` moves on, so a test can see how long `send` would sleep."""
+
+    def __init__(self) -> None:
+        self.now = NOW
+        self.naps: list[float] = []
+
+    def time(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.naps.append(round(seconds, 6))
+        self.now += seconds
+
+
+def test_queue_sends_nothing_once_the_timeout_has_passed(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = Clock()
+    monkeypatch.setattr(send, "time", clock)
+    world = World([replace(_session(), status=Status.BUSY)])
+    looks = iter([world.sessions, [_session()]])  # free on the look after the timeout
+
+    def load(now: float) -> Snapshot:
+        world.sessions = next(looks, world.sessions)
+        return Snapshot(now, sessions=list(world.sessions))
+
+    res = _send(world, load=load, queue=True, timeout=5, interval=30, sleep=clock.sleep)
+    assert (res.status, res.exit_code) == ("timed_out", events.TIMED_OUT)
+    assert _typed(world) == []
+    assert clock.naps == [5.0]  # slept only until the timeout, not the whole interval
+
+
+def test_wait_looks_a_last_time_at_the_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = Clock()
+    monkeypatch.setattr(send, "time", clock)
+    world = World([_session()], after=[_busy, _busy, _replied("Added it", at=NOW + 14)])
+    res = _send(world, wait=True, timeout=5, interval=30, sleep=clock.sleep)
+    assert (res.status, res.response) == ("done", "Added it")
+    assert clock.naps == [1.0, 4.0]  # seeing it took the message, then until the timeout
+
+
+def test_queue_isnt_ended_by_one_scan_that_misses_the_session() -> None:
+    busy = replace(_session(), status=Status.BUSY)
+    world = World([busy])
+    looks = iter([world.sessions, [], [_session()]])
+
+    def load(now: float) -> Snapshot:
+        if not world.entered:
+            world.sessions = next(looks, world.sessions)
+        return Snapshot(now, sessions=list(world.sessions))
+
+    assert _send(world, load=load, queue=True, timeout=60).status == "sent"
+
+
+@pytest.mark.parametrize("change", ["in_mode", "input_off"])
+def test_enter_isnt_pressed_in_a_pane_that_changed_as_it_was_pasted(change: str) -> None:
+    world = World([_session()])
+    world.on_paste = lambda w: setattr(w, change, True)
+    res = _send(world)
+    assert "Enter wasn't pressed" in res.reason
+    assert world.entered == 0
+
+
+# ── --list ──────────────────────────────────────────────────────────────────
+def test_list_says_which_sessions_can_take_a_message() -> None:
+    world = World([_session(), _session("b2", agent="codex", pid=701, status=Status.BUSY)])
+    rows = send.listing(world.sessions, "", world.tmux(), sender=None, in_fg=lambda pid: True)
+    assert [(r["session_key"], r["ready"]) for r in rows] == [
+        ("claude:abc123", True),
+        ("codex:b2", False),
+    ]
+    assert rows[1]["reason"] == "Codex CLI is working"
+    assert send.listing(world.sessions, "codex", world.tmux(), sender=None) == rows[1:]
+
+
+# ── config ──────────────────────────────────────────────────────────────────
+def test_config_turns_send_on(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text("[send]\nenabled = true\n")
+    assert config.load_config(path).send_enabled
+    assert not config.load_config(tmp_path / "missing.toml").send_enabled
+
+
+@pytest.mark.parametrize(
+    ("text", "warning"),
+    [
+        ('[send]\nenabled = "yes"\n', "[send] enabled should be true or false"),
+        ("[send]\nenable = true\n", "[send]: unknown key 'enable'"),
+        ('send = "on"\n', "send should be a table"),
+    ],
+)
+def test_config_send_mistakes_leave_it_off(tmp_path: Path, text: str, warning: str) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(text)
+    cfg = config.load_config(path)
+    assert not cfg.send_enabled
+    assert any(w.startswith(warning) for w in cfg.warnings)
+
+
+def test_tmux_out_of_reach_from_inside_it_is_blamed_on_a_sandbox(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = World([_session()])
+    no_server = Tmux(run=lambda args: None, ttys=lambda pids: {}, feed=world.feed)
+    monkeypatch.delenv("TMUX", raising=False)
+    assert _send(world, tmux=no_server).reason == (
+        "no tmux server is running, so no session can be reached"
+    )
+    monkeypatch.setenv("TMUX", "/tmp/tmux-501/default,1,0")
+    assert _send(world, tmux=no_server).reason.startswith(
+        "caseback can't reach tmux from here: a sandbox may be in the way"
+    )

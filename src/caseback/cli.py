@@ -19,15 +19,16 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from caseback import __version__, ask, config, events, restore, route
+from caseback import __version__, ask, config, events, restore, route, send
 from caseback.agents import registry
 from caseback.agents.base import Agent, AgentOptions, clean_prompt, plain_model_id
 from caseback.agents.io import cache_path
+from caseback.agents.process import ancestors
 from caseback.collect import gather
 from caseback.export import dumps, snapshot_json
 from caseback.model import Conversation, Session, Snapshot
 from caseback.ui.text import Painter
-from caseback.ui.tmux import SESSION_KEY
+from caseback.ui.tmux import SESSION_KEY, Tmux
 from caseback.ui.view import Context, render
 
 DESCRIPTION = (
@@ -41,6 +42,8 @@ other commands:
   caseback route [PROMPT]         recommend the best provider and model right now (--help)
   caseback ask [PROMPT]           route a task, start a session in tmux, optionally wait (--help)
   caseback wait [WORDS]           wait until a session needs you or finishes (--help)
+  caseback send SESSION MESSAGE   type a message into a running session (off until you turn
+                                  it on; --help)
   caseback <agent> <command>      run an adapter-specific command (see `caseback agents`)
 
 keys:
@@ -60,8 +63,9 @@ its own (--here keeps it where it is). caseback reads the agents' local files an
 never writes to them. It runs an agent's own command when you press n, r, R, u, a
 or H, or run caseback ask; ends sessions when you confirm X, D or R, and the one
 caseback ask --wait started once it has replied (not with --keep); runs an agent's
-usage command (agy usage) while it runs (--no-usage-commands stops it); and lists
-agy's models (agy models) when you pick agy in n or give route or ask a --model.
+usage command (agy usage) while it runs (--no-usage-commands stops it); lists agy's
+models (agy models) when you pick agy in n or give route or ask a --model; and types
+into a session only for caseback send, which is off until you turn it on in config.toml.
 caseback itself sends nothing over the network.
 """
 
@@ -223,7 +227,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     if argv[:1] == ["agents"]:
         return list_agents(argv[1:])
-    subcommands = {"route": route_command, "ask": ask_command, "wait": wait_command}
+    subcommands = {
+        "route": route_command,
+        "ask": ask_command,
+        "wait": wait_command,
+        "send": send_command,
+    }
     if argv and argv[0] in subcommands:
         return subcommands[argv[0]](argv[1:])
     if argv and argv[0] in registry.specs():
@@ -523,6 +532,153 @@ def wait_command(argv: Sequence[str]) -> int:
     if found is None:
         return events.TIMED_OUT
     _write_line(dumps(found))
+    return 0
+
+
+SEND_EXIT_CODES = (
+    "Exits 0 once the session has taken the message (with --wait, once it has replied), 1 when "
+    "it can't be sent or no reply came, 2 for a request that can't be right (send turned off, "
+    "an empty message, or words that name more than one session), 124 if --timeout passes "
+    "first, 130 if interrupted"
+)
+
+
+def send_command(argv: Sequence[str]) -> int:
+    """`caseback send`: type a message into a running session in tmux, optionally wait."""
+    ap = argparse.ArgumentParser(
+        prog="caseback send",
+        description="Type a message into a session that is already running in tmux, as if "
+        "you had pasted it, once it is waiting for its next prompt. The message starts with a "
+        "line saying who sent it. Off until config.toml has [send] enabled = true. "
+        f"{SEND_EXIT_CODES}.",
+    )
+    ap.add_argument(
+        "session", nargs="?", default="",
+        help="which session: words from its title, folder or branch (all of them), or its "
+        "key (agent:id, or the start of one); with --list, words to narrow the list",
+    )  # fmt: skip
+    ap.add_argument("message", nargs="*", help="the message, or - to read it from stdin")
+    ap.add_argument(
+        "--list", action="store_true",
+        help="list the running sessions, and whether a message can be sent to each now",
+    )  # fmt: skip
+    ap.add_argument(
+        "--queue", action="store_true",
+        help="if the session is busy or waiting on you, wait until it's free, then send",
+    )  # fmt: skip
+    ap.add_argument("--wait", action="store_true", help="wait for its reply, and print it")
+    ap.add_argument(
+        "--timeout", type=float, metavar="SECONDS",
+        help=f"with --wait or --queue, give up after this long "
+        f"(default: {int(send.DEFAULT_TIMEOUT)})",
+    )  # fmt: skip
+    ap.add_argument(
+        "--dry-run", action="store_true",
+        help="say which session it would go to, and what would be typed; send nothing",
+    )  # fmt: skip
+    ap.add_argument("--json", action="store_true", help="print the result as JSON")
+    ap.add_argument(
+        "-i", "--interval", type=float, default=1.0, metavar="SECONDS",
+        help="with --wait or --queue, how often to look (default: 1)",
+    )  # fmt: skip
+    ap.add_argument(
+        "--no-usage-commands", action="store_true",
+        help="don't run agents' usage commands (agy usage) to read their limits",
+    )  # fmt: skip
+    args = ap.parse_args(argv)
+    if args.timeout is not None and not (args.wait or args.queue):
+        ap.error("--timeout only applies with --wait or --queue")
+    cfg = config.load_config()
+    for warning in cfg.warnings:
+        print(f"{ap.prog}: {config.config_path()}: {warning}", file=sys.stderr)
+    args.demo = args.all = args.desktop = False
+    args.agent = None
+    agents, problems = watched_agents(args, str(Path.home()))
+
+    def load(now: float) -> Snapshot:
+        return gather(agents, now, problems)
+
+    if args.list:
+        return _send_list(ap.prog, args, load, cfg, agents)
+    if not args.session:
+        ap.error("say which session, and the message")
+    timeout = args.timeout
+    if timeout is None and (args.wait or args.queue):
+        timeout = send.DEFAULT_TIMEOUT
+    try:
+        result = send.send(
+            args.session,
+            _read_prompt(args.message),
+            load=load,
+            cfg=cfg,
+            dry_run=args.dry_run,
+            wait=args.wait,
+            queue=args.queue,
+            timeout=timeout,
+            interval=args.interval,
+            on_status=lambda msg: print(f"{ap.prog}: {_safe(msg)}", file=sys.stderr),
+            my_pid=os.getpid(),
+            env_keys=_sender_env_keys(agents),
+            terminal=sys.stdin.isatty(),
+        )
+    except KeyboardInterrupt:
+        print(f"\n{ap.prog}: stopped", file=sys.stderr)
+        return 130
+    if args.json:
+        print(dumps(result.to_dict(), indent=2))
+    elif result.exit_code != 0:
+        print(f"{ap.prog}: {_safe(result.reason)}", file=sys.stderr)
+        for m in result.matches:
+            print(
+                f"  {_safe(m.key)}  {_safe(m.agent_name)}  {_safe(m.label)}  {_safe(m.cwd)}",
+                file=sys.stderr,
+            )
+    elif result.status == "dry_run":
+        print(_safe(result.reason))
+        print(_safe(result.message))
+    elif result.status == "sent":
+        print(_safe(result.reason))
+    else:
+        print(_safe(result.response))
+    return result.exit_code
+
+
+def _sender_env_keys(agents: Sequence[Agent]) -> list[str]:
+    """The sessions the variables agents set in the commands they run say this runs for."""
+    keys = []
+    for agent in agents:
+        value = os.environ.get(agent.session_env, "") if agent.session_env else ""
+        if value and SESSION_KEY.fullmatch(f"{agent.id}:{value}"):
+            keys.append(f"{agent.id}:{value}")
+    return keys
+
+
+def _send_list(
+    prog: str,
+    args: argparse.Namespace,
+    load: ask.LoadSnapshot,
+    cfg: config.RoutingConfig,
+    agents: Sequence[Agent],
+) -> int:
+    """`caseback send --list`: the running sessions, and whether each can take a message."""
+    if shutil.which("tmux") is None:
+        print(f"{prog}: caseback send needs tmux", file=sys.stderr)
+        return 1
+    snap = load(time.time())
+    sender = send.sender_of(snap.sessions, os.getpid(), ancestors, _sender_env_keys(agents))
+    query = " ".join([args.session, *args.message]).strip()
+    rows = send.listing(snap.sessions, query, Tmux(), sender=sender)
+    if args.json:
+        print(dumps({"schema_version": send.SCHEMA_VERSION, "sessions": rows}, indent=2))
+        return 0
+    if not cfg.send_enabled:
+        print(f"{prog}: sending is off until {config.config_path()} has [send] enabled = true")
+    if not rows:
+        print("no running sessions" + (f" match {query!r}" if query else ""))
+    for row in rows:
+        state = "ready" if row["ready"] else _safe(row["reason"])
+        print(f"{_safe(row['session_key'])}  {_safe(row['title'])}  ({_safe(row['cwd'])})")
+        print(f"    {state}")
     return 0
 
 

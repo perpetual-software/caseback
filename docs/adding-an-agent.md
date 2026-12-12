@@ -111,8 +111,17 @@ doesn't record it, and caseback reads it from the session's folder. When a sessi
 (`WaitReason.PERMISSION`, `QUESTION`, `PLAN` or `INPUT`) and put the call or question in
 `Activity.waiting_on`. If the agent's turn has ended but its sub-agents carry on in the
 background, report `Status.BUSY` and count them in `Activity.background_agents`. Record
-the agent's latest reply with `Activity.set_response(text)`, and an API error on its latest
-turn in `Activity.last_error`: `caseback ask --wait` prints them. If the
+the agent's latest reply with `Activity.set_response(text, at)`, where `at` is when the
+agent wrote it (from its own record), and an API error on its latest turn in
+`Activity.last_error`: `caseback ask --wait` prints them. `caseback send` finds a message
+in `last_prompt` (record the prompt as the user gave it, with `last_prompt_at` from the
+agent's record), and with `--wait` takes a reply as an answer to it only if its `at` is no
+earlier than that. `send` types only when the line the cursor is on shows nothing left of
+it but `❯`, `›` or `>`, the marks Claude Code, Codex and agy show at an empty prompt; an
+agent with another mark is held back. If the agent runs a session's commands from a process
+that isn't the session's own (Codex runs them from a shared server), set `session_env` to
+the variable it gives each command holding the session's id, so `send` can say which
+session a message is from. If the
 agent has account-wide limits, return them from `usage_limits()`. If it
 needs its own command, for example a hook the agent calls, return it from `commands()`.
 Users run it as `caseback <id> <command>`.
@@ -145,7 +154,8 @@ These methods let people start your agent from caseback with `n` and `r`. Leave 
 and those keys simply don't offer your agent.
 
 - **`start_command(cwd)`** returns the command that starts a new session, such as
-  `["example-agent"]`. caseback runs it in a new tmux pane in `cwd`, and never types into it.
+  `["example-agent"]`. caseback runs it in a new tmux pane in `cwd`, and types into it
+  only for `caseback send`.
 - **`start_with(cwd, model=..., name=...)`** (optional) starts a session on a model, with a
   name. Set `chooses_model` and `names_sessions` on your class to say which you honour, and
   `n` asks for them. **`models()`** lists the models to offer (`ModelOption`s), best first;

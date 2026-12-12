@@ -137,3 +137,31 @@ def test_a_start_time_days_ago_is_read() -> None:
     assert process.start_time(41, run=lambda args: "2-03:04:05\n", now=NOW) == NOW - (
         2 * 86400 + 3 * 3600 + 4 * 60 + 5
     )
+
+
+PS_TREE = "  1   0\n 10   1\n 20  10\n 30  20\n 31  20\n"
+
+
+def test_a_process_s_ancestors_nearest_first() -> None:
+    def run(args: Sequence[str]) -> str:
+        return PS_TREE
+
+    assert process.ancestors(30, run=run) == [20, 10]
+    assert process.ancestors(10, run=run) == []
+    assert process.ancestors(0, run=run) == []
+    assert process.descends_from(30, 10, run=run)
+    assert process.descends_from(30, 30, run=run)
+    assert not process.descends_from(30, 31, run=run)
+
+
+@pytest.mark.parametrize(("out", "front"), [(" 30 30\n", True), (" 30 41\n", False), ("", False)])
+def test_in_foreground_when_its_group_has_the_terminal(out: str, front: bool) -> None:
+    asked: list[Sequence[str]] = []
+
+    def run(args: Sequence[str]) -> str:
+        asked.append(args)
+        return out
+
+    assert process.in_foreground(30, run=run) is front
+    assert asked == [["ps", "-o", "pgid=,tpgid=", "-p", "30"]]
+    assert not process.in_foreground(0, run=run)

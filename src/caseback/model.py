@@ -103,6 +103,7 @@ class Activity:
     last_prompt_at: float = 0.0
     last_action: str = ""
     last_response: str = ""  # full text of the agent's most recent reply, bounded
+    last_response_at: float = 0.0  # when it was written, if the agent says
     last_error: str = ""  # synthetic/API error on the latest turn, if any
     last_written: float = 0.0  # when the agent last wrote anything for this session
     waiting_on: str = ""  # the call or question the session is waiting on, if known
@@ -132,11 +133,13 @@ class Activity:
             last_action=self.last_action,
         )
 
-    def set_response(self, text: str) -> None:
-        """Record the agent's latest reply text, bounded to `MAX_RESPONSE_CHARS`."""
+    def set_response(self, text: str, at: float = 0.0) -> None:
+        """Record the agent's latest reply text, bounded to `MAX_RESPONSE_CHARS`, and
+        when it was written (`at`, from the agent's own record; 0 if it doesn't say)."""
         stripped = text.strip()
         if stripped:
             self.last_response = stripped[:MAX_RESPONSE_CHARS]
+            self.last_response_at = at
             self.last_error = ""
 
     def failed(self, at: float, call: str = "") -> None:

@@ -100,22 +100,33 @@ def descends_from(pid: int, ancestor: int, *, run: Run = run_ps) -> bool:
     """True if `pid` is `ancestor` or a descendant of `ancestor` in the process tree."""
     if pid <= 0 or ancestor <= 0:
         return False
-    if pid == ancestor:
-        return True
+    return pid == ancestor or ancestor in ancestors(pid, run=run)
+
+
+def ancestors(pid: int, *, run: Run = run_ps) -> list[int]:
+    """`pid`'s parent, its parent's parent, and so on, nearest first, short of pid 1."""
+    if pid <= 0:
+        return []
     parents: dict[int, int] = {}
     for line in run(["ps", "-eo", "pid=,ppid="]).splitlines():
         parts = line.split()
         if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
             parents[int(parts[0])] = int(parts[1])
-    seen: set[int] = set()
-    cur = pid
-    while cur > 1 and cur not in seen:
-        seen.add(cur)
-        parent = parents.get(cur, 0)
-        if parent == ancestor:
-            return True
-        cur = parent
-    return False
+    found: list[int] = []
+    cur = parents.get(pid, 0)
+    while cur > 1 and cur not in found:
+        found.append(cur)
+        cur = parents.get(cur, 0)
+    return found
+
+
+def in_foreground(pid: int, *, run: Run = run_ps) -> bool:
+    """True if `pid` is in its terminal's foreground process group: what is typed in that
+    terminal goes to it, not to a shell or another program it is running there."""
+    if pid <= 0:
+        return False
+    parts = run(["ps", "-o", "pgid=,tpgid=", "-p", str(pid)]).split()
+    return len(parts) == 2 and parts[0].isdigit() and parts[0] == parts[1]
 
 
 def memory(pids: Sequence[int]) -> dict[int, int]:

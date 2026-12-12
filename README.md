@@ -24,6 +24,10 @@ the most usage left, and any session can get a second opinion from a different o
   review a session's work, read-only. `caseback ask --wait` lets a script, or another agent,
   use any provider as a sub-agent and get its reply
   ([route tasks across providers](#route-tasks-across-providers)).
+- **Let sessions talk.** `caseback send` types a message into a session that's already
+  running, once it's free, and can wait for its reply. An agent can hand a fix to the
+  session working on that pull request rather than ask you to pass it on. It's off until you
+  turn it on ([message a running session](#message-a-running-session)).
 
 > **Why "caseback"?** It's a watchmaking term. Most watches have a solid metal back, but
 > some have an *exhibition caseback*: a glass window that lets you watch the movement work.
@@ -404,6 +408,96 @@ A role's `candidates` are its order of preference, not a limit: other installed 
 after them, in `default_order`. Giving a built-in role just `read_only` keeps its
 candidates.
 
+## Message a running session
+
+`caseback ask` starts a new session. `caseback send` reaches one that is already running and
+already has the context, such as the session working on the pull request a fix belongs in.
+An agent can run it from its own shell, so it doesn't have to hand you a message to paste
+into the other session. It types the message into the session's tmux pane, as if you had
+pasted it there. It is off until you turn it on:
+
+```toml
+[send]
+enabled = true   # in ~/.config/caseback/config.toml: let caseback send type into sessions
+```
+
+```sh
+caseback send --list                                     # which sessions can take one now
+caseback send invoices "Add the null check to your PR"   # words from its title or folder
+caseback send claude:4f1c2b7e --wait "Is it merged?"     # its key; wait for its reply
+caseback send --queue invoices - < note.md               # once it's free; text from stdin
+```
+
+**Which session.** Every word you give has to be in the session's title, folder, branch,
+agent or key (`agent:id`, or the start of one), case ignored. Its prompts and what it's
+doing aren't searched, so the sending session's own conversation about the other one
+doesn't match. Words that match more than one session are refused, with the matches listed.
+A message never goes to the session `send` runs in. That session is found from caseback's
+parent processes (an agent's shell tool runs it), or, for Codex, which runs commands from a
+shared server, from the `CODEX_THREAD_ID` it gives each one. With no session found, the
+message says it's from a terminal if `send` runs in one, or from an unknown sender.
+
+**When it types.** Only into a session waiting for its next prompt (idle), never one that is
+working, waiting on you, or yet to start a conversation (which may be asking whether to
+trust its folder, or to update, where Enter would answer that). The session must run in a
+tmux pane, as the program in the foreground of that pane's terminal, so a message can't
+reach a shell or another program running there. caseback also holds off while the pane is
+scrolled back, a key has been pressed in a terminal showing it in the last 5 seconds, or
+the line the cursor is on holds anything left of the cursor besides an empty prompt's mark
+(`❯`, `›` or `>`, as Claude Code, Codex and agy show): text typed there and not sent, or
+another mode, such as Claude Code's `!` shell mode, where a message would run as a command.
+An agent whose prompt shows something else is held back the same way. `--queue` waits until it's free (`--timeout`, default 1200
+seconds); without it, `send` says why it can't and exits 1. `--list` gives each session's
+reason. `--dry-run` shows the session it would go to and what it would type.
+
+**What it types.** A line saying who it's from, then your message:
+
+```
+[caseback message 3f9a1c from Codex CLI session "Fix the login race" (codex:019a…) in ~/Code/web] Add the null check to your PR
+```
+
+It is pasted as one piece (bracketed paste, which Claude Code, Codex and agy all ask for),
+with a space after it so the cursor isn't left on a word the agent would offer to complete
+(Codex's `$skill`, Claude Code's `@file`), and then Enter is pressed. Control characters
+are removed and tabs become spaces, so no part of it can act as a key. A message over
+several lines starts below that line. An agent tmux says doesn't take a paste as one piece
+is sent only single lines; tmux before 3.7 can't say, and then the agent's own request for
+it decides, as it does for any paste. Claude Code shows a message
+over several lines as pasted text. Before pressing Enter caseback checks the session is
+still what runs in the pane; then it waits up to 20 seconds for the session's own files to
+show the message's tag. If they don't, `send` says so and exits 1, without pressing Enter
+again.
+
+**`--wait`** prints the session's reply to this message, not an earlier one, once its turn
+is over (a plan it stops to have approved counts). It says on stderr if the session stops
+to wait on you. It never closes the session.
+
+**Exit codes.** 0 once the session has taken the message (with `--wait`, once it has
+replied); 1 when it can't be sent, or no reply came; 2 for a request that can't be right
+(sending is off, the message is empty, or the words match more than one session); 124 when
+`--timeout` passes first; 130 when you interrupt it. `--json` prints the result.
+
+**Tell your agents.** Something like this in `CLAUDE.md` or `AGENTS.md` lets them use it.
+Codex runs commands in a sandbox that can't reach tmux, so it asks you to let it run
+`caseback send` outside the sandbox (you can allow that once for all). agy may ask too, as
+the message goes to a session it didn't start.
+
+```markdown
+To pass something to another coding-agent session on this machine (the one working on a
+pull request, say), run `caseback send --list` to find it, then
+`caseback send <words from its title or folder> "<message>"`. Add `--wait` for its reply.
+```
+
+**What to keep in mind.** With `send` on, one agent can prompt another, and the message
+runs with the receiving session's permissions. Something that steers one session (a
+prompt injection in a web page it read, say) could use that to reach the others. The first
+line tells the receiving agent, and you, that the message isn't from you, but it can't stop
+an agent from acting on it. Sessions outside tmux (the desktop app, an IDE, a terminal
+without tmux) can't be reached. Text left unsent in a session's prompt box is only seen
+on the line the cursor is on, and a message would be added to it, so caseback can't rule
+that out. Two `send`s to one session at the same moment can both find it free, and their
+messages would go together.
+
 ## Plan usage limits
 
 Claude Code shares your plan's 5-hour and weekly usage only with its
@@ -445,6 +539,10 @@ appear at any time.
 as it runs: a session `started` or `ended`, `needs-you`, is `done` (finished its work), or
 changed `status` otherwise. Each says when, the session's state before, and the session as
 `--json` has it.
+
+`caseback send --list --json` lists the running sessions and whether each can take a
+message now, and `caseback send --json` prints what it sent and any reply
+([message a running session](#message-a-running-session)).
 
 `caseback wait` blocks until a session needs you or finishes, prints that event as one
 JSON line, and exits, so a script (or another agent) can wait on one:
@@ -511,7 +609,12 @@ background server), then read the conversation's own files: Codex's rollout file
   `agy models` once (in the background, kept for 15 minutes) to list the models you can
   start on. Codex's list is read from its own
   `models_cache.json`.
-- **Never types into a session.** caseback starts a session only when you press `n`, `r`,
+- **Types into a session only for `caseback send`**, which is off until `config.toml` has
+  `[send] enabled = true`, and only into a session waiting for its next prompt, in a tmux
+  pane where it is the foreground program, with no key pressed there in the last 5 seconds
+  and nothing typed and left unsent on its cursor's line
+  ([message a running session](#message-a-running-session)).
+- **Starts sessions only when you ask.** caseback starts a session only when you press `n`, `r`,
   `R`, `u`, `a` or `H`, or run `caseback ask`, by running the agent's own command (such as
   `claude --model=opus`, `claude --resume <id>` or `claude -- "<your prompt>"`) in a tmux
   pane. A prompt goes to the agent on its command line, so, like any program's arguments,
@@ -544,7 +647,9 @@ background server), then read the conversation's own files: Codex's rollout file
   anything git settings could add: external diff tools, text conversion, a file-system
   monitor, a pager, or a filter's clean command, such as Git LFS's; `git config` lists the
   filters to switch off); `ps` again while `caseback ask --wait` waits, to check the session
-  it finds is the one it started; and `tmux`. A session given a staged prompt has its shell
+  it finds is the one it started; `ps` for `caseback send`, to find the session it runs in
+  (its parent processes) and check a session is the foreground program in its terminal; and
+  `tmux`. A session given a staged prompt has its shell
   read and delete the file (`cat`, `printf`, `rm`).
 - **tmux, when you use it.** caseback asks tmux to move, zoom, swap and open panes; to start
   a server if none is running when you start a session; to attach your terminal and, with
@@ -559,7 +664,11 @@ background server), then read the conversation's own files: Codex's rollout file
   It marks its own pane (a `@caseback` pane option holding its version, and
   `@caseback-outside` when it brought your terminal into tmux) so it can find itself again, binds `Ctrl-\` while it runs inside tmux, and shows short
   messages on tmux's status line. Messages and window names are sent as plain text, so a
-  session's title can't run tmux commands or restyle the status line.
+  session's title can't run tmux commands or restyle the status line. `caseback send` reads
+  a pane's state, the line its cursor is on (`capture-pane`) and when a terminal showing it
+  last had a key pressed (`list-clients`); then loads the message into a buffer of its own
+  from stdin, never a command line (`load-buffer -`), pastes it and deletes the buffer
+  (`paste-buffer -p -d`), and presses Enter (`send-keys`).
 - **Safe display.** All text is stripped of control characters before it is drawn, so a
   tool's output can't send escape sequences to your terminal.
 

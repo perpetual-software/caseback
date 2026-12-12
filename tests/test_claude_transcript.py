@@ -142,6 +142,18 @@ def test_injected_and_meta_messages_are_not_prompts(tmp_path: Path) -> None:
     assert [e.text for e in tr.activity.recent if e.kind == "prompt"] == ["real prompt"]
 
 
+def test_text_pasted_over_several_lines_is_the_prompt_without_its_tags(tmp_path: Path) -> None:
+    # Claude Code 2.1.345 wraps a paste of several lines in these tags
+    pasted = (
+        '\n\n<pasted_content id="727c">\nfirst line\n<b>second</b>\n</pasted_content id="727c">\n'
+    )
+    tr = parse(tmp_path / "t.jsonl", [prompt(pasted, at=NOW - 30), said("ok", at=NOW - 20)])
+    a = tr.activity
+    assert (a.last_prompt, a.last_prompt_at) == ("first line\n<b>second</b>", NOW - 30)
+    assert [e.text for e in a.recent if e.kind == "prompt"] == ["first line\n<b>second</b>"]
+    assert (a.last_response, a.last_response_at) == ("ok", NOW - 20)
+
+
 def test_reading_in_pieces_matches_reading_at_once(tmp_path: Path) -> None:
     records = [
         prompt("one"),
@@ -452,3 +464,19 @@ def test_claude_plan_tool_populates_last_response_and_synthetic_api_errors_do_no
     b = parse(tmp_path / "err.jsonl", [prompt("hi"), said("Earlier"), api_err]).activity
     assert b.last_response == ""
     assert b.last_error == "API Error: 529 Overloaded"
+
+
+def test_a_new_prompt_clears_the_error_of_the_turn_before(tmp_path: Path) -> None:
+    api_err = {
+        "type": "assistant",
+        "timestamp": iso(NOW - 50),
+        "isApiErrorMessage": True,
+        "message": {
+            "id": "msg_err",
+            "model": "<synthetic>",
+            "content": [{"type": "text", "text": "API Error: 529 Overloaded"}],
+        },
+    }
+    records = [prompt("hi", at=NOW - 60), api_err, prompt("try again", at=NOW - 30)]
+    a = parse(tmp_path / "again.jsonl", records).activity
+    assert a.last_error == ""

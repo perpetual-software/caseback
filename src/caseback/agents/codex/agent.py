@@ -72,6 +72,7 @@ class CodexCLI(Agent):
     chooses_model = True
     accepts_prompt = True
     supports_read_only = True
+    session_env = "CODEX_THREAD_ID"  # in each command it runs, from its shared server
 
     def __init__(
         self,

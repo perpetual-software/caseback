@@ -6,6 +6,43 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-12
+
+Sessions can now message each other: an agent can pass something to the session that has
+the context for it, rather than asking you to paste it across.
+
+### Added
+
+- `caseback send` types a message into a session that is already running, in its tmux
+  pane, and with `--wait` prints its reply to that message. It is off until
+  `~/.config/caseback/config.toml` has `[send] enabled = true`. A session is named by words
+  from its title, folder or branch, or by its key; words that match more than one are
+  refused, with the matches listed, and a message never goes to the session it's sent from.
+  It types only into a session waiting for its next prompt, as the foreground program of
+  its pane, with no key pressed there in the last 5 seconds and nothing typed and left
+  unsent on its cursor's line; `--queue` waits until then. The message starts with a line
+  saying which session sent it, is pasted as one piece and sent with Enter, and counts as
+  sent once the session's own files show it. `--list` shows which sessions can take a
+  message now, and why not; `--dry-run` shows what would be typed, and where. Exit codes:
+  0, 1 when it can't be sent or no reply came, 2 for a request that can't be right, 124 on
+  timeout, 130 when interrupted.
+- Agents can use `caseback send` from their own shell. caseback names the sending session
+  from its process tree or, for Codex, which runs commands from a shared server, from the
+  `CODEX_THREAD_ID` it sets (adapters say which variable with `Agent.session_env`). Codex
+  asks you to let it run `caseback send` outside its sandbox, which can't reach tmux.
+- Adapters record when a reply was written, with `Activity.set_response(text, at)`, so
+  `caseback send --wait` can tell the reply to its message from an earlier one.
+
+### Fixed
+
+- A prompt pasted into Claude Code over several lines is now read as the session's latest
+  prompt. Claude Code 2.1.345 records such a paste inside `<pasted_content>` tags, which
+  caseback took for text of Claude Code's own and skipped, so the card showed an older
+  prompt.
+- An API error in a Claude Code session is forgotten once a new prompt arrives. It was kept
+  until the next reply, so `caseback ask` could blame a later turn that ended without one
+  on the error from the turn before.
+
 ## [0.9.0] - 2026-12-10
 
 caseback now decides where work goes, not just shows it: it starts each task on the provider
@@ -409,7 +446,8 @@ First release.
 - `--once` and `--json` snapshots, and a `--demo` mode with made-up sessions.
 - Keyboard navigation, a details view, and opening a session's folder.
 
-[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/perpetual-software/caseback/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/perpetual-software/caseback/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/perpetual-software/caseback/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/perpetual-software/caseback/compare/v0.6.0...v0.7.0

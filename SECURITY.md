@@ -17,9 +17,10 @@ Security fixes go into the latest release.
 
 caseback reads coding agents' local session files and transcripts. Those contain your prompts,
 file paths and tool output. With tmux, it also moves panes, binds one key and starts agents'
-own commands, and ends or restarts a session's process when you ask it to. A prompt you give
-`a`, `H` or `caseback ask` goes to the agent on its command line, where, as for any program,
-other users of the machine can see it with `ps`. We treat these as security bugs:
+own commands, and ends or restarts a session's process when you ask it to. With `caseback
+send` turned on, it types messages into running sessions. A prompt you give `a`, `H` or
+`caseback ask` goes to the agent on its command line, where, as for any program, other users
+of the machine can see it with `ps`. We treat these as security bugs:
 
 - caseback opening, copying or sending anything it shouldn't, for example the `*.key`
   credential files beside Claude Code's session files;
@@ -45,7 +46,15 @@ other users of the machine can see it with `ps`. We treat these as security bugs
   text in an agent's files, such as a conversation id, title, folder or model name;
 - caseback taking a lock an agent uses to mark a running conversation (Codex CLI's
   `thread-writer-locks`, Antigravity CLI's `presence`), which it may only see is held;
-- caseback typing into a session;
+- caseback typing into a session other than for `caseback send`; `send` typing anything
+  while it's off (until config.toml has `[send] enabled = true`), into a session that
+  isn't waiting for its next prompt (one at work, waiting on you, or with no conversation
+  yet), into a pane where the session isn't the foreground program, into the session it
+  runs in, or into any session when the words it was given match more than one; pressing
+  Enter after the session has left its pane, or more than once for a message; a message
+  going without its first line saying who it's from, or reaching the pane as anything but
+  one paste and one Enter (a control character in it acting as a key, say); or the message
+  going on a command line, where `ps` would show it;
 - a session started read-only (by `caseback ask --read-only`, by `a`, `H` or `ask` with a
   read-only role, or by you with `codex --sandbox read-only` or `agy --mode plan`) coming
   back from `R` or `u` with more access than it had, or being reported read-only when it
@@ -67,6 +76,11 @@ other users of the machine can see it with `ps`. We treat these as security bugs
 - `Ctrl-\` bound over a binding you made yourself, acting for a terminal other than the one
   you use caseback from, or left bound after caseback quits;
 - caseback acting on a tmux server other than your own.
+
+What a session does with a message `caseback send` gave it is up to that agent, with that
+session's permissions: that an agent acts on a message another agent sent isn't a caseback
+bug, nor is text left unsent in a session's prompt box going with a message when caseback
+couldn't see it (it looks only at the line the cursor is on).
 
 Plugin adapters are ordinary Python packages that you choose to install. They run with your
 permissions, so install them only from sources you trust. Bugs in a third-party plugin

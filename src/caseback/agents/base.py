@@ -70,6 +70,10 @@ class Agent(ABC):
     names_sessions: bool = False  # `start_with` gives a new session the name asked for
     accepts_prompt: bool = False  # `start_with` seeds an interactive session with `prompt`
     supports_read_only: bool = False  # `start_with` honours `read_only=True` (plan/sandbox)
+    # A variable the agent sets, in each command it runs for a session, to that session's
+    # id, for `caseback send` to name the session a message comes from when the command
+    # isn't a descendant of the session's process (Codex runs them from a shared server).
+    session_env: str = ""
 
     def __init__(self, options: AgentOptions | None = None) -> None:
         self.options = options or AgentOptions()
@@ -105,7 +109,8 @@ class Agent(ABC):
         """The command that starts a new session in `cwd`, or None if it can't.
 
         caseback runs it in a new tmux pane in `cwd`, with the variables named in
-        `env` copied from its own environment, and never types into it after.
+        `env` copied from its own environment, and types into it after only for
+        `caseback send`.
         """
         return None
 

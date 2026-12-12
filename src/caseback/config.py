@@ -1,4 +1,4 @@
-"""Optional read-only configuration for routing tasks across providers.
+"""Optional read-only configuration: routing tasks across providers, and `caseback send`.
 
 Read from `${XDG_CONFIG_HOME:-~/.config}/caseback/config.toml`. Missing files or
 invalid entries fall back cleanly to built-in defaults so the dashboard never fails.
@@ -84,6 +84,8 @@ class RoutingConfig:
     show_warm_session: bool = True
     default_order: tuple[str, ...] = DEFAULT_ORDER
     roles: dict[str, RoleConfig] = field(default_factory=lambda: dict(BUILTIN_ROLES))
+    # `caseback send` may type a message into a running session: off unless you say so
+    send_enabled: bool = False
     # what in config.toml was ignored, and why, for the user to be told
     warnings: tuple[str, ...] = ()
 
@@ -102,6 +104,7 @@ def config_path() -> Path:
 
 ROUTING_KEYS = frozenset({"high_usage_percent", "show_warm_session", "default_order"})
 ROLE_KEYS = frozenset({"candidates", "read_only"})
+SEND_KEYS = frozenset({"enabled"})
 
 
 def load_config(path: Path | None = None) -> RoutingConfig:
@@ -120,9 +123,9 @@ def load_config(path: Path | None = None) -> RoutingConfig:
         return RoutingConfig(warnings=(f"isn't valid TOML ({exc}), so the defaults apply",))
 
     warnings: list[str] = [
-        f"unknown table or key {key!r} (expected [routing] and [roles.<name>])"
+        f"unknown table or key {key!r} (expected [routing], [roles.<name>] and [send])"
         for key in raw
-        if key not in ("routing", "roles")
+        if key not in ("routing", "roles", "send")
     ]
     routing = raw.get("routing", {})
     if not isinstance(routing, dict):
@@ -170,8 +173,21 @@ def load_config(path: Path | None = None) -> RoutingConfig:
         show_warm_session=show_warm_session,
         default_order=default_order,
         roles=roles,
+        send_enabled=_send_enabled(raw.get("send", {}), warnings),
         warnings=tuple(warnings),
     )
+
+
+def _send_enabled(send: object, warnings: list[str]) -> bool:
+    if not isinstance(send, dict):
+        warnings.append("send should be a table: [send]")
+        return False
+    warnings += [f"[send]: unknown key {key!r}" for key in send if key not in SEND_KEYS]
+    enabled = send.get("enabled", False)
+    if not isinstance(enabled, bool):
+        warnings.append("[send] enabled should be true or false, so caseback send stays off")
+        return False
+    return enabled
 
 
 def _agent_ids(values: list[object], where: str, warnings: list[str]) -> tuple[str, ...]:
