@@ -17,7 +17,7 @@ import os
 import subprocess
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 
 FRESH_SECONDS = 15.0
@@ -60,8 +60,13 @@ def filters_off(folder: str) -> list[str]:
     """Settings that switch off every filter configured for the folder (reading the
     configuration runs nothing): blank clean, process and smudge commands."""
     names = _git(folder, "config", "--name-only", "--get-regexp", r"^filter\..+\.") or ""
+    return filter_settings(names.splitlines())
+
+
+def filter_settings(names: Iterable[str]) -> list[str]:
+    """Override all commands for the filter drivers named in Git's configuration."""
     off: list[str] = []
-    for driver in sorted({key.rsplit(".", 1)[0] for key in names.splitlines() if key}):
+    for driver in sorted({key.rsplit(".", 1)[0] for key in names if key}):
         for part in ("clean", "process", "smudge"):
             off += ["-c", f"{driver}.{part}="]
         off += ["-c", f"{driver}.required=false"]

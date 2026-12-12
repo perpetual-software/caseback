@@ -33,7 +33,8 @@ barrier.
   keyboard shortcuts.
 - **The `a` and `H` boxes** say in words which provider is picked (marked `›` as well as in
   bold), and when a role starts read-only. `caseback route` and `caseback ask --dry-run`
-  print the same as plain text.
+  print the same as plain text. In `a`, `Ctrl-G` switches between the current folder and a
+  new Git worktree. The prompt names the selected mode.
 
 ## Known limitations
 

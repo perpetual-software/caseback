@@ -43,8 +43,12 @@ of the machine can see it with `ps`. We treat these as security bugs:
   README lists (`ps`, `lsof`, `open` or `xdg-open`, `git`, `tmux`, and `cat`, `printf` and
   `rm` in a session's shell, for a staged prompt), git running anything
   git settings add (an external diff tool, text conversion, a file-system monitor, a
-  filter's clean or process command) or taking its index lock for caseback, or building one from unchecked
+  hook or filter command), locking the original checkout's index or building a command from unchecked
   text in an agent's files, such as a conversation id, title, folder or model name;
+- caseback creating a Git worktree without an explicit request (`ask --worktree` or
+  `Ctrl-G` enabled in `a`), changing the original checkout's files or index during setup,
+  or starting the task in the original folder when the worktree couldn't be created.
+  Worktrees share repository metadata and do not sandbox the agent itself.
 - caseback taking a lock an agent uses to mark a running conversation (Codex CLI's
   `thread-writer-locks`, Antigravity CLI's `presence`), which it may only see is held;
 - caseback typing into a session other than for `caseback send`; `send` typing anything

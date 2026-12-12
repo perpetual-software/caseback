@@ -6,6 +6,15 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-12
+
+### Added
+
+- `caseback ask --worktree` and `Ctrl-G` in the dashboard's `a` box start a task in its
+  own Git worktree on a new branch from HEAD. The checkout survives the session.
+  `--dry-run` previews the plan and `--json` reports the worktree path, branch,
+  starting commit and source repository.
+
 ## [0.11.0] - 2026-12-12
 
 ### Added
@@ -465,7 +474,8 @@ First release.
 - `--once` and `--json` snapshots, and a `--demo` mode with made-up sessions.
 - Keyboard navigation, a details view, and opening a session's folder.
 
-[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/perpetual-software/caseback/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/perpetual-software/caseback/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/perpetual-software/caseback/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/perpetual-software/caseback/compare/v0.8.0...v0.9.0

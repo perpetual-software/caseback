@@ -1620,6 +1620,8 @@ def test_a_and_h_open_smart_ask_and_second_opinion_handoff(
     assert view.ask_box is not None
     assert view.ask_box.role == "review"
     assert view.ask_box.parent == parent.key
+    press(view, "\x07")  # a second opinion must see uncommitted edits
+    assert not view.ask_box.worktree
     assert view.ask_box.exclude_agents == frozenset({"claude"})
     assert "1 file +10 -2, 1 new" in view.ask_box.prompt
     press(view, "\r")
