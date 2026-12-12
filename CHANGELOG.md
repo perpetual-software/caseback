@@ -6,7 +6,7 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
-## [0.10.0] - 2026-12-11
+## [0.10.0] - 2026-12-12
 
 Sessions can now message each other: an agent can pass something to the session that has
 the context for it, rather than asking you to paste it across.
