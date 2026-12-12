@@ -106,6 +106,12 @@ For each session:
   or conversation title. Missing details are omitted.
 - **Work done.** Tool calls by type, files edited, turns, and tokens. Failed commands are in
   the details (`Space`).
+- **Overlapping edits.** When two live sessions have both edited the same path in the
+  last ten minutes, each card names the file and the other session. Press `Space` for
+  the full list. Filtering keeps warnings about hidden sessions. This is a heads-up
+  based on edits agents report. Shell commands can go unseen, and two paths through
+  different symlinks can refer to the same file. Separate worktrees have distinct paths.
+  In `--json`, `edit_overlaps` maps each shared absolute path to its session keys.
 - **Where.** The folder, git branch, model and permission mode, and *read-only* if it was
   started in its agent's read-only mode, where it asks before changing anything.
 
@@ -186,6 +192,7 @@ The demo shows made-up sessions, so it can't jump into them or start new ones.
 caseback              # live view of every agent found, refreshed every 2 seconds
 caseback --here       # stay in this terminal, even when tmux is running
 caseback -a claude    # only Claude Code (repeat -a to pick several agents)
+caseback doctor       # check configuration, optional tools and local session readers
 caseback agents       # which agents caseback can read, and which it found here
 caseback --bell       # also ring the terminal bell when a session finishes, needs you, or an exhausted usage limit resets
 caseback --all        # include sessions that have exited
@@ -200,6 +207,12 @@ caseback --no-animation       # no spinners; redraw only for changes, keys, once
 caseback --no-usage-commands  # don't run agents' usage-limit commands
 caseback --demo               # made-up multi-agent sessions, safe to screenshot
 ```
+
+If a session looks wrong after an agent update, run `caseback doctor`. It checks the
+configuration and reports session counts, unknown states and local usage data availability
+without running usage commands. Configuration warnings and adapter errors give exit code 1.
+Missing optional tools and an empty session list are informational. A successful check
+can't detect every change to an agent's file format.
 
 Run `caseback --help` for the rest. If tmux is running, plain `caseback` opens in a tmux
 window of its own and takes your terminal there ([why](#work-from-one-screen-tmux)).
@@ -446,9 +459,13 @@ scrolled back, a key has been pressed in a terminal showing it in the last 5 sec
 the line the cursor is on holds anything left of the cursor besides an empty prompt's mark
 (`❯`, `›` or `>`, as Claude Code, Codex and agy show): text typed there and not sent, or
 another mode, such as Claude Code's `!` shell mode, where a message would run as a command.
-An agent whose prompt shows something else is held back the same way. `--queue` waits until it's free (`--timeout`, default 1200
+A draft to the right of the cursor or on another line may go with the message. Clear
+drafts before letting agents send to that pane. If the same conversation is open in
+multiple processes, delivery is refused. `--queue` waits until it's free (`--timeout`, default 1200
 seconds); without it, `send` says why it can't and exits 1. `--list` gives each session's
-reason. `--dry-run` shows the session it would go to and what it would type.
+reason. Concurrent senders using the same cache take turns with a per-session lock
+in `~/.cache/caseback/send/` (or under `$XDG_CACHE_HOME`). The lock file stays empty.
+Use `--queue` to wait for the lock. `--dry-run` shows the target and the proposed message.
 
 **What it types.** A line saying who it's from, then your message:
 
@@ -466,11 +483,13 @@ it decides, as it does for any paste. Claude Code shows a message
 over several lines as pasted text. Before pressing Enter caseback checks the session is
 still what runs in the pane; then it waits up to 20 seconds for the session's own files to
 show the message's tag. If they don't, `send` says so and exits 1, without pressing Enter
-again.
+again. The timeout covers queueing, delivery confirmation and waiting for a reply.
+If it expires after Enter, check the session before retrying as the message may have arrived.
 
 **`--wait`** prints the session's reply to this message, not an earlier one, once its turn
 is over (a plan it stops to have approved counts). It says on stderr if the session stops
-to wait on you. It never closes the session.
+to wait on you. If another prompt replaces the message or the session exits before
+caseback can verify a finished turn, it exits 1. It never closes the session.
 
 **Exit codes.** 0 once the session has taken the message (with `--wait`, once it has
 replied); 1 when it can't be sent, or no reply came; 2 for a request that can't be right
@@ -598,7 +617,8 @@ background server), then read the conversation's own files: Codex's rollout file
   `running.json` beside it. A prompt for `a`, `H` or `caseback ask` too long to give tmux in
   one line is written to a file only you can read in `~/.cache/caseback/ask/`; the session's
   shell deletes it once read, and caseback deletes any left unread (tmux didn't start the
-  session) once over an hour old, the next time it writes one. All of these honour
+  session) once over an hour old, the next time it writes one. `caseback send` keeps empty
+  per-session lock files in `~/.cache/caseback/send/`. All of these honour
   `$XDG_CACHE_HOME`. `config.toml` is read, never written.
 - **No credentials.** Claude Code keeps credentials in `*.key` files next to the session
   files. caseback never opens them.
@@ -612,7 +632,7 @@ background server), then read the conversation's own files: Codex's rollout file
 - **Types into a session only for `caseback send`**, which is off until `config.toml` has
   `[send] enabled = true`, and only into a session waiting for its next prompt, in a tmux
   pane where it is the foreground program, with no key pressed there in the last 5 seconds
-  and nothing typed and left unsent on its cursor's line
+  and only the prompt mark to the left of the cursor
   ([message a running session](#message-a-running-session)).
 - **Starts sessions only when you ask.** caseback starts a session only when you press `n`, `r`,
   `R`, `u`, `a` or `H`, or run `caseback ask`, by running the agent's own command (such as

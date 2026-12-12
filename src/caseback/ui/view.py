@@ -74,6 +74,7 @@ class Context:
     changes: Mapping[str, Changes | None] = field(default_factory=dict)  # folder -> uncommitted
     links: Mapping[str, tuple[str, str]] = field(default_factory=dict)  # child -> (parent, role)
     parent_labels: Mapping[str, str] = field(default_factory=dict)  # session key -> clean label
+    overlaps: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     delegated: Mapping[str, Sequence[tuple[Session, str]]] = field(default_factory=dict)
 
     def clock(self, ts: float, fmt: str) -> str:
@@ -202,6 +203,20 @@ def card(s: Session, cells: int, ctx: Context) -> list[str]:
         rows = _compact_card_rows(s, ctx, colour)
     else:
         rows = _card_rows(s, inner, ctx, colour)
+    shared = ctx.overlaps.get(s.key, [])
+    if shared:
+        expanded = s.key in ctx.expanded
+        for path, peers in reversed(shared if expanded else shared[:1]):
+            filename = short_home(path, ctx.home) if expanded else short_file(path, s.cwd, ctx.home)
+            more = f" +{len(shared) - 1}" if not expanded and len(shared) > 1 else ""
+            rows.insert(
+                0,
+                [
+                    ("⚠ overlapping edits ", t.bold(t.WARN)),
+                    (clean(filename) + more, t.TEXT),
+                    (" with " + clean(peers), t.MUTED),
+                ],
+            )
     lines = [top]
     lines += [f"{p.paint(v, border)} {_fit(p, row, inner)} {p.paint(v, border)}" for row in rows]
     lines.append(p.paint(f"{bl}{h * (cells - 2)}{br}", border))
@@ -811,7 +826,15 @@ def header(snap: Snapshot, ctx: Context) -> list[str]:
 
 
 # ── frame ───────────────────────────────────────────────────────────────────
-def build(snap: Snapshot, ctx: Context) -> Frame:
+def build(snap: Snapshot, ctx: Context, *, unfiltered: Snapshot | None = None) -> Frame:
+    # A filter hides cards, but an editor out of view can still overwrite this file.
+    source = unfiltered or snap
+    labels = {s.key: s.label for s in source.sessions}
+    ctx.overlaps = {}
+    for path, keys in source.edit_overlaps().items():
+        for key in keys:
+            peers = ", ".join(labels[other] for other in keys if other != key)
+            ctx.overlaps.setdefault(key, []).append((path, peers))
     sessions = sort_sessions(snap.sessions, ctx.done)
     if ctx.held:
         place = {key: i for i, key in enumerate(ctx.held)}

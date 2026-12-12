@@ -771,7 +771,9 @@ def test_cards_keep_their_order_while_you_move_around(
     first = list(frame.order)
     press(view, "j")  # you start browsing
     fresh = list(reversed(first))
-    monkeypatch.setattr(live, "build", lambda snap, ctx: held_build(snap, ctx, fresh))
+    monkeypatch.setattr(
+        live, "build", lambda snap, ctx, *, unfiltered: held_build(snap, ctx, fresh)
+    )
     frame, _ = view.draw(1)
     assert frame.order == first  # held, though the ranking changed
     view.hold_until = 0.0  # 20 seconds without a key

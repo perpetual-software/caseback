@@ -13,18 +13,19 @@ session that:
 - runs in a tmux pane, as the foreground program of that pane's terminal, so the message
   can't reach a shell or another program running there;
 - has a pane that isn't scrolled back, where no key has been pressed in the last few
-  seconds, and whose cursor's line shows nothing typed and left unsent, so it doesn't land
-  in the middle of what someone is writing.
+  seconds, and with only the prompt mark left of the cursor.
 
 The message is pasted as one piece (bracketed paste) and Enter pressed. It starts with a
 line saying who sent it, and a tag the session's transcript must then show, so `send` knows
 it arrived and, with `--wait`, which reply answers it. `--queue` waits for the session to be
-free first. Unsent text on another line of the prompt box can't be seen: a message would be
-added to it.
+free first. A draft to the right of the cursor or on another line can go unseen and be
+sent along with a message.
 """
 
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import os
 import re
 import secrets
@@ -37,6 +38,7 @@ from typing import Any
 
 from caseback import config, events
 from caseback.agents.base import MAX_PROMPT_BYTES, clean_prompt, prompt_too_large
+from caseback.agents.io import cache_path
 from caseback.agents.process import ancestors, in_foreground, pid_alive
 from caseback.model import Session, Snapshot, Status, WaitReason
 from caseback.ui.text import short_home
@@ -294,15 +296,10 @@ def _prompt_problem(left: str | None) -> NotReady | None:
 
 
 def _session(snap: Snapshot, key: str) -> Session | None:
-    return next((s for s in snap.sessions if s.key == key and s.alive), None)
-
-
-def _fresh_reply(session: Session, prompt_at: float) -> str:
-    """The session's reply, if it was written after the message (not an earlier one)."""
-    a = session.activity
-    if a is None or not a.last_response or a.last_response_at < prompt_at:
-        return ""
-    return a.last_response
+    # A conversation resumed in two terminals has one key but two panes. Never
+    # take one process's status as permission to paste into the other's pane.
+    matches = [s for s in snap.sessions if s.key == key and s.alive]
+    return matches[0] if len(matches) == 1 else None
 
 
 def _arrived(session: Session, tag: str, before: float, sent_at: float) -> float:
@@ -408,7 +405,7 @@ def send(
         return delivery.result(
             "dry_run", 0, f"would send to {_name(session)}", session, pane=pane.id
         )
-    sent = delivery.type_in(session, pane)
+    sent = delivery.deliver(session, pane, queue=queue)
     return delivery.wait_for_reply(sent) if wait and sent.status == "sent" else sent
 
 
@@ -433,6 +430,8 @@ class _Delivery:
     in_fg: PidCheck
     is_alive: PidCheck
     sleep: Callable[[float], None]
+    previous_reply: tuple[float, str] = (0.0, "")
+    previous_end: float = 0.0
     prompt_at: float = 0.0  # when the session recorded the message, once it has
 
     def result(
@@ -457,6 +456,9 @@ class _Delivery:
         session, why, where, told = first, "", "", ""
         while True:
             found = _session(snap, self.key)
+            if any(s.key == self.key and s.alive and s.pid != first.pid for s in snap.sessions):
+                why = f"{self.key} is running in another process"
+                return self.result("failed", 1, why, first)
             if found is None and self._gone(snap, first.pid):
                 return self.result("failed", 1, f"{_name(first)} has ended", first)
             if found is not None:
@@ -507,9 +509,45 @@ class _Delivery:
         left = None if self.deadline is None else self.deadline - time.time()
         self.sleep(self.interval if left is None else max(min(self.interval, left), 0.0))
 
+    def deliver(self, session: Session, pane: Pane, *, queue: bool) -> SendResult:
+        """Serialize senders until the transcript acknowledges the paste.
+
+        Keep the empty file in place so all contenders lock the same inode. Re-read
+        under the lock in case another sender finished since the readiness check.
+        """
+        path = cache_path("send", hashlib.sha256(self.key.encode()).hexdigest() + ".lock")
+        try:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            lock = path.open("ab")
+        except OSError as exc:
+            return self.result("failed", 1, f"cannot open send lock: {exc}", session)
+        with lock:
+            while not self._past_deadline():
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if not queue:
+                        return self.result("failed", 1, "another send is in progress", session)
+                    self._nap()
+                except OSError as exc:
+                    return self.result("failed", 1, f"cannot lock session: {exc}", session)
+            else:
+                return self._gave_up("the deadline passed", session, pane.id)
+            ready = self.until_ready(self.load(time.time()), session, queue=queue)
+            if isinstance(ready, SendResult):
+                return ready
+            return self.type_in(*ready)
+
     def type_in(self, session: Session, pane: Pane) -> SendResult:
         """Paste the message into the pane, press Enter, and see the session take it."""
+        if self._past_deadline():
+            return self._gave_up("the deadline passed", session, pane.id)
         before = session.activity.last_prompt_at if session.activity else 0.0
+        if session.activity:
+            a = session.activity
+            self.previous_reply = a.last_response_at, a.last_response
+            self.previous_end = a.last_turn_end
         # a space after it, so the cursor isn't left on a word an agent would complete (a
         # `$skill` in Codex, an `@file` in Claude Code), where Enter takes the completion
         if not self.runner.paste(pane.id, self.text + " "):
@@ -522,14 +560,22 @@ class _Delivery:
                 "Enter wasn't pressed, so the text waits there unsent"
             )
             return self.result("failed", 1, why, session, pane=pane.id)
+        if self._past_deadline():
+            why = f"timed out after pasting in {pane.id}, the text remains unsent"
+            return self.result("timed_out", events.TIMED_OUT, why, session, pane=pane.id)
         if not self.runner.press_enter(pane.id):
             return self.result(
                 "failed", 1, f"couldn't press Enter in tmux pane {pane.id}", session, pane=pane.id
             )
-        sent_at = time.time()
+        return self._confirm(session, pane, before, time.time())
+
+    def _confirm(self, session: Session, pane: Pane, before: float, sent_at: float) -> SendResult:
         confirm_by = sent_at + CONFIRM_SECONDS
         while True:
-            self.sleep(min(self.interval, 1.0))
+            remaining = confirm_by - time.time()
+            if self.deadline is not None:
+                remaining = min(remaining, self.deadline - time.time())
+            self.sleep(max(0.0, min(self.interval, 1.0, remaining)))
             snap = self.load(time.time())
             current = _session(snap, self.key)
             if current is None and self._gone(snap, session.pid):
@@ -541,6 +587,9 @@ class _Delivery:
                 why = f"sent to {_name(current)} in tmux pane {pane.id}"
                 return self.result("sent", 0, why, current, pane=pane.id)
             current = current or session  # a scan that missed it; it's still running
+            if self._past_deadline():
+                why = f"timed out after pressing Enter in {pane.id}, delivery unconfirmed"
+                return self.result("timed_out", events.TIMED_OUT, why, current, pane=pane.id)
             if time.time() >= confirm_by:
                 why = (
                     f"typed the message into tmux pane {pane.id} and pressed Enter, but "
@@ -568,6 +617,8 @@ class _Delivery:
         last = sent.session
         name = last.agent_name if last else "the session"
         prompt_at = self.prompt_at
+        if last and (answer := self._answer(sent, last, saw_busy=False)):
+            return answer
         saw_busy = looked = False
         told = ""
         # sleeps end at the deadline, so the last look is taken then, and a reply it finds
@@ -581,19 +632,21 @@ class _Delivery:
             if current is None and last is not None and not self._gone(snap, last.pid):
                 continue  # one scan that missed it, not its end: look again
             if current is None:
-                reply = _fresh_reply(last, prompt_at) if last else ""
-                if reply:
-                    return self.result(
-                        "done",
-                        0,
-                        f"{name} replied, then ended",
-                        last,
-                        pane=sent.pane_id,
-                        response=reply,
-                    )
+                # A busy session's last words can be a progress update. Only
+                # a completed turn (checked on each scan) can supply a reply.
                 return self.result(
                     "failed", 1, f"{name} ended before replying", last, pane=sent.pane_id
                 )
+            activity = current.activity
+            if activity and (
+                activity.last_prompt_at > prompt_at
+                or (
+                    (activity.last_prompt or activity.last_response)
+                    and f"caseback message {self.tag} " not in activity.last_prompt
+                )
+            ):
+                why = f"{name} received another prompt before its reply could be verified"
+                return self.result("failed", 1, why, current, pane=sent.pane_id)
             last = current
             if current.status in (Status.BUSY, Status.WATCHING):
                 saw_busy = True
@@ -602,30 +655,35 @@ class _Delivery:
                 if self.on_status is not None and why != told:
                     told = why
                     self.on_status(f"{name} is waiting on you ({why}) in tmux pane {sent.pane_id}")
-            elif _turn_over(current, prompt_at, saw_busy):
-                return self._answer(sent, current, prompt_at)
+            elif answer := self._answer(sent, current, saw_busy):
+                return answer
         why = f"timed out waiting for a reply; {name} goes on in tmux pane {sent.pane_id}"
         return self.result("timed_out", events.TIMED_OUT, why, last, pane=sent.pane_id)
 
-    def _answer(self, sent: SendResult, session: Session, prompt_at: float) -> SendResult:
-        reply = _fresh_reply(session, prompt_at)
+    def _answer(self, sent: SendResult, session: Session, saw_busy: bool) -> SendResult | None:
+        """Only accept a finished turn or a plan awaiting approval. A coarse clock can
+        give the previous reply and turn end the same timestamp as our new prompt."""
+        a = session.activity
+        reply = ""
+        ended = False
+        if a is not None:
+            if (
+                a.last_response_at >= self.prompt_at
+                and (a.last_response_at, a.last_response) != self.previous_reply
+            ):
+                reply = a.last_response
+            ended = a.last_turn_end >= self.prompt_at and a.last_turn_end != self.previous_end
+        plan = session.status is Status.WAITING and session.waiting_for is WaitReason.PLAN
+        if not (
+            (plan and reply) or (session.status is Status.IDLE and (saw_busy or reply or ended))
+        ):
+            return None
         if reply:
             return self.result("done", 0, sent.reason, session, pane=sent.pane_id, response=reply)
         err = session.activity.last_error if session.activity else ""
         name = session.agent_name
         why = f"{name}: {err}" if err else f"{name} finished its turn without a reply"
         return self.result("failed", 1, why, session, pane=sent.pane_id)
-
-
-def _turn_over(session: Session, prompt_at: float, saw_busy: bool) -> bool:
-    """Whether the session has finished the turn the message started: idle again, or
-    stopped for its plan to be approved (the plan is its reply)."""
-    reply = bool(_fresh_reply(session, prompt_at))
-    if session.status is Status.WAITING:
-        return session.waiting_for is WaitReason.PLAN and reply
-    a = session.activity
-    ended = a is not None and a.last_turn_end >= prompt_at
-    return session.status is Status.IDLE and (saw_busy or reply or ended)
 
 
 def listing(

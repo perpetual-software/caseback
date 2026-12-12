@@ -26,7 +26,7 @@ from caseback.agents.io import cache_path
 from caseback.agents.process import ancestors
 from caseback.collect import gather
 from caseback.export import dumps, snapshot_json
-from caseback.model import Conversation, Session, Snapshot
+from caseback.model import Conversation, Session, Snapshot, Status
 from caseback.ui.text import Painter
 from caseback.ui.tmux import SESSION_KEY, Tmux
 from caseback.ui.view import Context, render
@@ -38,6 +38,7 @@ DESCRIPTION = (
 )
 EPILOG = """\
 other commands:
+  caseback doctor                 check configuration, tools and local session readers
   caseback agents                 list installed agent adapters and their commands
   caseback route [PROMPT]         recommend the best provider and model right now (--help)
   caseback ask [PROMPT]           route a task, start a session in tmux, optionally wait (--help)
@@ -203,6 +204,39 @@ def list_agents(argv: Sequence[str] = ()) -> int:
     return 0
 
 
+def doctor_command(argv: Sequence[str]) -> int:
+    ap = argparse.ArgumentParser(
+        prog="caseback doctor",
+        description="Check local session readers, configuration and optional tools without "
+        "running usage commands. Exit 1 for configuration or adapter errors.",
+    )
+    ap.parse_args(argv)
+    print(f"caseback {__version__}  Python {sys.version.split()[0]}")
+    cfg = config.load_config()
+    print(
+        f"config  {_safe(str(config.config_path()))}  (send {'on' if cfg.send_enabled else 'off'})"
+    )
+    for warning in cfg.warnings:
+        print(f"  warning  {_safe(warning)}")
+    for tool, feature in (("tmux", "jumping and launching"), ("git", "change summaries")):
+        state = "available" if shutil.which(tool) else f"missing, {feature} unavailable"
+        print(f"{tool}  {state}")
+
+    loaded = registry.load(options=AgentOptions(usage_commands=False))
+    snap = gather(loaded.agents, time.time(), loaded.problems)
+    for agent in loaded.agents:
+        sessions = [s for s in snap.sessions if s.agent == agent.id]
+        count = "1 session" if len(sessions) == 1 else f"{len(sessions)} sessions"
+        unknown = sum(s.status is Status.OTHER for s in sessions)
+        limits = "found" if any(limit.agent == agent.id for limit in snap.limits) else "unavailable"
+        print(f"{_safe(agent.name)}  {count} ({unknown} unknown state), limits {limits}")
+    if not loaded.agents:
+        print("No agents detected. Run caseback agents to see installed adapters.")
+    for name, problem in snap.problems.items():
+        print(f"  error  {_safe(name)}  {_safe(problem)}")
+    return int(bool(cfg.warnings or snap.problems))
+
+
 def run_agent_command(agent_id: str, argv: Sequence[str]) -> int:
     """`caseback <agent> <command> [args]`."""
     try:
@@ -228,6 +262,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if argv[:1] == ["agents"]:
         return list_agents(argv[1:])
     subcommands = {
+        "doctor": doctor_command,
         "route": route_command,
         "ask": ask_command,
         "wait": wait_command,

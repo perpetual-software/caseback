@@ -6,4 +6,4 @@ most usage left, gets second opinions from a different one, and lets sessions me
 other.
 """
 
-__version__ = "0.10.0"
+__version__ = "0.11.0"

@@ -409,3 +409,18 @@ def test_an_old_usage_reading_says_how_old_it_is(tmp_path: Path) -> None:
     by_agent = {c.agent: c.reason for c in (decision.selected, *decision.alternatives) if c}
     assert by_agent["codex"] == "week 19%, as of 3h00m ago"
     assert by_agent["claude"] == "week 50%"  # read just now
+
+
+@pytest.mark.parametrize("weekly_reset", [NOW + 86400, 0])
+def test_all_exhausted_waits_for_every_blocking_window(tmp_path: Path, weekly_reset: float) -> None:
+    windows = (LimitWindow("5h", 100, NOW + 900), LimitWindow("week", 100, weekly_reset))
+    snap = Snapshot(
+        NOW,
+        limits=[
+            UsageLimits("claude", "Claude Code", NOW, windows),
+            lim("codex", "Codex CLI", 100, resets_in=3600),
+        ],
+    )
+    decision = route(agents_all()[:2], snap, cwd=str(tmp_path), which=lambda b: f"/bin/{b}")
+    assert "Codex CLI resets in 1h" in decision.reason
+    assert next(c for c in decision.rejected if c.agent == "claude").resets_at == weekly_reset

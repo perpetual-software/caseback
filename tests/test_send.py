@@ -678,3 +678,82 @@ def test_tmux_out_of_reach_from_inside_it_is_blamed_on_a_sandbox(
     assert _send(world, tmux=no_server).reason.startswith(
         "caseback can't reach tmux from here: a sandbox may be in the way"
     )
+
+
+def test_wait_does_not_return_a_different_turns_answer() -> None:
+    def unrelated(s: Session) -> Session:
+        return _session(
+            prompt="unrelated", prompt_at=NOW + 30, response="wrong answer", response_at=NOW + 40
+        )
+
+    world = World([_session()], after=[_busy, unrelated])
+    res = _send(world, wait=True, timeout=60)
+    assert res.exit_code == 1
+    assert not res.response
+    assert "another prompt" in res.reason
+
+
+def test_delivery_confirmation_shares_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = Clock()
+    monkeypatch.setattr(send, "time", clock)
+    world = World([_session()], takes_it=False)
+    res = _send(world, wait=True, timeout=1.5, sleep=clock.sleep)
+    assert res.exit_code == events.TIMED_OUT
+    assert "unconfirmed" in res.reason
+    assert clock.naps == [1, 0.5]
+    assert world.entered == 1
+
+
+def test_concurrent_send_cannot_paste_until_confirmation() -> None:
+    def second(w: World) -> None:
+        w.on_paste = None
+        res = _send(w, message="another request")
+        assert res.exit_code == 1
+        assert "in progress" in res.reason
+
+    world = World([_session()], on_paste=second)
+    assert _send(world).status == "sent"
+    assert len(world.pasted) == world.entered == 1
+    world.sessions = [_session()]
+    assert _send(world).status == "sent"
+
+
+def test_a_previous_answer_with_the_same_timestamp_is_not_a_reply() -> None:
+    def lagging(s: Session) -> Session:
+        return replace(s, status=Status.IDLE)
+
+    world = World([_session(response_at=NOW + 10)], after=[lagging, _replied("new answer")])
+    result = _send(world, wait=True, timeout=5)
+    assert result.response == "new answer"
+
+
+def test_ending_while_busy_does_not_turn_progress_into_a_final_reply() -> None:
+    world = World([_session()], after=[_busy, _says("Checking"), lambda s: replace(s, alive=False)])
+    result = _send(world, wait=True, timeout=5, is_alive=lambda pid: _running(world, pid))
+    assert result.exit_code == 1
+    assert not result.response
+
+
+def test_timeout_during_paste_leaves_the_text_unsent(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = Clock()
+    monkeypatch.setattr(send, "time", clock)
+    world = World([_session()], on_paste=lambda w: clock.sleep(2))
+    result = _send(world, wait=True, timeout=1, sleep=clock.sleep)
+    assert result.exit_code == events.TIMED_OUT
+    assert world.entered == 0
+    assert "unsent" in result.reason
+
+
+@pytest.mark.parametrize("duplicate", [True, False])
+def test_recheck_refuses_a_resumed_conversation_in_another_process(duplicate: bool) -> None:
+    original = _session()
+    resumed = _session(pid=PID + 1)
+    world = World([original])
+    scans = iter([[original], [original, resumed] if duplicate else [resumed]])
+
+    def load(now: float) -> Snapshot:
+        return Snapshot(now, sessions=next(scans))
+
+    result = _send(world, load=load, queue=True, timeout=5)
+    assert result.exit_code == 1
+    assert not world.pasted
