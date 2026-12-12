@@ -502,3 +502,31 @@ def test_a_read_only_session_says_so_once() -> None:
     text = render(snap([planning]), context())
     assert " plan " in text
     assert "read-only" not in text
+
+
+def test_overlap_warning_survives_filter_and_expands() -> None:
+    from caseback.export import snapshot_dict
+
+    first, second = demo_sessions()[:2]
+    first.cwd, second.cwd = "/repo", "/repo/src"
+    first.activity = Activity(files={"src/a.py": NOW, "/repo/b.py": NOW})
+    second.activity = Activity(files={"./a.py": NOW - 600, "../b.py": NOW})
+    second.title = "Fix parser"
+    full = snap([first, second])
+    keys = sorted([first.key, second.key])
+    assert snapshot_dict(full)["edit_overlaps"] == {"/repo/src/a.py": keys, "/repo/b.py": keys}
+    filtered = build(snap([first]), context(compact=True), unfiltered=full)
+    assert "overlapping edits src/a.py +1 with Fix parser" in "\n".join(filtered.body)
+    expanded = render(full, context(expanded={first.key}))
+    assert "overlapping edits /repo/b.py with Fix parser" in expanded
+    assert expanded.count("overlapping edits") == 3
+
+
+def test_overlaps_ignore_old_edits_exits_and_separate_worktrees() -> None:
+    first, second = demo_sessions()[:2]
+    first.cwd, second.cwd = "/repo", "/other"
+    first.activity = Activity(files={"a": NOW, "./a": NOW, "b": NOW})
+    second.activity = Activity(files={"a": NOW, "/repo/b": NOW - 601})
+    assert not snap([first, second]).edit_overlaps()
+    second.cwd, second.alive = "/repo", False
+    assert not snap([first, second]).edit_overlaps()

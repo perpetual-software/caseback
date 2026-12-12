@@ -1428,7 +1428,7 @@ class LiveView:
             changes=self._changes(now),
             links=self.tmux.links if self.tmux is not None else {},
         )
-        frame = build(self._display_snapshot(), ctx)
+        frame = build(self._display_snapshot(), ctx, unfiltered=self.snapshot)
         self.order = frame.order
         if self.selected not in frame.order:
             self.selected = frame.order[0] if frame.order else None

@@ -6,6 +6,25 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-12
+
+### Added
+
+- Session cards warn when live sessions have edited the same path within ten minutes.
+  Expand a card for the list, or read `edit_overlaps` in `--json`.
+- `caseback doctor` checks configuration, optional tools and local session readers.
+- Concurrent `caseback send` calls share a per-session lock through delivery confirmation.
+  Use `--queue` to wait for another sender.
+
+### Fixed
+
+- `send --wait` stops if another prompt supersedes the message before the reply is verified.
+  It also ignores a previous reply with the same timestamp and no longer reports a
+  progress update as the answer when a session exits mid-turn.
+- `send` refuses delivery if another process resumes the conversation while it waits.
+- Delivery confirmation respects the remaining `--timeout` and exits 124 on timeout.
+- Routing accounts for every exhausted window when estimating when a provider can take work.
+
 ## [0.10.0] - 2026-12-12
 
 Sessions can now message each other: an agent can pass something to the session that has
@@ -446,7 +465,8 @@ First release.
 - `--once` and `--json` snapshots, and a `--demo` mode with made-up sessions.
 - Keyboard navigation, a details view, and opening a session's folder.
 
-[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/perpetual-software/caseback/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/perpetual-software/caseback/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/perpetual-software/caseback/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/perpetual-software/caseback/compare/v0.7.0...v0.8.0

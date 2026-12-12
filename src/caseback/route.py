@@ -381,13 +381,12 @@ def _score_candidate(
     windows = _active_windows(limits, now)
     exhausted = [w for w in windows if w.used_percent >= 100.0]
     if exhausted:
-        soonest = min(
-            (w for w in exhausted if w.resets_at > now),
-            key=lambda w: w.resets_at,
-            default=exhausted[0],
-        )
+        # Every exhausted window must reset before this provider can take work.
+        blocking = next((w for w in exhausted if not w.resets_at), None)
+        if blocking is None:
+            blocking = max(exhausted, key=lambda w: w.resets_at)
         reset_note = (
-            f", resets in {duration(soonest.resets_at - now)}" if soonest.resets_at > now else ""
+            f", resets in {duration(blocking.resets_at - now)}" if blocking.resets_at > now else ""
         )
         return RouteCandidate(
             agent=agent.id,
@@ -399,10 +398,10 @@ def _score_candidate(
             score=-500.0,
             rank=rank,
             exhausted=True,
-            tightest_percent=soonest.used_percent,
-            tightest_label=soonest.label,
-            resets_at=soonest.resets_at,
-            reason=f"exhausted ({soonest.label}{reset_note})",
+            tightest_percent=blocking.used_percent,
+            tightest_label=blocking.label,
+            resets_at=blocking.resets_at,
+            reason=f"exhausted ({blocking.label}{reset_note})",
         )
 
     role_bonus = max(ROLE_BONUS_TOP - ROLE_BONUS_STEP * rank, 0.0)

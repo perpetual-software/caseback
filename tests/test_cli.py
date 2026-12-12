@@ -381,3 +381,49 @@ def test_send_list_says_why_a_session_cant_take_a_message(
     out = capsys.readouterr().out
     assert "sending is off until" in out
     assert "no running sessions match 'nothing'" in out
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_doctor_checks_readers_without_usage_commands(
+    broken: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from caseback.agents import registry
+
+    from plugin_agents import OtherAgent
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr("caseback.cli.shutil.which", lambda name: None)
+    specs = {"other": registry.AgentSpec("other", "plugin_agents:OtherAgent", "test")}
+    if broken:
+        specs["crashing"] = registry.AgentSpec("crashing", "plugin_agents:CrashingAgent", "test")
+    monkeypatch.setattr(registry, "specs", lambda: specs)
+    seen: list[bool] = []
+
+    def limits(agent: OtherAgent, now: float) -> None:
+        seen.append(agent.options.usage_commands)
+
+    monkeypatch.setattr(OtherAgent, "usage_limits", limits)
+    assert main(["doctor"]) == int(broken)
+    out = capsys.readouterr().out
+    assert "Other Agent  1 session" in out
+    assert "Port the parser" not in out
+    assert "tmux  missing" in out
+    assert ("format changed" in out) is broken
+    assert seen
+    assert not any(seen)
+
+
+def test_doctor_reports_config_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr("caseback.cli.registry.specs", lambda: {})
+    (tmp_path / "caseback").mkdir()
+    (tmp_path / "caseback/config.toml").write_text('[send]\nenabled="yes"')
+    assert main(["doctor"]) == 1
+    out = capsys.readouterr().out
+    assert "enabled should be true or false" in out
+    assert "No agents detected" in out

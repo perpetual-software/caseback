@@ -90,6 +90,7 @@ def snapshot_dict(snap: Snapshot) -> dict[str, Any]:
         "schema_version": SCHEMA_VERSION,
         "generated_at": snap.taken_at,
         "watching": snap.watching,
+        "edit_overlaps": snap.edit_overlaps(),
         "sessions": [session_json(s) for s in snap.sessions],
         "usage_limits": [
             {

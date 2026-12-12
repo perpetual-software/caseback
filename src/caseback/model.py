@@ -11,11 +11,13 @@ leave them out.
 
 from __future__ import annotations
 
+import os
 import re
 from collections import Counter, deque
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from enum import StrEnum
+from pathlib import Path
 from typing import Literal
 
 RECENT_EVENTS = 12
@@ -319,6 +321,23 @@ class Snapshot:
     agent_ids: list[str] = field(default_factory=list)  # their ids, in the same order
     problems: dict[str, str] = field(default_factory=dict)  # agent name -> what went wrong
     unread: list[str] = field(default_factory=list)  # ids of agents whose sessions() failed
+
+    def edit_overlaps(self) -> dict[str, list[str]]:
+        """Recent edits to the same absolute path by distinct live sessions.
+
+        Normalize relative paths without consulting the filesystem during rendering.
+        """
+        editors: dict[str, set[str]] = {}
+        for s in self.sessions:
+            if not s.alive or s.activity is None:
+                continue
+            for path, at in s.activity.files.items():
+                if not path or not at or not 0 <= self.taken_at - at <= 600:
+                    continue
+                absolute = Path(s.cwd) / path
+                if absolute.is_absolute():
+                    editors.setdefault(os.path.normpath(absolute), set()).add(s.key)
+        return {path: sorted(keys) for path, keys in editors.items() if len(keys) > 1}
 
     @property
     def watching_agents(self) -> list[tuple[str, str]]:

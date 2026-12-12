@@ -36,6 +36,7 @@ of the machine can see it with `ps`. We treat these as security bugs:
   anywhere other than `~/.cache/caseback/live/` and `~/.cache/caseback/ask/` (a prompt too
   long to give tmux in one line, readable only by you, deleted by the session's shell once
   read, and any left unread deleted, once over an hour old, the next time one is written),
+  `caseback send` writing anything but empty locks in `~/.cache/caseback/send/`,
   or anything writing `~/.config/caseback/config.toml`;
 - caseback running any command other than an adapter's own start, resume, restart, usage
   or model-list command (such as `agy usage --json` or `agy models`), the system tools the
@@ -80,7 +81,7 @@ of the machine can see it with `ps`. We treat these as security bugs:
 What a session does with a message `caseback send` gave it is up to that agent, with that
 session's permissions: that an agent acts on a message another agent sent isn't a caseback
 bug, nor is text left unsent in a session's prompt box going with a message when caseback
-couldn't see it (it looks only at the line the cursor is on).
+couldn't see it (it checks only the text left of the cursor on its line).
 
 Plugin adapters are ordinary Python packages that you choose to install. They run with your
 permissions, so install them only from sources you trust. Bugs in a third-party plugin
