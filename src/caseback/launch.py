@@ -14,6 +14,7 @@ from pathlib import Path
 
 from caseback.agents.base import Agent, plain_model_id
 from caseback.ui.text import clean, duration, short_home
+from caseback.worktrees import Worktree
 
 RECENT = 40  # conversations to look back through
 RECENT_FOLDERS = 200  # conversations to find folders in
@@ -34,6 +35,7 @@ class Choice:
     name: str | None = None  # likewise its name
     parent: str = ""  # parent session key, for cross-provider handoffs (H)
     role: str = ""  # routing role tag, for tmux pane metadata
+    worktree: Worktree | None = None
 
 
 @dataclass(frozen=True)

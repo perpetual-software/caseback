@@ -67,6 +67,7 @@ src/caseback/
   config.py          reads ~/.config/caseback/config.toml (routing and roles)
   route.py           picks a provider and model for a task: route, ask, a and H
   ask.py             caseback ask --wait: finds the session it started, waits, reads its reply
+  worktrees.py       planning and creating Git worktrees for ask and a
   launch.py          what n and r offer: folders, agents, models, names and past conversations
   ui/text.py         terminal width, safe text, styled segments
   ui/theme.py        colours and symbols

@@ -13,11 +13,11 @@ from __future__ import annotations
 import shutil
 import time
 from collections.abc import Callable, Collection, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from caseback import config, events, route
+from caseback import config, events, route, worktrees
 from caseback.agents.base import MAX_PROMPT_BYTES, Agent, clean_prompt, prompt_too_large
 from caseback.agents.process import descends_from, pid_alive
 from caseback.collect import gather
@@ -55,6 +55,7 @@ class AskResult:
     session_key: str = ""
     response: str = ""
     closed: bool = False
+    worktree: worktrees.Worktree | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -66,6 +67,14 @@ class AskResult:
             "role": self.role,
             "read_only": self.read_only,
             "cwd": self.cwd,
+            "worktree": {
+                "path": str(self.worktree.path),
+                "branch": self.worktree.branch,
+                "commit": self.worktree.commit,
+                "source": str(self.worktree.source),
+            }
+            if self.worktree
+            else None,
             "command": list(self.command),
             "pane_id": self.pane_id or None,
             "session_key": self.session_key or None,
@@ -73,6 +82,16 @@ class AskResult:
             "reason": self.reason,
             "response": self.response,
         }
+
+
+def _invalid(prompt: str, cwd: str) -> str:
+    if not prompt:
+        return "prompt is empty"
+    if prompt_too_large(prompt):
+        return f"prompt is too large (limit {MAX_PROMPT_BYTES // 1024} KB)"
+    if not Path(cwd).is_dir():
+        return f"folder doesn't exist: {cwd}"
+    return ""
 
 
 def ask(
@@ -88,6 +107,7 @@ def ask(
     read_only: bool | None = None,
     parent: str = "",
     dry_run: bool = False,
+    worktree: bool = False,
     wait: bool = False,
     keep: bool = False,
     timeout: float | None = None,
@@ -102,13 +122,16 @@ def ask(
     """Route `prompt`, start the chosen session in tmux, and optionally wait for its reply."""
     finder = shutil.which if which is None else which
     cleaned = clean_prompt(prompt)
-    if not cleaned:
-        return AskResult("failed", 2, cwd, role, "prompt is empty")
-    if prompt_too_large(cleaned):
-        limit_kb = MAX_PROMPT_BYTES // 1024
-        return AskResult("failed", 2, cwd, role, f"prompt is too large (limit {limit_kb} KB)")
-    if not Path(cwd).is_dir():
-        return AskResult("failed", 2, cwd, role, f"folder doesn't exist: {cwd}")
+    problem = _invalid(cleaned, cwd)
+    if problem:
+        return AskResult("failed", 2, cwd, role, problem)
+
+    try:
+        tree = worktrees.plan(cwd) if worktree else None
+    except worktrees.WorktreeError as exc:
+        return AskResult("failed", 1, cwd, role, f"cannot plan worktree: {exc}")
+    if tree:
+        cwd = str(tree.cwd)
 
     loader = load or (lambda now: gather(agents, now))
     now = time.time()
@@ -142,10 +165,12 @@ def ask(
             model=selected.model,
             read_only=selected.read_only,
             command=selected.command,
+            worktree=tree,
         )
     return _launch_and_wait(
         agents,
         selected=selected,
+        tree=tree,
         reason=decision.reason,
         cwd=cwd,
         role=role,
@@ -167,6 +192,7 @@ def _launch_and_wait(
     agents: Sequence[Agent],
     *,
     selected: route.RouteCandidate,
+    tree: worktrees.Worktree | None,
     reason: str,
     cwd: str,
     role: str,
@@ -206,10 +232,22 @@ def _launch_and_wait(
     if line is None:
         return failed(f"can't find {selected.command[0]} on PATH")
 
+    if tree:
+        if on_status:
+            on_status(f"creating worktree {tree.description}")
+        try:
+            tree.create()
+        except worktrees.WorktreeError as exc:
+            return failed(f"cannot create worktree: {exc}")
+        line = tree.guard(line)
+
     launched_at = time.time()
     pane = runner.start_hidden_pane(Start(line, cwd, selected.env, parent=parent, role=role))
     if pane is None:
-        return failed("couldn't start session in tmux")
+        why = "couldn't start session in tmux"
+        if tree:
+            why += f", kept worktree {tree.description}"
+        return replace(failed(why), worktree=tree)
 
     base = AskResult(
         "launched",
@@ -223,6 +261,7 @@ def _launch_and_wait(
         read_only=selected.read_only,
         command=selected.command,
         pane_id=pane.id,
+        worktree=tree,
     )
     if not wait:
         return base
@@ -399,35 +438,20 @@ def _wait_for_reply(
                 err = _error_of(found)
                 closed = close_if_owned(found)
                 if not reply:  # an error, or a turn stopped (a call declined, Esc)
-                    return AskResult(
+                    return replace(
+                        base,
                         status="failed",
                         exit_code=1,
-                        cwd=base.cwd,
-                        role=base.role,
                         reason=f"{base.agent_name}: {err}"
                         if err
                         else f"{base.agent_name} finished its turn without a reply",
-                        agent=base.agent,
-                        agent_name=base.agent_name,
-                        model=base.model,
-                        read_only=base.read_only,
-                        command=base.command,
-                        pane_id=pane_id,
                         session_key=found.key,
                         closed=closed,
                     )
-                return AskResult(
+                return replace(
+                    base,
                     status="done",
                     exit_code=0,
-                    cwd=base.cwd,
-                    role=base.role,
-                    reason=base.reason,
-                    agent=base.agent,
-                    agent_name=base.agent_name,
-                    model=base.model,
-                    read_only=base.read_only,
-                    command=base.command,
-                    pane_id=pane_id,
                     session_key=found.key,
                     response=reply,
                     closed=closed,
@@ -439,11 +463,10 @@ def _wait_for_reply(
             reply = _response_of(seen)
             err = _error_of(seen)
             ok = bool(reply) and not err
-            return AskResult(
+            return replace(
+                base,
                 status="ended" if ok else "failed",
                 exit_code=0 if ok else 1,
-                cwd=base.cwd,
-                role=base.role,
                 reason=base.reason
                 if ok
                 else (
@@ -451,42 +474,22 @@ def _wait_for_reply(
                     if err
                     else f"{base.agent_name} ended before replying"
                 ),
-                agent=base.agent,
-                agent_name=base.agent_name,
-                model=base.model,
-                read_only=base.read_only,
-                command=base.command,
-                pane_id=pane_id,
                 session_key=seen.key,
                 response=reply,
             )
         elif not _pane_still_ours(tmux, pane_id, pane_pid):
-            return AskResult(
+            return replace(
+                base,
                 status="failed",
                 exit_code=1,
-                cwd=base.cwd,
-                role=base.role,
                 reason=f"{base.agent_name} exited before starting a session",
-                agent=base.agent,
-                agent_name=base.agent_name,
-                model=base.model,
-                read_only=base.read_only,
-                command=base.command,
-                pane_id=pane_id,
             )
 
-    return AskResult(
+    return replace(
+        base,
         status="timed_out",
         exit_code=events.TIMED_OUT,
-        cwd=base.cwd,
-        role=base.role,
         reason=f"timed out waiting for a reply; it's still running in tmux pane {pane_id}",
-        agent=base.agent,
-        agent_name=base.agent_name,
-        model=base.model,
-        read_only=base.read_only,
-        command=base.command,
-        pane_id=pane_id,
         session_key=seen.key if seen is not None else "",
         response=_response_of(seen),
     )

@@ -34,7 +34,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
-from caseback import config, gitdiff, restore, route
+from caseback import config, gitdiff, restore, route, worktrees
 from caseback.agents.base import MAX_PROMPT_BYTES, clean_prompt, prompt_too_large
 from caseback.agents.io import lock_file, read_json, write_json_atomic
 from caseback.agents.process import memory, pid_alive
@@ -96,6 +96,7 @@ HELP_ROWS: tuple[tuple[str, str], ...] = (
     ("Ctrl-\\", "return from a session; on caseback, widen or split again"),
     ("n / r", "new session (folder, agent, model, name), or resume one (tmux)"),
     ("a / H", "ask with best provider, or second opinion on selected (tmux)"),
+    ("Ctrl-G in a", "switch between this folder and a new Git worktree"),
     ("→ ← in n", "open a folder, or go up; Ctrl-R for recent folders"),
     ("c", "toggle compact 3-line cards"),
     ("/", "filter by title, folder, branch, agent, model, status or action"),
@@ -238,6 +239,7 @@ class AskBox:
     exclude_agents: frozenset[str] = frozenset()
     parent: str = ""
     choice_index: int = 0
+    worktree: bool = False
 
     @property
     def role(self) -> str:
@@ -1217,12 +1219,12 @@ class LiveView:
             parent=session.key,
         )
 
-    def _route_for(self, box: AskBox, *, prompt: str = "") -> route.RouteDecision:
+    def _route_for(self, box: AskBox, *, prompt: str = "", cwd: str = "") -> route.RouteDecision:
         agents = self.launcher.agents if self.launcher is not None else ()
         return route.route(
             agents,
             self.snapshot,
-            cwd=box.cwd,
+            cwd=cwd or box.cwd,
             role=box.role,
             config=self.routing_config,
             exclude_agents=box.exclude_agents,
@@ -1242,7 +1244,13 @@ class LiveView:
             self.say(reason)
             return
         picked = options[min(box.choice_index, len(options) - 1)]
-        ready = self._route_for(box, prompt=box.prompt)
+        try:
+            tree = worktrees.plan(box.cwd) if box.worktree else None
+        except worktrees.WorktreeError as exc:
+            self.say(f"cannot plan worktree: {exc}")
+            return
+        cwd = str(tree.cwd) if tree else box.cwd
+        ready = self._route_for(box, prompt=box.prompt, cwd=cwd)
         all_ready = ([ready.selected] if ready.selected else []) + list(ready.alternatives)
         chosen = next(
             (c for c in all_ready if c.agent == picked.agent and c.model == picked.model), None
@@ -1254,7 +1262,8 @@ class LiveView:
         self.start_with = Choice(
             label=chosen.label,
             detail=chosen.reason,
-            cwd=box.cwd,
+            cwd=cwd,
+            worktree=tree,
             command=chosen.command,
             env=chosen.env,
             agent=chosen.agent,
@@ -1268,6 +1277,9 @@ class LiveView:
             return
         if key in ("\x1b", "\x03"):
             self.ask_box = None
+            return
+        if key == "\x07" and not box.parent:  # Ctrl-G in a, never in H
+            box.worktree = not box.worktree
             return
         if key == "\t":
             box.role_index = (box.role_index + 1) % max(len(box.roles), 1)
@@ -1514,6 +1526,16 @@ class LiveView:
             " " + p.fit(prompt_line, cols - 2),
             "",
         ]
+        if not box.parent:
+            note = (
+                "new worktree from HEAD · committed files only"
+                if box.worktree
+                else "current folder"
+            )
+            toggle = "Ctrl-G  use current folder" if box.worktree else "Ctrl-G  new Git worktree"
+            lines[2] = " " + p.fit(
+                [(note, t.WARN if box.worktree else t.TEXT), ("   " + toggle, t.MUTED)], cols - 2
+            )
         if options:
             lines.append(" " + p.fit([("route  ", t.MUTED), (decision.reason, t.TEXT)], cols - 2))
             lines.append("")
@@ -1534,7 +1556,7 @@ class LiveView:
                 )
         else:
             lines.append(" " + p.fit([("⚠ ", t.WARN), (decision.reason, t.WARN)], cols - 2))
-        warm = decision.warm_session
+        warm = None if box.worktree else decision.warm_session
         if warm is not None and warm.activity is not None:
             left = duration(max(warm.activity.cache_expires_at - time.time(), 0))
             lines += [
@@ -1666,15 +1688,24 @@ class LiveView:
         if line is None:
             self.say(f"can't find {choice.command[0]} on your PATH")
             return
+        retained = ""
+        if choice.worktree:
+            try:
+                choice.worktree.create()
+            except worktrees.WorktreeError as exc:
+                self.say(f"cannot create worktree: {exc}")
+                return
+            line = choice.worktree.guard(line)
+            self.say(f"created {choice.worktree.description}")
+            retained = f", kept {choice.worktree.branch} (git worktree list)"
         start = Start(line, choice.cwd, choice.env, parent=choice.parent, role=choice.role)
         if tmux.inside:
             client = tmux.start_beside(start, parent=choice.parent, role=choice.role)
             if client is None:
-                self.say("couldn't start it beside caseback")
+                self.say("couldn't start it beside caseback" + retained)
                 return
             self.went_beside(tmux, client)
-            return
-        if self.move is not None:
+        elif self.move is not None:
             # caseback reopens in tmux, with the session beside it; this one ends
             self.screen(on=False, fd=fd, saved=saved)
             tmux.unbind_back()
@@ -1689,13 +1720,13 @@ class LiveView:
                 tmux.keep_open(r.pane, keep=True)
             signal.signal(signal.SIGQUIT, quit_signal)
             self.screen(on=True, fd=fd, saved=saved)
-            self.say("couldn't move into tmux")
-            return
-        pane = tmux.start_window(start, parent=choice.parent, role=choice.role)
-        if pane is None:
-            self.say("couldn't start it in tmux")
-            return
-        self.attach(tmux, pane, None, fd, saved)
+            self.say("couldn't move into tmux" + retained)
+        else:
+            pane = tmux.start_window(start, parent=choice.parent, role=choice.role)
+            if pane is None:
+                self.say("couldn't start it in tmux" + retained)
+                return
+            self.attach(tmux, pane, None, fd, saved)
 
     def went_beside(self, tmux: Tmux, client: str) -> None:
         """A session is now on caseback's right, and you are in it."""
@@ -1835,6 +1866,9 @@ class LiveView:
                     self.jump(fd, saved)
                     next_refresh = time.time() + self.interval
                 if self.start_with:
+                    if self.start_with.worktree:
+                        self.say(f"creating worktree {self.start_with.worktree.description}")
+                        frame, view = self.draw(tick)
                     self.start(fd, saved)
                     self._start_async_refresh(time.time())
                     next_refresh = time.time() + self.interval

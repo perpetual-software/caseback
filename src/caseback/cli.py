@@ -443,6 +443,12 @@ def ask_command(argv: Sequence[str]) -> int:
         "passes first, 130 if interrupted.",
     )
     ap.add_argument("prompt", nargs="*", help="the task, or - to read it from stdin")
+    ap.add_argument(
+        "--worktree",
+        action="store_true",
+        help="start on a new Git branch in a sibling worktree from HEAD, excluding "
+        "uncommitted changes. Keep the worktree after the session ends",
+    )
     _routing_options(ap, agent_help="use this agent")
     ap.add_argument(
         "--from", dest="parent", default="", metavar="KEY",
@@ -489,6 +495,7 @@ def ask_command(argv: Sequence[str]) -> int:
             prefer_model=args.model,
             read_only=args.read_only,
             parent=args.parent,
+            worktree=args.worktree,
             dry_run=args.dry_run,
             wait=args.wait,
             keep=args.keep,
@@ -498,7 +505,13 @@ def ask_command(argv: Sequence[str]) -> int:
             on_status=lambda msg: print(f"{ap.prog}: {_safe(msg)}", file=sys.stderr),
         )
     except KeyboardInterrupt:
-        print(f"\n{ap.prog}: stopped waiting; the session goes on in tmux", file=sys.stderr)
+        if args.worktree:
+            print(
+                f"\n{ap.prog}: interrupted. Check git worktree list and tmux before retrying",
+                file=sys.stderr,
+            )
+        else:
+            print(f"\n{ap.prog}: stopped waiting; the session goes on in tmux", file=sys.stderr)
         return 130
     if args.json:
         print(dumps(result.to_dict(), indent=2))
@@ -506,6 +519,8 @@ def ask_command(argv: Sequence[str]) -> int:
         print(f"{ap.prog}: {_safe(result.reason)}", file=sys.stderr)
     elif result.status == "dry_run":
         print(_safe(result.reason))
+        if result.worktree:
+            print(f"would create worktree {_safe(result.worktree.description)}")
         mode = " (read-only)" if result.read_only else ""
         print(f"command{mode}: {_shown(result.command)}")
     elif result.status == "launched":

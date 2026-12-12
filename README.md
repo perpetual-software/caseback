@@ -202,6 +202,7 @@ caseback --watch              # the same, then a JSON line for each change
 caseback wait                 # wait until a session needs you or finishes
 caseback route --role review  # which provider and model would take a review right now
 caseback ask "Add tests"      # start a session on the best provider, with this prompt
+caseback ask --worktree "Add tests"  # give the task a new Git branch and checkout
 caseback --compact            # start with compact 3-line cards
 caseback --no-animation       # no spinners; redraw only for changes, keys, once a minute
 caseback --no-usage-commands  # don't run agents' usage-limit commands
@@ -228,6 +229,7 @@ window of its own and takes your terminal there ([why](#work-from-one-screen-tmu
 | `Esc`           | Close details, filter or help; in `n` and `r`, go back a step or cancel; in `a` and `H`, cancel |
 | `n`             | Start a new session: folder, agent, model, name (tmux)      |
 | `a`             | Ask with the best provider and model right now, routed by usage and role (tmux) |
+| `Ctrl-G` in `a` | Toggle a new Git worktree for this task |
 | `H`             | Second opinion / handoff on the selected session, routed to a different provider (tmux) |
 | `r`             | Pick up a past conversation (tmux)                          |
 | `o`             | Open the session's folder                                   |
@@ -377,6 +379,36 @@ so if one hasn't started on the prompt after 20 seconds. A turn that ends withou
 approved counts as finished, and the plan is its reply. `--timeout` (default 1200 seconds)
 gives up, leaving the session running. A prompt can be up to 120 KB (`-` reads it from
 stdin); a larger one is refused, never cut short.
+
+**Give a task its own Git worktree.** If other sessions are editing the same files,
+use `--worktree` or press `Ctrl-G` in the `a` box before pressing Enter. The default
+stays in the current folder. `H` always uses the original folder so the reviewer can
+see its uncommitted changes.
+
+```sh
+caseback ask --worktree --dry-run "Add pagination"   # preview without creating anything
+caseback ask --worktree --role code "Add pagination"
+git worktree list                                  # find the checkout and its branch
+```
+
+Each launch creates a branch like `caseback/65e14c893a` in a sibling folder like
+`../shop-caseback-65e14c893a`. It starts at the source checkout's current commit.
+**Staged, unstaged and untracked files stay behind.** From a tracked subfolder such as
+`shop/src`, the agent starts in the new checkout's `src`. You need a commit and permission
+to create a sibling folder. If setup fails, caseback stops without starting the agent.
+A worktree separates edits but shares Git history and refs. It doesn't restrict what an
+agent can access.
+
+The branch and checkout stay on disk after the session ends, even with `--wait`.
+The creation notice goes to stderr so scripts can read the reply on stdout.
+`--json` includes the launch directory in `cwd` and a `worktree` object with `path`,
+`branch`, `commit` and `source`. A dry run previews a name without reserving it.
+If launch fails after creation, check `git worktree list` for the retained checkout.
+
+Review the agent's changes in that checkout with `git status` and `git diff`. Commit the
+work you want to keep and merge the branch when ready. After closing the session, use
+`git worktree remove <path>` from the original checkout to remove the clean worktree.
+Git keeps the branch.
 
 **Options**, for both `route` and `ask`: `--role`, `--cwd`, `-a` (use this agent only),
 `--model` (and so its agent: `opus` is Claude Code's), `--other-than` (never this agent;
@@ -634,6 +666,12 @@ background server), then read the conversation's own files: Codex's rollout file
   pane where it is the foreground program, with no key pressed there in the last 5 seconds
   and only the prompt mark to the left of the cursor
   ([message a running session](#message-a-running-session)).
+- **Creates a Git worktree only when you opt in.** `ask --worktree` and `Ctrl-G` in
+  `a` use `git rev-parse` and `git cat-file` to check the commit and folder. On launch,
+  `git worktree add` creates a branch, a sibling folder and Git metadata. `git config`
+  lists filters to disable before `git read-tree` populates the new checkout. Hooks,
+  external filters and fetching are disabled during setup, so Git LFS files may be
+  pointers and submodules are left uninitialized.
 - **Starts sessions only when you ask.** caseback starts a session only when you press `n`, `r`,
   `R`, `u`, `a` or `H`, or run `caseback ask`, by running the agent's own command (such as
   `claude --model=opus`, `claude --resume <id>` or `claude -- "<your prompt>"`) in a tmux
@@ -661,7 +699,7 @@ background server), then read the conversation's own files: Codex's rollout file
   session with no conversation yet, which permission mode it was started in; `lsof`, only
   while one of those runs and not on Linux (which has `/proc`), to find each one's folder and
   the conversations whose lock files it holds open (caseback never takes those locks itself); `open` (or `xdg-open`) when you press
-  `o`; `ps` again when you press `D`, for the memory of the sessions it would close; `git`, only while a session's details are open, at most every 15 seconds, to read
+  `o`; `ps` again when you press `D`, for the memory of the sessions it would close; `git` for worktrees as above, and when showing details or preparing a second opinion to read
   what its folder has changed and not committed (`git diff --numstat HEAD` and
   `git ls-files --others --exclude-standard`, told not to take git's optional locks or run
   anything git settings could add: external diff tools, text conversion, a file-system
