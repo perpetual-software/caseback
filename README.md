@@ -24,6 +24,8 @@ the most usage left, and any session can get a second opinion from a different o
   review a session's work, read-only. `caseback ask --wait` lets a script, or another agent,
   use any provider as a sub-agent and get its reply
   ([route tasks across providers](#route-tasks-across-providers)).
+- **Work in parallel.** `caseback ask --worktree` gives a task its own branch and checkout
+  from the current commit. In the live view, press `Ctrl-G` in the `a` box.
 - **Let sessions talk.** `caseback send` types a message into a session that's already
   running, once it's free, and can wait for its reply. An agent can hand a fix to the
   session working on that pull request rather than ask you to pass it on. It's off until you
@@ -37,7 +39,7 @@ It supports Claude Code, Codex CLI and Antigravity CLI out of the box. Each agen
 adapter, so others can be added without changing the rest of caseback
 ([supported agents](#supported-agents)).
 
-![caseback in tmux with six sessions from Claude Code, Codex CLI and Antigravity CLI, and each one's usage limits; two need you, a Claude Code plan to approve and a Codex command to allow, the longest wait first. Enter opens the one with a plan to approve beside caseback, where the plan is approved and it gets back to work. Ctrl-\\ returns to caseback, with that session still selected. n browses folders, asks which model and what name, and starts the new session beside caseback. H on a finished Claude Code session asks another provider for a second opinion: caseback picks Codex CLI, which has more of its usage left than Antigravity CLI, starts it read-only beside caseback, and the reviewer's card says which session it's reviewing.][demo]
+![caseback in tmux with six sessions from Claude Code, Codex CLI and Antigravity CLI, and each one's usage limits; two need you, a Claude Code plan to approve and a Codex command to allow, the longest wait first. Enter opens the one with a plan to approve beside caseback, where the plan is approved and it gets back to work. Ctrl-\\ returns to caseback, with that session still selected. In the a prompt, Ctrl-G previews a new Git worktree for a separate task. Esc cancels the preview. n browses folders, asks which model and what name, and starts the new session beside caseback. H on a finished Claude Code session asks another provider for a second opinion: caseback picks Codex CLI, which has more of its usage left than Antigravity CLI, starts it read-only beside caseback, and the reviewer's card says which session it's reviewing.][demo]
 
 <sub>The caseback pane is the real live view on `caseback --demo`'s made-up sessions; the
 sessions beside it and the tmux window around it are mocked up for the recording. See
