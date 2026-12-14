@@ -20,6 +20,17 @@ def test_missing_or_invalid_config_falls_back_to_defaults(tmp_path: Path) -> Non
 @pytest.mark.parametrize(
     ("text", "said"),
     [
+        ("providers = 1", "providers should be tables"),
+        ("[providers.NOT_VALID]", "valid agent id"),
+        ("[providers.codex]\ntier='Plus'", "unknown key 'tier'"),
+        ("[providers.codex]\nplan=20", "plan should be a short label"),
+        ("[providers.codex]\nmodel='--help'", "model should be a model id"),
+        ("[providers.codex]\neffort='high'", "effort requires a preferred model"),
+        ("[providers.codex]\neffort='high --other'", "effort should be"),
+        ("[providers.codex]\neffort=[]", "effort should be"),
+        ("[providers.codex]\ncapacity=true", "capacity should be a number"),
+        ("[providers.codex]\ncapacity=nan", "capacity should be a number"),
+        ("[providers.codex]\ncapacity=-2", "capacity should be a number"),
         ("high_usage_percent = 70", "unknown table or key 'high_usage_percent'"),
         ("[role.code]\ncandidates = ['codex']", "unknown table or key 'role'"),
         ("[routing]\nhigh_usage_precent = 70", "[routing]: unknown key 'high_usage_precent'"),

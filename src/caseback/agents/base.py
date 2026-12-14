@@ -67,6 +67,8 @@ class Agent(ABC):
     name: str = ""  # for people: "Claude Code"
     env: tuple[str, ...] = ()  # environment variables a session started by caseback keeps
     chooses_model: bool = False  # `start_with` starts a new session on the model asked for
+    # Optional single argument immediately after the executable, for routed sessions.
+    effort_option: str = ""
     names_sessions: bool = False  # `start_with` gives a new session the name asked for
     accepts_prompt: bool = False  # `start_with` seeds an interactive session with `prompt`
     supports_read_only: bool = False  # `start_with` honours `read_only=True` (plan/sandbox)
@@ -97,6 +99,10 @@ class Agent(ABC):
     def usage_limits(self, now: float) -> UsageLimits | None:
         """Account-wide usage limits, if the agent exposes them."""
         return None
+
+    def subscription_plan(self, *, background: bool) -> str:
+        """Optional plan lookup when usage reports omit it. Never block a live refresh."""
+        return ""
 
     def recent(self, limit: int) -> list[Conversation]:
         """Past conversations, most recent first, for picking one up again.

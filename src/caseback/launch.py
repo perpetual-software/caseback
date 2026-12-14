@@ -36,6 +36,7 @@ class Choice:
     parent: str = ""  # parent session key, for cross-provider handoffs (H)
     role: str = ""  # routing role tag, for tmux pane metadata
     worktree: Worktree | None = None
+    auto: bool = False  # open the routing preview in this folder
 
 
 @dataclass(frozen=True)

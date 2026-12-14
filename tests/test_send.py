@@ -11,7 +11,7 @@ from caseback.agents.base import MAX_PROMPT_BYTES
 from caseback.model import Activity, Session, Snapshot, Status, WaitReason
 from caseback.ui.tmux import Tmux
 
-from conftest import NOW
+from conftest import NOW, Run, pane_format, wait_for
 
 ON = config.RoutingConfig(send_enabled=True)
 PANE, TTY, PID = "%5", "/dev/ttys005", 700
@@ -757,3 +757,111 @@ def test_recheck_refuses_a_resumed_conversation_in_another_process(duplicate: bo
     result = _send(world, load=load, queue=True, timeout=5)
     assert result.exit_code == 1
     assert not world.pasted
+
+
+def test_disabled_or_duplicate_sessions_are_never_listed_ready() -> None:
+    world = World([_session()])
+    [row] = send.listing(
+        world.sessions, "", world.tmux(), sender=None, enabled=False, in_fg=lambda _: True
+    )
+    assert not row["ready"]
+    assert "off" in row["reason"]
+    world.sessions.append(_session(pid=PID + 1))
+    assert all(
+        not row["ready"]
+        for row in send.listing(world.sessions, "", world.tmux(), sender=None, in_fg=lambda _: True)
+    )
+
+
+def test_pinned_dashboard_target_cannot_be_replaced_or_prefix_matched() -> None:
+    original = _session()
+    for changed in (
+        _session(pid=PID + 1),
+        _session(key_id="abc123-extra"),
+        replace(original, started_at=NOW),
+    ):
+        world = World([changed])
+        result = _send(world, target=original.key, expected=original)
+        assert "selected session changed" in result.reason
+        assert not _typed(world)
+
+
+def test_history_only_keeps_confirmed_messages_and_their_verified_replies() -> None:
+    from caseback import messaging
+
+    cfg = replace(ON, send_history=True)
+    _send(World([_session()]))
+    _send(World([_session()]), cfg=cfg, dry_run=True)
+    _send(World([_session(status=Status.BUSY)]), cfg=cfg)
+    assert not messaging.history_path().exists()
+    world = World([_session()], after=[_replied("Got it")])
+    result = _send(world, cfg=cfg, wait=True, terminal=True)
+    [row] = messaging.history()
+    assert row["id"] == result.message_id
+    assert (row["sender"], row["message"], row["response"], row["status"]) == (
+        "terminal",
+        "Add the fix",
+        "Got it",
+        "done",
+    )
+    assert messaging.history_path().stat().st_mode & 0o077 == 0
+
+
+def test_history_is_bounded_and_local(monkeypatch: pytest.MonkeyPatch) -> None:
+    from caseback import messaging
+
+    monkeypatch.setattr(messaging, "MAX_ENTRIES", 2)
+    for message in ("first", "second", "third" * 120):
+        _send(World([_session()]), cfg=replace(ON, send_history=True), message=message)
+    newest, older = messaging.history()
+    assert older["message"] == "second"
+    assert len(newest["message"]) == messaging.PREVIEW
+    assert newest["message"].endswith("…")
+
+
+def test_message_round_trip_in_disposable_tmux(real_tmux: Run, tmp_path: Path) -> None:
+    import shlex
+    import sys
+
+    from caseback import messaging
+    from caseback.ui import tmux as tmux_module
+    from test_tmux import PROMPT_SCRIPT
+
+    script = tmp_path / "receiver.py"
+    out = tmp_path / "prompt"
+    script.write_text(PROMPT_SCRIPT)
+    line = "exec " + shlex.join([sys.executable, str(script), str(out)])
+    pane = real_tmux(["new-session", "-d", "-P", "-F", "#{pane_id}", "sh", "-c", line])
+    assert pane
+    pane_id = pane.strip()
+
+    def feed(args: list[str], text: str) -> bool:
+        return tmux_module.feed_tmux(["-L", "restart-test", "-f", "/dev/null", *args], text)
+
+    tmux = Tmux(run=real_tmux, feed=feed)
+    assert wait_for(lambda: tmux.before_cursor(pane_id) == ">")
+    pid = int(pane_format(real_tmux, pane_id, "#{pane_pid}"))
+    target = _session(pid=pid)
+
+    def load(now: float) -> Snapshot:
+        current = target
+        if out.exists() and out.stat().st_size:
+            text = out.read_bytes().removeprefix(b"\x1b[200~").removesuffix(b"\x1b[201~\r").decode()
+            current = _replied("Verified reply")(_took(current, text))
+        return Snapshot(now, sessions=[current])
+
+    result = send.send(
+        target.key,
+        "check receipt",
+        tmux=tmux,
+        terminal=True,
+        load=load,
+        cfg=replace(ON, send_history=True),
+        expected=target,
+        wait=True,
+        interval=0.2,
+        timeout=5,
+    )
+    assert result.status == "done", result.reason
+    assert b"check receipt" in out.read_bytes()
+    assert messaging.history()[0]["response"] == "Verified reply"

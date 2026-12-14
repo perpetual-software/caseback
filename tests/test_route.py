@@ -424,3 +424,107 @@ def test_all_exhausted_waits_for_every_blocking_window(tmp_path: Path, weekly_re
     decision = route(agents_all()[:2], snap, cwd=str(tmp_path), which=lambda b: f"/bin/{b}")
     assert "Codex CLI resets in 1h" in decision.reason
     assert next(c for c in decision.rejected if c.agent == "claude").resets_at == weekly_reset
+
+
+def test_subscription_preferences_apply_to_fresh_capacity_and_specific_models(
+    tmp_path: Path,
+) -> None:
+    from caseback.config import load_config
+
+    path = tmp_path / "config.toml"
+    path.write_text("""
+[providers.claude]
+plan = "Team"
+capacity = 2
+model = "haiku"
+
+[roles.review]
+candidates = [{agent = "claude", model = "opus"}]
+""")
+    cfg = load_config(path)
+    assert not cfg.warnings
+    agents = [ClaudeCode(), CodexCLI()]
+    claude = lim("claude", "Claude Code", 60)
+    codex = lim("codex", "Codex CLI", 35)
+    snap = Snapshot(NOW, limits=[claude, codex])
+    normal = route(agents, snap, cwd="/w", which=on_path)
+    assert normal.selected
+    assert normal.selected.agent == "codex"
+    auto = route(agents, snap, cwd="/w", config=cfg, which=on_path)
+    assert auto.selected
+    assert auto.selected.command == ("claude", "--model=haiku")
+    assert auto.selected.to_dict()["plan"] == "Team"
+    assert "Team" in auto.reason
+    assert "capacity ×2" in auto.reason
+    review = route(agents, snap, cwd="/w", config=cfg, role="review", which=on_path)
+    assert review.selected
+    assert review.selected.model == "opus"
+    assert review.selected.read_only
+    manual = route(agents, snap, cwd="/w", config=cfg, prefer_model="sonnet", which=on_path)
+    assert manual.selected
+    assert manual.selected.model == "sonnet"
+
+
+@pytest.mark.parametrize(("age", "used"), [(46 * 3600, 14), (0, 85), (0, 100)])
+def test_capacity_never_boosts_old_or_high_usage(age: int, used: float) -> None:
+    from caseback.config import ProviderConfig
+
+    cfg = RoutingConfig(providers={"codex": ProviderConfig(capacity=10)})
+    old = UsageLimits("codex", "Codex CLI", NOW - age, (LimitWindow("week", used, NOW + 86400),))
+    fresh = lim("antigravity", "Antigravity CLI", 54, label="week", resets_in=2 * 86400)
+    result = route(
+        [CodexCLI(), AntigravityCLI()],
+        Snapshot(NOW, limits=[old, fresh]),
+        cwd="/w",
+        config=cfg,
+        role="review",
+        which=on_path,
+    )
+    assert result.selected
+    assert result.selected.agent == "antigravity"
+    assert bool(result.rejected) == (used == 100)
+    assert "capacity ×10" not in result.reason
+
+
+@pytest.mark.parametrize(
+    ("agent_id", "model", "option"),
+    [
+        ("claude", "claude-opus-5-5", "--effort=high"),
+        ("codex", "gpt-6.3-astra", '--config=model_reasoning_effort="high"'),
+        ("antigravity", "gemini-4-neon", "--effort=high"),
+    ],
+)
+def test_preferred_model_effort_is_scoped_and_precedes_prompt(
+    tmp_path: Path, agent_id: str, model: str, option: str
+) -> None:
+    from caseback.config import load_config
+
+    path = tmp_path / "config.toml"
+    path.write_text(f'[providers.{agent_id}]\nmodel="{model}"\neffort="high"')
+    cfg = load_config(path)
+    assert not cfg.warnings
+    agents = [a for a in agents_all() if a.id == agent_id]
+    for prompt in ("", "review it"):
+        decision = route(
+            agents, Snapshot(NOW), cwd="/w", role="review", config=cfg, prompt=prompt, which=on_path
+        )
+        pick = decision.selected
+        assert pick is not None
+        assert pick.command[1:3] == (option, f"--model={model}")
+        assert pick.read_only
+        assert "high effort" in pick.label
+        assert pick.to_dict()["effort"] == "high"
+        if prompt:
+            assert pick.command[-1].endswith(prompt)
+    manual = route(
+        agents,
+        Snapshot(NOW),
+        cwd="/w",
+        config=cfg,
+        prefer_agent=agent_id,
+        prefer_model="another-model",
+        which=on_path,
+    )
+    assert manual.selected is not None
+    assert option not in manual.selected.command
+    assert manual.selected.effort == ""

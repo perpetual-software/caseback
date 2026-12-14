@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from caseback import config, events
+from caseback import config, events, messaging
 from caseback.agents.base import MAX_PROMPT_BYTES, clean_prompt, prompt_too_large
 from caseback.agents.io import cache_path
 from caseback.agents.process import ancestors, in_foreground, pid_alive
@@ -326,12 +326,22 @@ def _bad_request(target: str, body: str, cfg: config.RoutingConfig) -> str:
 
 
 def _target(
-    sessions: Sequence[Session], target: str, sender: Session | None
+    sessions: Sequence[Session],
+    target: str,
+    sender: Session | None,
+    expected: Session | None = None,
 ) -> Session | SendResult:
     """The one session `target` names, or why there isn't one."""
     found = find(sessions, target, sender=sender)
     if len(found) == 1:
-        return found[0]
+        match = found[0]
+        if expected and (match.key, match.pid, match.started_at) != (
+            expected.key,
+            expected.pid,
+            expected.started_at,
+        ):
+            return SendResult("failed", 1, "the selected session changed, choose it again")
+        return match
     if len(found) > 1:
         return SendResult(
             "failed",
@@ -351,6 +361,7 @@ def send(
     *,
     load: LoadSnapshot,
     cfg: config.RoutingConfig | None = None,
+    expected: Session | None = None,
     dry_run: bool = False,
     wait: bool = False,
     queue: bool = False,
@@ -368,8 +379,9 @@ def send(
     which: Callable[[str], str | None] = shutil.which,
 ) -> SendResult:
     """Type `message` into the running session `target` names; with `wait`, its reply."""
+    cfg = cfg or config.load_config()
     body = clean_message(message)
-    problem = _bad_request(target, body, cfg or config.load_config())
+    problem = _bad_request(target, body, cfg)
     if problem:
         return SendResult("failed", 2, problem)
     runner = tmux if tmux is not None else (Tmux() if which("tmux") else None)
@@ -378,7 +390,7 @@ def send(
     started = time.time()
     snap = load(started)
     sender = sender_of(snap.sessions, my_pid, ancestors_of, env_keys)
-    found = _target(snap.sessions, target, sender)
+    found = _target(snap.sessions, target, sender, expected)
     if isinstance(found, SendResult):
         return found
     tag = secrets.token_hex(3)
@@ -406,7 +418,31 @@ def send(
             "dry_run", 0, f"would send to {_name(session)}", session, pane=pane.id
         )
     sent = delivery.deliver(session, pane, queue=queue)
-    return delivery.wait_for_reply(sent) if wait and sent.status == "sent" else sent
+    return _finish_delivery(delivery, sent, body, cfg, terminal=terminal, wait=wait)
+
+
+def _finish_delivery(
+    delivery: _Delivery,
+    sent: SendResult,
+    body: str,
+    cfg: config.RoutingConfig,
+    *,
+    terminal: bool,
+    wait: bool,
+) -> SendResult:
+    if sent.status != "sent":
+        return sent
+    source = sent.sender or ("terminal" if terminal else "unknown")
+    if cfg.send_history:
+        messaging.remember(sent, body, source)
+    if not wait:
+        return sent
+    if delivery.on_status and terminal:
+        delivery.on_status(sent.reason)
+    answer = delivery.wait_for_reply(sent)
+    if cfg.send_history:
+        messaging.remember(answer, body, source)
+    return answer
 
 
 def _name(session: Session) -> str:
@@ -692,6 +728,7 @@ def listing(
     tmux: Tmux,
     *,
     sender: Session | None,
+    enabled: bool = True,
     in_fg: PidCheck = in_foreground,
 ) -> list[dict[str, Any]]:
     """Every running session `query` names (all, without one), and whether a message can be
@@ -705,6 +742,10 @@ def listing(
         if query.strip() and not find([s], query, sender=None):
             continue
         pane, not_ready = readiness(s, tmux, several_lines=False, now=now, in_fg=in_fg)
+        if not_ready is None and not enabled:
+            not_ready = NotReady("messaging is off in config.toml", False)
+        if sum(other.alive and other.key == s.key for other in sessions) > 1:
+            not_ready = NotReady("multiple processes have this session open", False)
         rows.append(
             {
                 **_brief(s),

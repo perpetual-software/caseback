@@ -631,6 +631,7 @@ def _limits_rows(
     name_w = max(
         (width(clean(lim.agent_name)) if ctx.show_agent else width("plan")) for lim in all_limits
     )
+    plan_w = max(width(clean(lim.plan)) for lim in all_limits)
     max_cols = max(len(lim.windows) for lim in all_limits)
     label_ws = [
         max(
@@ -651,7 +652,7 @@ def _limits_rows(
         for i in range(max_cols)
     ]
 
-    def build_mode(mode: str, forecast: bool) -> list[list[Seg]]:
+    def build_mode(mode: str, forecast: bool, plans: bool) -> list[list[Seg]]:
         gap = "   " if mode == "full" else "  "
         # First build every window cell so we know each column's width across all rows
         grid: list[list[list[Seg]]] = []
@@ -685,6 +686,9 @@ def _limits_rows(
                 ]
             else:
                 segs = [("◷ plan", t.bold(t.fg(222)))]
+            if plans:
+                plan = clean(lim.plan)
+                segs.append(("  " + plan + " " * (plan_w - width(plan)), t.TEXT))
             note: list[Seg] = []
             stale = ctx.now - lim.captured_at
             if stale > STALE_LIMITS:  # old figures mustn't pass for current ones
@@ -714,9 +718,10 @@ def _limits_rows(
     # the forecast gives way before the gauges and reset times do
     for mode, forecast in (("full", True), ("full", False), ("medium", True), ("medium", False),
                            ("tight", False)):  # fmt: skip
-        built = build_mode(mode, forecast)
-        if max(_segs_width(r) for r in built) <= max_cells or mode == "tight":
-            return built
+        for plans in (True, False) if plan_w and mode != "tight" else (False,):
+            built = build_mode(mode, forecast, plans)
+            if max(_segs_width(r) for r in built) <= max_cells or mode == "tight":
+                return built
     return []
 
 

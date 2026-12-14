@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import shutil
 from collections.abc import Callable, Collection, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +30,7 @@ Which = Callable[[str], str | None]
 
 SCHEMA_VERSION = 1  # of `caseback route --json`
 NEUTRAL_HEADROOM = 50.0  # score when a provider reports no usage limits
+STALE_HEADROOM = 25.0  # an old report is only an upper bound on what remains
 ROLE_BONUS_TOP = 20.0
 ROLE_BONUS_STEP = 6.0
 HIGH_USAGE_PENALTY = 30.0
@@ -54,16 +55,22 @@ class RouteCandidate:
     runs_out_at: float = 0.0
     resets_at: float = 0.0
     reason: str = ""
+    plan: str = ""
+    effort: str = ""
 
     @property
     def label(self) -> str:
-        return f"{self.agent_name} ({self.model})" if self.model else self.agent_name
+        model = f"{self.model}, {self.effort} effort" if self.effort else self.model
+        name = f"{self.agent_name} ({model})" if model else self.agent_name
+        return f"{name} · {self.plan}" if self.plan else name
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "agent": self.agent,
             "agent_name": self.agent_name,
             "model": self.model or None,
+            "effort": self.effort or None,
+            "plan": self.plan or None,
             "read_only": self.read_only,
             "command": list(self.command),
             "score": round(self.score, 1),
@@ -184,13 +191,30 @@ def route(
                 _rejected(agent, "", effective_read_only, rank, "doesn't support choosing a model")
             )
             continue
-        model = spec.model if (spec.model and getattr(agent, "chooses_model", False)) else ""
+        provider = cfg.provider(agent.id)
+        model = (spec.model or provider.model) if getattr(agent, "chooses_model", False) else ""
         if model and not plain_model_id(model):
             model = ""
         try:
             command = _build_command(
                 agent, cwd, model=model, prompt=prompt, read_only=effective_read_only
             )
+            effort = provider.effort if model and model == provider.model else ""
+            if command and effort:
+                option = getattr(agent, "effort_option", "")
+                if not option:
+                    rejected.append(
+                        _rejected(
+                            agent,
+                            model,
+                            effective_read_only,
+                            rank,
+                            "doesn't support setting effort",
+                        )
+                    )
+                    continue
+                # Keep the option before any prompt or end-of-options marker.
+                command = [command[0], option.format(effort=effort), *command[1:]]
         except Exception as exc:  # a plugin's bug must not take the live view down
             rejected.append(
                 _rejected(
@@ -217,16 +241,19 @@ def route(
             )
             continue
 
+        limits = limits_by_agent.get(agent.id)
         cand = _score_candidate(
             agent=agent,
             model=model,
             read_only=effective_read_only,
             command=tuple(command),
             rank=rank,
-            limits=limits_by_agent.get(agent.id),
+            limits=limits,
+            capacity=provider.capacity,
             high_usage=cfg.high_usage_percent,
             now=at,
         )
+        cand = replace(cand, plan=provider.plan or (limits.plan if limits else ""), effort=effort)
         if cand.exhausted:
             rejected.append(cand)
         else:
@@ -375,6 +402,7 @@ def _score_candidate(
     command: tuple[str, ...],
     rank: int,
     limits: UsageLimits | None,
+    capacity: float,
     high_usage: float,
     now: float,
 ) -> RouteCandidate:
@@ -423,7 +451,14 @@ def _score_candidate(
     forecasts = [(at, w) for w in windows if (at := runs_out_at(w, limits.captured_at, now)) > 0]
     forecast_at = min((at for at, _ in forecasts), default=0.0)
 
-    score = (100.0 - tightest.used_percent) + role_bonus
+    headroom = 100.0 - tightest.used_percent
+    age = now - limits.captured_at
+    stale = limits.captured_at <= 0 or age > STALE_LIMITS
+    # Never boost an old, nearly exhausted or fast-burning allowance.
+    weight = capacity
+    if stale or tightest.used_percent >= high_usage or forecast_at:
+        weight = min(weight, 1.0)
+    score = min(STALE_HEADROOM if stale else 100.0, headroom * weight) + role_bonus
     if tightest.used_percent >= high_usage:
         score -= HIGH_USAGE_PENALTY
     if forecast_at > 0:
@@ -434,8 +469,11 @@ def _score_candidate(
         summary += f" (runs out in ~{duration(forecast_at - now)})"
     elif tightest.used_percent >= high_usage:
         summary += " (high)"
-    age = now - limits.captured_at
-    if limits.captured_at > 0 and age > STALE_LIMITS:  # likely more by now: say so
+    if weight != 1:
+        summary += f", capacity ×{weight:g}"
+    if limits.captured_at <= 0:
+        summary += ", age unknown"
+    elif stale:
         summary += f", as of {duration(age)} ago"
 
     return RouteCandidate(

@@ -530,3 +530,20 @@ def test_overlaps_ignore_old_edits_exits_and_separate_worktrees() -> None:
     assert not snap([first, second]).edit_overlaps()
     second.cwd, second.alive = "/repo", False
     assert not snap([first, second]).edit_overlaps()
+
+
+def test_provider_plans_align_and_give_way_to_usage_on_narrow_screens() -> None:
+    snapshot = gather(demo.demo_agents(home=HOME, started=NOW), NOW)
+    rows = [row for row in render(snapshot, context(150)).splitlines() if "◷" in row]
+    assert [row.split("5h")[0].strip().split("(demo)")[-1].strip() for row in rows] == [
+        "Team",
+        "Plus",
+        "AI Pro",
+    ]
+    assert len({row.index("5h") for row in rows}) == 1
+    snapshot.limits = [
+        replace(lim, plan="A very long subscription name") for lim in snapshot.limits
+    ]
+    narrow = render(snapshot, context(68))
+    assert "subscription" not in narrow
+    assert all("week" in row for row in narrow.splitlines() if "◷" in row)
