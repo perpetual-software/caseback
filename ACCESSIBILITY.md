@@ -31,9 +31,13 @@ barrier.
 - caseback uses your terminal's font and text size.
 - **In-app key reference.** Press `?` (outside a box you're typing in) for a full list of
   keyboard shortcuts.
-- **The `a` and `H` boxes** say in words which provider is picked (marked `›` as well as in
-  bold), and when a role starts read-only. `caseback route` and `caseback ask --dry-run`
-  print the same as plain text. In `a`, `Ctrl-G` switches between the current folder and a
+- **Usage history.** With learning enabled, `U` shows counts and estimates in words
+  alongside usage graphs. `caseback usage --days 7` prints a weekly summary in the
+  terminal. `caseback route --json` includes available estimates and sample counts.
+- **Auto and the `a` and `H` boxes** name the strategy, mark the selected provider
+  with `›` and bold text, and say when a role starts read-only. `caseback route` and
+  `caseback ask --dry-run` print the recommendation as plain text.
+  In `a`, `Ctrl-G` switches between the current folder and a
   new Git worktree. The prompt names the selected mode.
 
 ## Known limitations

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import Counter
 
+from caseback import learning, usage
 from caseback.agents.base import Agent, AgentOptions
 from caseback.model import (
     Activity,
@@ -414,3 +415,35 @@ def demo_agents(*, home: str, started: float) -> list[Agent]:
         DemoCodexAgent(home=home, started=started),
         DemoPeerAgent(home=home, started=started),
     ]
+
+
+def usage_report(now: float, days: int) -> usage.Report:
+    """A fixed example for U. No personal history is opened during a demo."""
+    daily = [22000, 28000, 87000, 42000, 0, 12000, 25000, 0, 53000, 11000] * 3
+    daily = daily[-days:]
+    total = sum(daily)
+    n = 1 if days == 7 else 3
+    return usage.Report(
+        days,
+        daily,
+        models=[
+            ("claude", "sonnet", 6 * n, total // 2),
+            ("codex", "gpt-6.2-sol", 4 * n, total // 3),
+            ("antigravity", "gemini-3.1-pro", 3 * n, total - total // 2 - total // 3),
+        ],
+        resets=[("claude", "5h", n, 26.0), ("codex", "week", n, 18.0)],
+        accepted=8 * n,
+        overrides=2 * n,
+        costs={
+            (AGENT_ID, "sonnet", "", "code", learning.digest("Team"), "5h"): [3.0, 2.0, 4.0, 3.0]
+            * n,
+            (CODEX_ID, "gpt-6.2-sol", "", "review", learning.digest("Plus"), "5h"): [
+                2.0,
+                2.0,
+                1.0,
+                3.0,
+            ]
+            * n,
+        },
+        demo_names={AGENT_ID: "claude", CODEX_ID: "codex"},
+    )

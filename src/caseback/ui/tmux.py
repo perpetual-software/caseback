@@ -42,7 +42,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from caseback import __version__
+from caseback import __version__, learning
 from caseback.agents.io import cache_path
 from caseback.model import Session
 from caseback.ui.text import char_width
@@ -59,6 +59,7 @@ WINDOW_NAME = "caseback"
 MARK = "@caseback"  # a pane option on the pane caseback runs in: its version
 CAME_FROM_OUTSIDE = "@caseback-outside"  # set when caseback took your terminal into tmux
 PARENT_OPTION = "@caseback-parent"  # set on a pane delegated by another session
+LAUNCH_OPTION = "@caseback-launch"
 ROLE_OPTION = "@caseback-role"  # set on a pane started for a routing role
 SESSION_KEY = re.compile(r"^[a-z][a-z0-9-]{1,30}:[A-Za-z0-9._-]{1,128}$")
 ROLE_TAG = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
@@ -154,6 +155,11 @@ class Start:
     env: tuple[str, ...] = ()  # names of variables to copy into it
     parent: str = ""  # validated parent session key, for @caseback-parent
     role: str = ""  # validated routing role, for @caseback-role
+    launch: learning.Launch | None = None
+
+    def record(self, run: Runner, pane: str) -> None:
+        if self.launch and (key := self.launch.record()):
+            run(["set-option", "-p", "-t", pane, LAUNCH_OPTION, key])
 
 
 @dataclass(frozen=True)
@@ -197,6 +203,7 @@ class Tmux:
         self.zoomed: set[str] = set()  # windows showing one pane zoomed
         self.own_window: set[str] = set()  # windows named "caseback"
         self.panes: dict[str, Pane] = {}  # session key -> its pane
+        self.launches: dict[str, str] = {}
         self.links: dict[str, tuple[str, str]] = {}  # child session key -> (parent key, role)
         self.viewed: set[str] = set()  # session keys on your screen in tmux
         self.own: Pane | None = None  # caseback's own pane, when it runs inside tmux
@@ -225,11 +232,12 @@ class Tmux:
     def refresh(self, sessions: Iterable[Session]) -> None:
         fields = (
             "#{pane_id}\t#{session_id}\t#{window_id}\t#{pane_tty}\t#{window_zoomed_flag}"
-            f"\t#{{window_name}}\t#{{{PARENT_OPTION}}}\t#{{{ROLE_OPTION}}}"
+            f"\t#{{window_name}}\t#{{{PARENT_OPTION}}}\t#{{{ROLE_OPTION}}}\t#{{{LAUNCH_OPTION}}}"
         )
         listing = self.run(["list-panes", "-a", "-F", fields])
         self.running = listing is not None
         self.layout, self.zoomed, self.own_window = {}, set(), set()
+        launches = {}
         pane_links: dict[str, tuple[str, str]] = {}
         by_tty: dict[str, Pane] = {}
         for line in (listing or "").splitlines():
@@ -247,6 +255,8 @@ class Tmux:
                 self.own_window.add(pane.window)
             parent = parts[6] if len(parts) > 6 and SESSION_KEY.fullmatch(parts[6]) else ""
             role = parts[7] if len(parts) > 7 and ROLE_TAG.fullmatch(parts[7]) else ""
+            if len(parts) > 8 and re.fullmatch(r"[a-f0-9]{32}", parts[8]):
+                launches[pane.id] = parts[8]
             if parent or role:
                 pane_links[pane.id] = (parent, role)
         self.own = by_tty.get(self.tty or "")
@@ -256,6 +266,9 @@ class Tmux:
         live = [s for s in sessions if s.alive and s.pid > 0]
         ttys = self.ttys([s.pid for s in live]) if by_tty else {}
         self.panes = {s.key: by_tty[t] for s in live if (t := ttys.get(s.pid, "")) in by_tty}
+        self.launches = {
+            key: launches[pane.id] for key, pane in self.panes.items() if pane.id in launches
+        }
         self.links = {
             key: pane_links[pane.id] for key, pane in self.panes.items() if pane.id in pane_links
         }
@@ -472,6 +485,7 @@ class Tmux:
         pane = (made or "").strip()
         if not PANE_ID.fullmatch(pane):
             return None
+        start.record(self.run, pane)
         self.tag_pane(pane, parent=parent, role=role)
         self.staged = pane
         return client
@@ -491,6 +505,7 @@ class Tmux:
         parts = (made or "").strip().split("\t")
         if len(parts) != 3 or not PANE_ID.fullmatch(parts[0]) or not SESSION_ID.fullmatch(parts[1]):
             return None
+        start.record(self.run, parts[0])
         self.tag_pane(parts[0], parent=parent, role=role)
         return Pane(parts[0], parts[1], parts[2], "")
 
@@ -557,6 +572,7 @@ class Tmux:
         ):
             return None
         pid = int(parts[4]) if len(parts) > 4 and parts[4].isdigit() else 0
+        start.record(self.run, parts[0])
         self.tag_pane(parts[0], parent=parent or start.parent, role=role or start.role)
         return Pane(parts[0], parts[1], parts[2], parts[3], pid)
 
@@ -818,7 +834,9 @@ def move_into_tmux(
         return False
     run(["set-option", "-p", "-t", own, CAME_FROM_OUTSIDE, "1"])  # q takes you back out
     if beside is not None:
-        tag_flags = ["-P", "-F", "#{pane_id}"] if (beside.parent or beside.role) else []
+        tag_flags = (
+            ["-P", "-F", "#{pane_id}"] if (beside.parent or beside.role or beside.launch) else []
+        )
         pane = (
             run(
                 ["split-window", "-h", "-l", "50%", "-t", own, "-c", start_dir(beside.cwd),
@@ -827,6 +845,7 @@ def move_into_tmux(
             or ""
         ).strip()  # fmt: skip
         if PANE_ID.fullmatch(pane):
+            beside.record(run, pane)
             if beside.parent and SESSION_KEY.fullmatch(beside.parent):
                 run(["set-option", "-p", "-t", pane, PARENT_OPTION, beside.parent])
             if beside.role and ROLE_TAG.fullmatch(beside.role):

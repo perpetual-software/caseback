@@ -75,6 +75,7 @@ jobs:
           /tmp/smoke/bin/caseback --demo --once
           /tmp/smoke/bin/caseback --demo --json > /dev/null
           /tmp/smoke/bin/caseback agents
+          /tmp/smoke/bin/caseback usage --days 7
           /tmp/smoke/bin/caseback route --help > /dev/null
           /tmp/smoke/bin/caseback ask --help > /dev/null
           /tmp/smoke/bin/caseback wait --timeout 0 --for ended || [ $? = 124 ]

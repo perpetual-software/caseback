@@ -13,8 +13,9 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from caseback import learning
 from caseback.agents.base import Agent, plain_model_id
-from caseback.config import RoleCandidate, RoleConfig, RoutingConfig
+from caseback.config import STRATEGIES, RoleCandidate, RoleConfig, RoutingConfig
 from caseback.model import (
     STALE_LIMITS,
     LimitWindow,
@@ -57,6 +58,7 @@ class RouteCandidate:
     reason: str = ""
     plan: str = ""
     effort: str = ""
+    estimate: learning.Estimate | None = None
 
     @property
     def label(self) -> str:
@@ -70,6 +72,15 @@ class RouteCandidate:
             "agent_name": self.agent_name,
             "model": self.model or None,
             "effort": self.effort or None,
+            "estimate": {
+                "turns": self.estimate.remaining,
+                "window": self.estimate.window,
+                "samples": self.estimate.samples,
+                "confidence": self.estimate.confidence,
+                "percent_per_turn": round(self.estimate.percent, 3),
+            }
+            if self.estimate
+            else None,
             "plan": self.plan or None,
             "read_only": self.read_only,
             "command": list(self.command),
@@ -95,11 +106,13 @@ class RouteDecision:
     rejected: tuple[RouteCandidate, ...]
     warm_session: Session | None
     reason: str
+    strategy: str = "balanced"
 
     def to_dict(self) -> dict[str, Any]:
         warm = self.warm_session
         return {
             "schema_version": SCHEMA_VERSION,
+            "strategy": self.strategy,
             "role": self.role,
             "cwd": self.cwd,
             "read_only": self.read_only,
@@ -127,6 +140,9 @@ def route(
     *,
     cwd: str,
     role: str = "default",
+    strategy: str = "",
+    source: str = "",
+    history: learning.History | None = None,
     config: RoutingConfig | None = None,
     exclude_agents: Collection[str] = (),
     prefer_agent: str = "",
@@ -140,18 +156,27 @@ def route(
     finder = shutil.which if which is None else which
     cfg = config or RoutingConfig()
     at = snap.taken_at if now is None else now
+    project = cfg.project(source or cwd)
+    strategy = strategy or project.strategy or cfg.strategy
     role_cfg = cfg.roles.get(role)
     effective_read_only = (
         (role_cfg.read_only if role_cfg else False) if read_only is None else read_only
     )
 
     def no_pick(reason: str) -> RouteDecision:
-        return RouteDecision(role, cwd, effective_read_only, None, (), (), None, reason)
+        return RouteDecision(role, cwd, effective_read_only, None, (), (), None, reason, strategy)
 
     if role_cfg is None:  # never another role's providers, or its write access, by a typo
         return no_pick(f"unknown role {role!r} (roles: {', '.join(cfg.role_names())})")
 
+    if strategy not in STRATEGIES:
+        return no_pick(f"unknown strategy {strategy!r}")
     excluded = set(exclude_agents)
+    blocked = {a.id for a in agents if not project.allows(a.id)}
+    requested = prefer_agent or _model_owner(prefer_model)
+    if requested and not project.allows(requested):
+        return no_pick(f"{requested} is disabled for this project")
+    excluded.update(blocked)
     by_id = {a.id: a for a in agents}
     limits_by_agent = {lim.agent: lim for lim in snap.limits}
 
@@ -170,8 +195,14 @@ def route(
         prefer_model=prefer_model,
     )
 
+    if project.prefer:
+        specs.sort(key=lambda spec: spec.agent != project.prefer)
     eligible: list[RouteCandidate] = []
-    rejected: list[RouteCandidate] = []
+    rejected = [
+        _rejected(a, "", effective_read_only, 0, "disabled for this project")
+        for a in agents
+        if a.id in blocked
+    ]
     # ranked among the agents loaded, so the first of them reads as the role's first choice
     loaded = [(spec, agent) for spec in specs if (agent := by_id.get(spec.agent)) is not None]
     for rank, (spec, agent) in enumerate(loaded):
@@ -257,8 +288,39 @@ def route(
         if cand.exhausted:
             rejected.append(cand)
         else:
-            eligible.append(cand)
+            estimate = (
+                history.estimate(limits, model, effort, role, at)
+                if cfg.learn and history and limits
+                else None
+            )
+            eligible.append(replace(cand, estimate=estimate))
 
+    # Economy's large adjustment would otherwise reward whichever provider was
+    # measured first. Still show estimates while its peers are gathering samples.
+    comparable = {
+        c.agent
+        for c in eligible
+        if (lim := limits_by_agent.get(c.agent))
+        and learning.fresh(lim, at)
+        and c.tightest_percent is not None
+        and c.tightest_percent < cfg.high_usage_percent
+        and not c.runs_out_at
+    }
+    compare_turns = len(comparable) >= 2 and all(
+        c.estimate for c in eligible if c.agent in comparable
+    )
+    eligible = [
+        _strategy(
+            c,
+            strategy,
+            limits_by_agent.get(c.agent),
+            now=at,
+            safe=c.agent in comparable,
+            compare_turns=compare_turns,
+            preferred=project.prefer == c.agent,
+        )
+        for c in eligible
+    ]
     eligible.sort(key=lambda c: (-c.score, c.rank, c.agent))
     selected = eligible[0] if eligible else None
     alternatives = tuple(eligible[1:])
@@ -279,7 +341,54 @@ def route(
         rejected=tuple(rejected),
         warm_session=warm,
         reason=reason,
+        strategy=strategy,
     )
+
+
+def _strategy(
+    c: RouteCandidate,
+    strategy: str,
+    limits: UsageLimits | None,
+    *,
+    safe: bool,
+    compare_turns: bool,
+    now: float,
+    preferred: bool,
+) -> RouteCandidate:
+    """Change the balance between preference and headroom only for viable options."""
+    estimate = c.estimate
+    score = c.score
+    notes = [c.reason]
+    if preferred:
+        notes.append("project preference")
+        if safe:
+            score += 15
+    if estimate:
+        notes.insert(
+            0,
+            f"~{estimate.remaining} turns on {estimate.window} "
+            f"({estimate.samples} samples, {estimate.confidence} confidence)",
+        )
+    if strategy == "economy":
+        score -= max(ROLE_BONUS_TOP - ROLE_BONUS_STEP * c.rank, 0)
+        notes.append("economy")
+    if safe:
+        if strategy == "quality":
+            score += max(3 - c.rank, 0) * 30
+            notes.append("quality by role order")
+        elif strategy == "reset" and limits:
+            windows = [w for w in _active_windows(limits, now) if w.resets_at > now]
+            if windows:
+                soon = min(windows, key=lambda w: w.resets_at)
+                hours = (soon.resets_at - now) / 3600
+                if hours < 5:
+                    score += (5 - hours) * 10
+                    notes.append(f"{soon.label} resets in {duration(hours * 3600)}")
+        elif estimate and (strategy == "balanced" or (strategy == "economy" and compare_turns)):
+            # Bound the influence of a noisy estimate, even on very large plans.
+            scale = 45 if strategy == "economy" else 10
+            score += scale * (estimate.remaining - 5) / (estimate.remaining + 5)
+    return replace(c, score=score, reason=", ".join(notes))
 
 
 def _rejected(agent: Agent, model: str, read_only: bool, rank: int, reason: str) -> RouteCandidate:

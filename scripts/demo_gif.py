@@ -40,6 +40,7 @@ from caseback.demo import (
     PEER_ID,
     PEER_NAME,
     demo_agents,
+    usage_report,
 )
 from caseback.launch import Launcher
 from caseback.model import Activity, ModelOption, Session, Snapshot, Status
@@ -229,6 +230,8 @@ SCRIPT: list[tuple[str | Action, str | None, int]] = [
     (open_ledger, "⏎ · the session opens beside caseback, and you're in it", 12),
     (approve, "answer it there: approve the plan", 14),
     (come_back, "Ctrl-\\ · back to caseback, with that session still selected", 16),
+    ("U", "U · see local usage trends and estimates from completed turns", 18),
+    ("\x1b", "Esc · back to sessions", 3),
     ("a", "a · ask another agent to work in this repository", 5),
     *[(k, "a · ask another agent to work in this repository", 1) for k in "Add refund tests"],
     ("\x07", "Ctrl-G · give this task its own Git worktree and branch", 18),
@@ -239,6 +242,7 @@ SCRIPT: list[tuple[str | Action, str | None, int]] = [
     ("\r", "⏎ · choose Auto or a specific provider", 9),
     ("\r", "Auto · compare plans, preferred models and usage before starting", 17),
     ("\t", "Tab · change the role, or use ↑↓ to override the pick", 12),
+    ("\x14", "Ctrl-T · switch strategy to prioritise your preferred provider", 12),
     ("\x1b", "Esc · back to manual selection", 4),
     ("down", "↓ · choose Claude Code", 5),
     ("\r", "⏎ · then pick a model, or keep the agent's default", 8),
@@ -449,6 +453,7 @@ def frames(tree: Path) -> list[str]:
         context_window=0,
         tmux=_Tmux(),
         launcher=Launcher([_Starter(), *REVIEWERS], home=str(tree), here=str(tree / "src")),  # type: ignore[list-item]
+        usage_report=usage_report,
         routing_config=RoutingConfig(
             send_enabled=True,
             providers={

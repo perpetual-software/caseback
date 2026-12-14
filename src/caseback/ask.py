@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from caseback import config, events, route, worktrees
+from caseback import config, events, learning, route, worktrees
 from caseback.agents.base import MAX_PROMPT_BYTES, Agent, clean_prompt, prompt_too_large
 from caseback.agents.process import descends_from, pid_alive
 from caseback.collect import gather
@@ -100,6 +100,7 @@ def ask(
     *,
     cwd: str,
     role: str = "default",
+    strategy: str = "",
     cfg: config.RoutingConfig | None = None,
     exclude_agents: Collection[str] = (),
     prefer_agent: str = "",
@@ -130,6 +131,7 @@ def ask(
         tree = worktrees.plan(cwd) if worktree else None
     except worktrees.WorktreeError as exc:
         return AskResult("failed", 1, cwd, role, f"cannot plan worktree: {exc}")
+    source = cwd
     if tree:
         cwd = str(tree.cwd)
 
@@ -143,6 +145,9 @@ def ask(
         cwd=cwd,
         role=role,
         config=routing,
+        strategy=strategy,
+        history=learning.history(routing.learn, now),
+        source=source,
         exclude_agents=exclude_agents,
         prefer_agent=prefer_agent,
         prefer_model=prefer_model,
@@ -171,6 +176,16 @@ def ask(
     return _launch_and_wait(
         agents,
         selected=selected,
+        launch=learning.Launch(
+            learning.project_id(source),
+            role,
+            selected.agent,
+            selected.model,
+            selected.effort,
+            "manual" if prefer_agent or prefer_model else "auto",
+        )
+        if routing.learn
+        else None,
         tree=tree,
         reason=decision.reason,
         cwd=cwd,
@@ -193,6 +208,7 @@ def _launch_and_wait(
     agents: Sequence[Agent],
     *,
     selected: route.RouteCandidate,
+    launch: learning.Launch | None,
     tree: worktrees.Worktree | None,
     reason: str,
     cwd: str,
@@ -243,7 +259,9 @@ def _launch_and_wait(
         line = tree.guard(line)
 
     launched_at = time.time()
-    pane = runner.start_hidden_pane(Start(line, cwd, selected.env, parent=parent, role=role))
+    pane = runner.start_hidden_pane(
+        Start(line, cwd, selected.env, parent=parent, role=role, launch=launch)
+    )
     if pane is None:
         why = "couldn't start session in tmux"
         if tree:
