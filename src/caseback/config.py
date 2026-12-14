@@ -79,6 +79,16 @@ BUILTIN_ROLES: dict[str, RoleConfig] = {
 
 
 @dataclass(frozen=True)
+class ProviderConfig:
+    """User-supplied subscription label, preferred model and relative capacity."""
+
+    plan: str = ""
+    model: str = ""
+    capacity: float = 1.0
+    effort: str = ""
+
+
+@dataclass(frozen=True)
 class RoutingConfig:
     high_usage_percent: float = 80.0
     show_warm_session: bool = True
@@ -86,8 +96,14 @@ class RoutingConfig:
     roles: dict[str, RoleConfig] = field(default_factory=lambda: dict(BUILTIN_ROLES))
     # `caseback send` may type a message into a running session: off unless you say so
     send_enabled: bool = False
+    send_history: bool = False
     # what in config.toml was ignored, and why, for the user to be told
     warnings: tuple[str, ...] = ()
+
+    providers: dict[str, ProviderConfig] = field(default_factory=dict)
+
+    def provider(self, agent: str) -> ProviderConfig:
+        return self.providers.get(agent, ProviderConfig())
 
     def role_names(self) -> tuple[str, ...]:
         """Role names for pickers, built-ins first in a predictable order."""
@@ -104,7 +120,7 @@ def config_path() -> Path:
 
 ROUTING_KEYS = frozenset({"high_usage_percent", "show_warm_session", "default_order"})
 ROLE_KEYS = frozenset({"candidates", "read_only"})
-SEND_KEYS = frozenset({"enabled"})
+SEND_KEYS = frozenset({"enabled", "history"})
 
 
 def load_config(path: Path | None = None) -> RoutingConfig:
@@ -123,9 +139,10 @@ def load_config(path: Path | None = None) -> RoutingConfig:
         return RoutingConfig(warnings=(f"isn't valid TOML ({exc}), so the defaults apply",))
 
     warnings: list[str] = [
-        f"unknown table or key {key!r} (expected [routing], [roles.<name>] and [send])"
+        f"unknown table or key {key!r} (expected [routing], [providers.<id>], "
+        "[roles.<name>] and [send])"
         for key in raw
-        if key not in ("routing", "roles", "send")
+        if key not in ("routing", "roles", "send", "providers")
     ]
     routing = raw.get("routing", {})
     if not isinstance(routing, dict):
@@ -152,7 +169,20 @@ def load_config(path: Path | None = None) -> RoutingConfig:
         warnings.append('[routing] default_order should be a list, such as ["codex", "claude"]')
     default_order = order or DEFAULT_ORDER
 
-    roles = dict(BUILTIN_ROLES)
+    providers = _providers(raw.get("providers", {}), warnings)
+    # Apply user defaults before parsing explicit per-role choices.
+    roles = {
+        name: RoleConfig(
+            tuple(
+                RoleCandidate(c.agent, providers[c.agent].model)
+                if c.agent in providers and providers[c.agent].model
+                else c
+                for c in role.candidates
+            ),
+            role.read_only,
+        )
+        for name, role in BUILTIN_ROLES.items()
+    }
     roles_raw = raw.get("roles", {})
     if not isinstance(roles_raw, dict):
         warnings.append("roles should be tables: [roles.<name>]")
@@ -168,26 +198,72 @@ def load_config(path: Path | None = None) -> RoutingConfig:
         if parsed is not None:
             roles[name] = parsed
 
+    enabled, history = _send_options(raw.get("send", {}), warnings)
     return RoutingConfig(
         high_usage_percent=high_usage,
         show_warm_session=show_warm_session,
         default_order=default_order,
         roles=roles,
-        send_enabled=_send_enabled(raw.get("send", {}), warnings),
+        providers=providers,
+        send_enabled=enabled,
+        send_history=history,
         warnings=tuple(warnings),
     )
 
 
-def _send_enabled(send: object, warnings: list[str]) -> bool:
+def _providers(raw: object, warnings: list[str]) -> dict[str, ProviderConfig]:
+    if not isinstance(raw, dict):
+        warnings.append("providers should be tables: [providers.<id>]")
+        return {}
+    providers = {}
+    for agent, entry in raw.items():
+        where = f"[providers.{agent}]"
+        if not AGENT_ID.fullmatch(agent) or not isinstance(entry, dict):
+            warnings.append(f"{where} needs a valid agent id and a table")
+            continue
+        for key in entry.keys() - {"plan", "model", "capacity", "effort"}:
+            warnings.append(f"{where}: unknown key {key!r}")
+        plan = entry.get("plan", "")
+        if not isinstance(plan, str) or (plan and (not plan.isprintable() or len(plan) > 32)):
+            warnings.append(f"{where} plan should be a short label (up to 32 characters)")
+            plan = ""
+        model = entry.get("model", "")
+        if not isinstance(model, str) or (model and not plain_model_id(model)):
+            warnings.append(f"{where} model should be a model id")
+            model = ""
+        effort = entry.get("effort", "")
+        if effort not in ("", "low", "medium", "high"):
+            warnings.append(f"{where} effort should be low, medium or high")
+            effort = ""
+        elif effort and not model:
+            warnings.append(f"{where} effort requires a preferred model")
+            effort = ""
+        capacity = entry.get("capacity", 1.0)
+        if (
+            isinstance(capacity, bool)
+            or not isinstance(capacity, int | float)
+            or not 0 < capacity <= 10
+        ):
+            warnings.append(f"{where} capacity should be a number above 0, up to 10")
+            capacity = 1.0
+        providers[agent] = ProviderConfig(plan.strip(), model, float(capacity), effort)
+    return providers
+
+
+def _send_options(send: object, warnings: list[str]) -> tuple[bool, bool]:
     if not isinstance(send, dict):
         warnings.append("send should be a table: [send]")
-        return False
+        return False, False
     warnings += [f"[send]: unknown key {key!r}" for key in send if key not in SEND_KEYS]
     enabled = send.get("enabled", False)
     if not isinstance(enabled, bool):
         warnings.append("[send] enabled should be true or false, so caseback send stays off")
-        return False
-    return enabled
+        return False, False
+    history = send.get("history", False)
+    if not isinstance(history, bool):
+        warnings.append("[send] history should be true or false, so history stays off")
+        history = False
+    return enabled, history
 
 
 def _agent_ids(values: list[object], where: str, warnings: list[str]) -> tuple[str, ...]:

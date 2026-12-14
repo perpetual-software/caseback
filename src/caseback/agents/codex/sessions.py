@@ -44,6 +44,8 @@ from caseback.agents.io import parse_timestamp
 from caseback.agents.locked import Found, Process
 from caseback.model import Conversation, LimitWindow, Session, Status, WaitReason
 
+LimitReport = tuple[tuple[LimitWindow, ...], float, str]  # windows, timestamp, plan
+
 AGENT_ID = "codex"
 AGENT_NAME = "Codex CLI"
 COMMAND = "codex"
@@ -246,10 +248,8 @@ class SessionReader:
         self._rollouts: dict[str, Rollout] = {}
         self._since: dict[str, tuple[Status, float]] = {}  # key -> (status, since)
         self._started: dict[int, float] = {}  # pid -> when it started, as first worked out
-        self.limits: tuple[tuple[LimitWindow, ...], float] = ((), 0.0)  # newest seen, and when
-        self._limit_files: dict[
-            Path, tuple[tuple[int, int], tuple[tuple[LimitWindow, ...], float]]
-        ] = {}
+        self.limits: LimitReport = ((), 0.0, "")  # newest seen, and when
+        self._limit_files: dict[Path, tuple[tuple[int, int], LimitReport]] = {}
         self._listing: tuple[float, list[tuple[float, Path]]] = (0.0, [])
         self._unclaimed: list[str] = []  # conversations a server holds for no session here
         self.known: dict[str, Known] = {}  # session key -> how its conversation is known
@@ -276,7 +276,7 @@ class SessionReader:
             r = self._rollouts[cid] = Rollout(path)
         r.update(now)
         if r.limits and r.limits_at >= self.limits[1]:
-            self.limits = (r.limits, r.limits_at)
+            self.limits = (r.limits, r.limits_at, r.plan)
         return r
 
     # ── sessions ─────────────────────────────────────────────────────────────
@@ -485,7 +485,7 @@ class SessionReader:
         self._since[s.key] = (s.status, since)
         return since
 
-    def newest_limits(self, now: float) -> tuple[tuple[LimitWindow, ...], float]:
+    def newest_limits(self, now: float) -> LimitReport:
         """The plan's limits from the newest rollout that has them, when no session runs.
 
         Only the end of each file is read: Codex writes them with every reply.
@@ -501,7 +501,7 @@ class SessionReader:
                 self._limit_files[path] = cached
             if cached[1][0]:
                 return cached[1]
-        return (), 0.0
+        return (), 0.0, ""
 
     # ── past conversations ───────────────────────────────────────────────────
     def recent(self, limit: int) -> list[Conversation]:
@@ -524,7 +524,7 @@ class SessionReader:
         return sorted(out, key=lambda c: -c.last_active)
 
 
-def _limits_at_end(path: Path) -> tuple[tuple[LimitWindow, ...], float]:
+def _limits_at_end(path: Path) -> LimitReport:
     """The last usage limits written in a rollout, reading only its last part."""
     try:
         with path.open("rb") as fh:
@@ -533,7 +533,7 @@ def _limits_at_end(path: Path) -> tuple[tuple[LimitWindow, ...], float]:
             fh.seek(max(size - TAIL_BYTES, 0))
             lines = fh.read().splitlines()
     except OSError:
-        return (), 0.0
+        return (), 0.0, ""
     for raw in reversed(lines):
         if b'"rate_limits"' not in raw:
             continue
@@ -547,8 +547,8 @@ def _limits_at_end(path: Path) -> tuple[tuple[LimitWindow, ...], float]:
         r = Rollout(path)
         r._limits(payload["rate_limits"], parse_timestamp(d.get("timestamp")))
         if r.limits:
-            return r.limits, r.limits_at
-    return (), 0.0
+            return r.limits, r.limits_at, r.plan
+    return (), 0.0, ""
 
 
 def _first_prompt(path: Path) -> str:

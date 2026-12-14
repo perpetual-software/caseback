@@ -41,6 +41,7 @@ from caseback.agents.process import memory, pid_alive
 from caseback.launch import Choice, Launcher
 from caseback.model import LimitWindow, Session, Snapshot, Status, WaitReason, matches
 from caseback.ui import theme as t
+from caseback.ui.messages import Messages
 from caseback.ui.text import Painter, Seg, clean, duration, short_home, size, width
 from caseback.ui.tmux import BACK_KEY_NAME, Pane, Start, Tmux, shell_line
 from caseback.ui.view import WAIT_LABELS, Context, Frame, build
@@ -96,6 +97,7 @@ HELP_ROWS: tuple[tuple[str, str], ...] = (
     ("Ctrl-\\", "return from a session; on caseback, widen or split again"),
     ("n / r", "new session (folder, agent, model, name), or resume one (tmux)"),
     ("a / H", "ask with best provider, or second opinion on selected (tmux)"),
+    ("m / M", "message the selected session / recent messages and replies"),
     ("Ctrl-G in a", "switch between this folder and a new Git worktree"),
     ("→ ← in n", "open a folder, or go up; Ctrl-R for recent folders"),
     ("c", "toggle compact 3-line cards"),
@@ -229,7 +231,7 @@ def open_folder(path: str) -> bool:
 
 @dataclass
 class AskBox:
-    """The `a` (smart ask) and `H` (second opinion / handoff) overlay."""
+    """The Auto, `a` (smart ask) and `H` (second opinion / handoff) overlay."""
 
     title: str
     cwd: str
@@ -238,8 +240,16 @@ class AskBox:
     prompt: str = ""
     exclude_agents: frozenset[str] = frozenset()
     parent: str = ""
-    choice_index: int = 0
+    override: tuple[str, str] | None = None  # stays put when scores change
     worktree: bool = False
+    recipient: Session | None = None
+    back: Picker | None = None  # Auto returns to the provider list on Escape
+    preview: tuple[str, str] | None = None  # provider and model last shown
+
+    def choice_index(self, options: list[route.RouteCandidate]) -> int:
+        if self.override is None:
+            return 0
+        return next((i for i, c in enumerate(options) if (c.agent, c.model) == self.override), -1)
 
     @property
     def role(self) -> str:
@@ -359,6 +369,7 @@ class LiveView:
         self.move = move  # None: start sessions in tmux without moving caseback there
         self.picker: Picker | None = None
         self.ask_box: AskBox | None = None
+        self.messages = Messages()
         self.start_with: Choice | None = None  # set by the picker, carried out by the main loop
         self.order: list[str] = []  # the order the cards were last drawn in
         self.hold_until = 0.0  # keep that order until then, so cards don't move as you browse
@@ -1038,6 +1049,8 @@ class LiveView:
         elif self.show_help:
             if key in ("?", "\x1b", "q", "Q", "\n", "\r", " ", "\x03"):
                 self.show_help = False
+        elif self.messages.history is not None:
+            self.messages.navigate(key, page)
         elif self.filtering:
             self._handle_filter(key)
         elif self.ask_box is not None:
@@ -1059,6 +1072,13 @@ class LiveView:
             self.filtering = True
         elif key in ("n", "r"):
             self.open_picker(key)
+        elif key == "M":
+            if self.launcher is None:
+                self.say("message history is unavailable here")
+            else:
+                self.messages.open_history()
+        elif key == "m":
+            self.open_message()
         elif key == "a":
             self.open_ask()
         elif key == "u":
@@ -1178,6 +1198,35 @@ class LiveView:
         elif len(key) == 1 and key.isprintable():
             self.filter_text += key
 
+    def open_message(self) -> None:
+        target = self._session(self.selected or "")
+        if self.tmux is None:
+            self.say(f"messaging {self.no_tmux}")
+        elif not self.routing_config.send_enabled:
+            self.say("messaging off · set [send] enabled = true in config.toml")
+        elif not target or not target.alive:
+            self.say("select a running session to message")
+        else:
+            self.ask_box = AskBox("Message", target.cwd, (), recipient=target)
+
+    def _message_snapshot(self, now: float) -> Snapshot:
+        with self._load_lock:
+            return self._load(now)
+
+    def _submit_message(self, target: Session, body: str) -> None:
+        if not body.strip():
+            self.say("type a message first")
+        elif prompt_too_large(body):
+            self.say("that message is too large")
+        elif self.tmux:
+            problem = self.messages.readiness(self.snapshot, target, self.tmux)
+            if problem:
+                self.say(problem)
+                return
+            self.ask_box = None
+            self.say(f"Sending to {clean(target.label)}…")
+            self.messages.submit(target, body, self._message_snapshot)
+
     def open_ask(self) -> None:
         """`a`: type a prompt and let caseback route to the best provider/model."""
         if self.tmux is None or self.launcher is None:
@@ -1219,7 +1268,9 @@ class LiveView:
             parent=session.key,
         )
 
-    def _route_for(self, box: AskBox, *, prompt: str = "", cwd: str = "") -> route.RouteDecision:
+    def _route_for(
+        self, box: AskBox, *, prompt: str | None = None, cwd: str = ""
+    ) -> route.RouteDecision:
         agents = self.launcher.agents if self.launcher is not None else ()
         return route.route(
             agents,
@@ -1228,22 +1279,26 @@ class LiveView:
             role=box.role,
             config=self.routing_config,
             exclude_agents=box.exclude_agents,
-            prompt=prompt or "x",  # keep preview filtered to adapters that accept prompts
+            prompt="x" if prompt is None else prompt,  # preview filters to prompt-capable agents
             now=time.time(),
         )
 
     def _submit_ask(self, box: AskBox, reason: str, options: list[route.RouteCandidate]) -> None:
-        """Enter in the `a`/`H` box: start the provider picked, with the prompt typed."""
-        if not box.prompt.strip():
+        """Start the chosen provider with the real prompt, optional in Auto."""
+        if box.back is None and not box.prompt.strip():
             self.say("type a prompt first")
             return
         if prompt_too_large(clean_prompt(box.prompt)):
             self.say(f"that prompt is too large (limit {MAX_PROMPT_BYTES // 1024} KB)")
             return
-        if not options:
-            self.say(reason)
+        index = box.choice_index(options)
+        if not options or index < 0:
+            self.say(reason if not options else "your pick is unavailable, use ↑↓ to choose again")
             return
-        picked = options[min(box.choice_index, len(options) - 1)]
+        picked = options[index]
+        if box.preview and box.preview != (picked.agent, picked.model):
+            self.say("the recommendation changed, check the selection and press Enter again")
+            return
         try:
             tree = worktrees.plan(box.cwd) if box.worktree else None
         except worktrees.WorktreeError as exc:
@@ -1276,26 +1331,39 @@ class LiveView:
         if box is None:
             return
         if key in ("\x1b", "\x03"):
+            self.picker = box.back if key == "\x1b" else None
             self.ask_box = None
+            return
+        if box.recipient:
+            if key in ("\n", "\r"):
+                self._submit_message(box.recipient, box.prompt)
+            else:
+                self._edit_prompt(box, key)
             return
         if key == "\x07" and not box.parent:  # Ctrl-G in a, never in H
             box.worktree = not box.worktree
             return
         if key == "\t":
             box.role_index = (box.role_index + 1) % max(len(box.roles), 1)
-            box.choice_index = 0
+            box.override = None
+            box.preview = None
             return
         decision = self._route_for(box)
         options = ([decision.selected] if decision.selected else []) + list(decision.alternatives)
-        if key in ("down", "\x0e"):
+        if key in ("down", "\x0e", "up", "\x10"):
             if options:
-                box.choice_index = (box.choice_index + 1) % len(options)
-        elif key in ("up", "\x10"):
-            if options:
-                box.choice_index = (box.choice_index - 1) % len(options)
+                step = 1 if key in ("down", "\x0e") else -1
+                idx = box.choice_index(options)
+                picked = options[(idx + step) % len(options) if idx >= 0 else 0]
+                box.override = box.preview = (picked.agent, picked.model)
         elif key in ("\n", "\r"):
             self._submit_ask(box, decision.reason, options)
-        elif key in ("\x7f", "\x08"):
+        else:
+            self._edit_prompt(box, key)
+
+    @staticmethod
+    def _edit_prompt(box: AskBox, key: str) -> None:
+        if key in ("\x7f", "\x08"):
             box.prompt = box.prompt[:-1]
         elif key == "\x15":
             box.prompt = ""
@@ -1315,7 +1383,7 @@ class LiveView:
                 launcher.new(),
                 typed=launcher.folder_path(launcher.here) if Path(launcher.here).is_dir() else "",
                 browse=launcher.browse,
-                then=launcher.agents_in,
+                then=self._start_options,
             )
             return
         running = {s.key for s in self.sessions if s.alive}
@@ -1324,6 +1392,19 @@ class LiveView:
             self.picker = Picker("Pick up a conversation", choices)
         else:
             self.say("no past conversations to pick up")
+
+    def _start_options(self, folder: Choice) -> list[Choice]:
+        assert self.launcher is not None
+        manual = self.launcher.agents_in(folder)
+        available = {c.agent for c in manual}
+        if any(
+            a.id in available and getattr(a, "accepts_prompt", False) for a in self.launcher.agents
+        ):
+            auto = Choice(
+                "Auto", "choose a provider and model by role and usage", folder.cwd, (), auto=True
+            )
+            return [auto, *manual]
+        return manual
 
     def pick(self, key: str, page: int) -> None:
         """A key pressed while the picker is open."""
@@ -1369,6 +1450,17 @@ class LiveView:
     def _ask_or_start(self, choice: Choice, picker: Picker) -> None:
         """Ask what's left to ask about a new session (its model, its name), then start it."""
         launcher = self.launcher
+        if choice.auto and launcher:
+            available = {c.agent for c in picker.choices if not c.auto}
+            self.ask_box = AskBox(
+                title=f"Auto in {short_home(choice.cwd, launcher.home)}",
+                cwd=choice.cwd,
+                roles=self.routing_config.role_names(),
+                exclude_agents=frozenset(a.id for a in launcher.agents if a.id not in available),
+                back=picker,
+            )
+            self.picker = None
+            return
         question = launcher.question(choice) if launcher else None
         if question is not None:
             self.picker = Picker(
@@ -1457,6 +1549,8 @@ class LiveView:
         visible = frame.body[self.scroll : self.scroll + view]
         if self.show_help:
             visible = self.help_lines(cols, view)
+        elif self.messages.history is not None:
+            visible = self.messages.history_lines(self.painter, cols, view)
         elif self.ask_box is not None:
             visible = self.ask_lines(self.ask_box, cols, view)
         elif self.picker is not None:
@@ -1510,15 +1604,23 @@ class LiveView:
 
     def ask_lines(self, box: AskBox, cols: int, view: int) -> list[str]:
         p = self.painter
+        if box.recipient and self.tmux:
+            problem = self.messages.readiness(self.snapshot, box.recipient, self.tmux)
+            return self.messages.compose_lines(
+                box.recipient, box.prompt, problem, p, cols=cols, view=view
+            )
         decision = self._route_for(box)
         options = ([decision.selected] if decision.selected else []) + list(decision.alternatives)
-        idx = min(box.choice_index, max(len(options) - 1, 0))
+        idx = box.choice_index(options)
+        box.preview = (options[idx].agent, options[idx].model) if options and idx >= 0 else None
         role_note = f"[{box.role}" + (" · read-only]" if decision.read_only else "]")
         title: list[Seg] = [(box.title, t.bold(t.TEXT)), ("  " + role_note, t.ACCENT)]
         prompt_line: list[Seg] = [
             ("❯ ", t.bold(t.ACCENT)),
             (box.prompt + "▏", t.TEXT),
         ]
+        if box.back and not box.prompt:
+            prompt_line.append((" Optional task · leave blank for an interactive session", t.MUTED))
         lines = [
             "",
             " " + p.fit(title, cols - 2),
@@ -1537,18 +1639,26 @@ class LiveView:
                 [(note, t.WARN if box.worktree else t.TEXT), ("   " + toggle, t.MUTED)], cols - 2
             )
         if options:
-            lines.append(" " + p.fit([("route  ", t.MUTED), (decision.reason, t.TEXT)], cols - 2))
+            reason = decision.reason
+            if idx < 0:
+                reason = "your pick is unavailable, use ↑↓ to choose again"
+            elif box.override:
+                reason = f"your pick · {options[idx].label}"
+            lines.append(" " + p.fit([("route  ", t.MUTED), (reason, t.TEXT)], cols - 2))
             lines.append("")
-            label_w = min(max((width(c.label) for c in options), default=0), max(cols // 2, 20))
+            labels = [
+                c.label + (" · default model" if box.back and not c.model else "") for c in options
+            ]
+            label_w = min(max(width(label) for label in labels), max(cols // 2, 20))
             for i, cand in enumerate(options):
                 here = i == idx
-                pad = " " * max(label_w - width(cand.label), 0)
+                pad = " " * max(label_w - width(labels[i]), 0)
                 lines.append(
                     " "
                     + p.fit(
                         [
                             (" › " if here else "   ", t.ACCENT),
-                            (cand.label, t.bold(t.TEXT) if here else t.TEXT),
+                            (labels[i], t.bold(t.TEXT) if here else t.TEXT),
                             (pad + "   " + cand.reason, t.MUTED),
                         ],
                         cols - 2,
@@ -1643,10 +1753,35 @@ class LiveView:
         elif updates:  # ones R could restart now, before the usual keys
             update_line = f"↑ {updates} can update (R)   {narrow_help}"
             help_line = update_line if len(update_line) <= room else help_line
+        if (
+            self.tmux
+            and self.routing_config.send_enabled
+            and not self.away
+            and not updates
+            and not lost
+            and self.selected
+            and (target := self._session(self.selected)) is not None
+        ):
+            problem = self.messages.readiness(self.snapshot, target, self.tmux)
+            state = "unavailable" if problem else "ready"
+            full_msg = f"m message {state}   M history   {narrow_help}"
+            short_msg = f"m message {state}   M history   ? help  q quit"
+            if len(full_msg) <= room:
+                help_line = full_msg
+            elif len(short_msg) <= room:
+                help_line = short_msg
+            else:
+                help_line = f"m message {state}"
         if self.away and self.back_key and self.tmux and self.tmux.inside:
             help_line = f"you're in a session beside caseback: {self.back_key} comes back"
         if self.ask_box is not None:
             help_line, where = HELP_ASK, ""
+            if self.ask_box.recipient:
+                help_line = "⏎ send   Ctrl-U clear   esc cancel"
+            elif self.ask_box.back:
+                help_line = HELP_ASK.replace("esc cancel", "esc back")
+        elif self.messages.history is not None:
+            help_line, where = "↑↓ scroll   r refresh   Esc back", ""
         elif self.picker is not None:
             folders = HELP_FOLDERS if self.picker.browsing else HELP_RECENT
             asking = HELP_NAME if self.picker.typed_first else HELP_MODEL
@@ -1831,6 +1966,13 @@ class LiveView:
             frame, view = self.draw(tick)
             while True:
                 now = time.time()
+                notice = ""
+                while not self.messages.notices.empty():
+                    notice = self.messages.notices.get_nowait()
+                if notice:
+                    self.say(clean(notice))
+                    if self.messages.history is not None:
+                        self.messages.open_history(reset_scroll=False)
                 if self._consume_async_refresh():
                     next_refresh = now + self.interval
                 elif now >= next_refresh:

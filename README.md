@@ -10,8 +10,8 @@
 
 caseback is where you run your coding agents from. It shows every Claude Code, Codex CLI and
 Antigravity CLI session on your machine in one live terminal view, takes you into whichever
-one needs you, and puts all your plans to work together: each task goes to the provider with
-the most usage left, and any session can get a second opinion from a different one.
+one needs you, and helps you choose where to start the next one. Auto weighs your model
+preferences and available usage. Any session can get a second opinion from another provider.
 
 - **See everything.** Which session needs you and since when, what each is doing, how full
   its context is, and how much of each plan's usage is left, with a warning when one will run
@@ -19,8 +19,8 @@ the most usage left, and any session can get a second opinion from a different o
 - **Work from one screen.** With tmux, `Enter` puts a session beside caseback and you're in
   it; `Ctrl-\` brings you back. Start, resume, restart and reopen sessions without leaving it
   ([work from one screen](#work-from-one-screen-tmux)).
-- **Use every plan you pay for.** `caseback ask` and `a` start a task on the provider and
-  model with the most room right now, by rules you can read. `H` has a different provider
+- **Use every plan you pay for.** Choose Auto in `n` to preview a provider and model.
+  `caseback ask` and `a` use the same rules. `H` has a different provider
   review a session's work, read-only. `caseback ask --wait` lets a script, or another agent,
   use any provider as a sub-agent and get its reply
   ([route tasks across providers](#route-tasks-across-providers)).
@@ -39,7 +39,7 @@ It supports Claude Code, Codex CLI and Antigravity CLI out of the box. Each agen
 adapter, so others can be added without changing the rest of caseback
 ([supported agents](#supported-agents)).
 
-![caseback in tmux with six sessions from Claude Code, Codex CLI and Antigravity CLI, and each one's usage limits; two need you, a Claude Code plan to approve and a Codex command to allow, the longest wait first. Enter opens the one with a plan to approve beside caseback, where the plan is approved and it gets back to work. Ctrl-\\ returns to caseback, with that session still selected. In the a prompt, Ctrl-G previews a new Git worktree for a separate task. Esc cancels the preview. n browses folders, asks which model and what name, and starts the new session beside caseback. H on a finished Claude Code session asks another provider for a second opinion: caseback picks Codex CLI, which has more of its usage left than Antigravity CLI, starts it read-only beside caseback, and the reviewer's card says which session it's reviewing.][demo]
+![caseback in tmux with six sessions from Claude Code, Codex CLI and Antigravity CLI, and each one's usage limits; two need you, a Claude Code plan to approve and a Codex command to allow, the longest wait first. Enter opens the one with a plan to approve beside caseback, where the plan is approved and it gets back to work. Ctrl-\\ returns to caseback, with that session still selected. In the a prompt, Ctrl-G previews a new Git worktree for a separate task. Esc cancels the preview. n browses folders and previews Auto’s recommendation by role, plan and usage. Esc returns to the manual provider, model and name pickers. m opens a message for the selected session and Esc cancels it. H on a finished Claude Code session asks another provider for a second opinion: caseback picks Codex CLI, which has more of its usage left than Antigravity CLI, starts it read-only beside caseback, and the reviewer's card says which session it's reviewing.][demo]
 
 <sub>The caseback pane is the real live view on `caseback --demo`'s made-up sessions; the
 sessions beside it and the tmux window around it are mocked up for the recording. See
@@ -229,10 +229,11 @@ window of its own and takes your terminal there ([why](#work-from-one-screen-tmu
 | `c`             | Toggle compact 3-line cards                                 |
 | `/`             | Filter sessions by title, folder, branch, agent, model, status, or what it's doing |
 | `Esc`           | Close details, filter or help; in `n` and `r`, go back a step or cancel; in `a` and `H`, cancel |
-| `n`             | Start a new session: folder, agent, model, name (tmux)      |
+| `n`             | Start a new session with Auto or choose manually (tmux)      |
 | `a`             | Ask with the best provider and model right now, routed by usage and role (tmux) |
 | `Ctrl-G` in `a` | Toggle a new Git worktree for this task |
 | `H`             | Second opinion / handoff on the selected session, routed to a different provider (tmux) |
+| `m` / `M`       | Message the selected session / view local message history |
 | `r`             | Pick up a past conversation (tmux)                          |
 | `o`             | Open the session's folder                                   |
 | `x`             | Clear every *done* mark                                     |
@@ -290,9 +291,17 @@ and the cards are sorted afresh, whoever needs you most on top (`g` goes there).
 **New sessions.** `n` opens on the folders inside the one you started caseback in, and you
 move around them as in a file manager (see the keys above); folders you've worked in say
 when. `Ctrl-R` lists just the folders you've worked in, most recent first. Once you've
-picked a folder (and an agent, if you use more than one), `n` asks which model to start on:
-the agent's default, the ones it offers, or any you type. Claude Code sessions can then be
-given a name, which Claude Code shows and keeps; `Enter` skips either question. `r` offers
+picked a folder, choose **Auto** or a specific agent.
+
+**Auto** previews one provider and model, its plan if known, and the reason for the choice.
+Leave the prompt blank for an interactive session or type the first task. `Tab` changes the
+role, `↑` and `↓` pick another provider, and `Ctrl-G` gives it a new Git worktree.
+`Enter` starts the selected session. `Esc` goes back to manual selection. The
+[router](#route-tasks-across-providers) uses the selected role, initially `default`.
+It doesn't analyse the text of your prompt or start extra agents.
+
+**Manual selection.** Pick an agent, then its default model, one it offers or any you type.
+Claude Code sessions can also be given a name. `Enter` skips either question. `r` offers
 your recent conversations by title, newest first, leaving out
 any already running; for Claude Code it runs `claude --resume <id>` in the folder the
 conversation began in. The session opens on caseback's right, and you're in it. If the agent
@@ -339,11 +348,10 @@ any other terminal the key does what it always did.
 
 ## Route tasks across providers
 
-caseback already knows how much of each provider's plan is left and how fast it's going, so
-it can decide where work goes. It starts each task on the provider and model with the most
-room, keeps reviews and exploration read-only, sends a second opinion to a different
-provider from the one that did the work, and lets an agent hand a task to another provider
-and wait for the answer. The choice follows rules you can read below, with no network
+Auto, `a` and `caseback ask` use the same ranking. They consider the usage each
+provider last reported, how fast it's going, and your preferences for the role.
+Reviews and exploration start read-only. You can ask a different provider for a
+second opinion or let an agent hand off a task and wait for the answer. The choice follows rules you can read below, with no network
 calls, API keys or model doing the choosing. Claude Code shares its usage only through its
 status line, so [set that up](#plan-usage-limits) first, or caseback counts its usage as
 unknown.
@@ -429,8 +437,9 @@ tightest usage window (100 minus the percentage used; 50 if its usage is unknown
 for the role's first choice, 14, 8 and 2 for the next. It loses 30 when that window is at or
 above `high_usage_percent` (80), and 25 when, at its current pace, a limit would run out
 before it resets. One whose limit has run out is skipped. Usage is as of the agent's last
-report, made only while it runs; one over 15 minutes old says how old (`as of 3h00m ago`),
-since it may be higher by now. Providers that can't take a prompt
+report, made only while it runs. A reading over 15 minutes old shows its age (`as of 3h00m ago`).
+Old readings contribute at most 25 points for remaining usage before role bonuses
+and penalties. A reported 100% still blocks that provider until the window resets. Providers that can't take a prompt
 or a read-only start, or aren't installed, are left out, and the reason says why. When an
 idle session in the same folder still has a warm prompt cache, `route` mentions it, so you
 can carry on there instead; it doesn't change the pick.
@@ -446,10 +455,32 @@ high_usage_percent = 80   # a window this full counts against its provider
 show_warm_session = true  # mention a warm idle session in the same folder
 default_order = ["claude", "codex", "antigravity"]   # for agents a role doesn't list
 
+[providers.claude]       # also [providers.codex] or [providers.antigravity]
+plan = "Team Premium"    # optional display label, including your seat type
+model = "claude-opus-5-5"  # preferred model unless a role specifies one
+effort = "high"          # optional, only for this model
+capacity = 1.0           # your estimate, relative to other subscriptions
+
 [roles.review]            # a built-in role, or one of your own (lowercase)
 candidates = ["codex", { agent = "claude", model = "opus" }]
 read_only = true
 ```
+
+Set `model` to the model ID you prefer for that provider. It replaces the built-in
+model choices. A model you specify for a role takes priority, and an explicit
+`--model` takes priority over both. With no model specified or built in, the CLI
+uses its own default.
+
+Set `effort` to `low`, `medium` or `high` for a preferred model that supports it.
+Auto, `a`, `H`, `route` and `ask` apply this only when they select that exact model.
+If the model ID already includes the effort level, as with `gemini-4-neon-high`,
+just set `model`. Manual launches and the provider's own settings are unchanged.
+
+`capacity` is optional. If you find that one plan lets you do about twice as much
+similar work, set its capacity to `2` and leave the others at `1`. This multiplies
+the points for remaining usage, capped at 100. No boost applies to stale or
+unknown usage, high usage, or a window predicted to run out before reset.
+Values above 0 and up to 10 are accepted. Plan names alone never change the score.
 
 A role's `candidates` are its order of preference, not a limit: other installed agents come
 after them, in `default_order`. Giving a built-in role just `read_only` keeps its
@@ -465,15 +496,34 @@ pasted it there. It is off until you turn it on:
 
 ```toml
 [send]
-enabled = true   # in ~/.config/caseback/config.toml: let caseback send type into sessions
+enabled = true   # allow sending messages to idle tmux sessions
+history = true   # optional local previews, off by default
 ```
 
 ```sh
+caseback send --install-skill                            # optional, once per user
+caseback send --history                                  # saved messages and observed replies
 caseback send --list                                     # which sessions can take one now
 caseback send invoices "Add the null check to your PR"   # words from its title or folder
 caseback send claude:4f1c2b7e --wait "Is it merged?"     # its key; wait for its reply
 caseback send --queue invoices - < note.md               # once it's free; text from stdin
 ```
+
+**From the dashboard.** Restart caseback after editing the config. The footer shows
+messaging availability for the selected session. Press `m` to see the recipient and
+any reason delivery is blocked. Type your message, then press `Enter` to send or
+`Esc` to cancel. The recipient stays fixed when cards move. Delivery checks run
+again just before sending. Keep caseback open until you see confirmation.
+
+**Local history.** Press `M` to read recent messages, `↑↓` to scroll, `r` to refresh
+and `Esc` to close. With `history = true`, caseback keeps the last 50 confirmed
+messages, including sender, recipient, time and up to 500 characters each of the
+message and observed reply. Dashboard sends watch for a reply for up to 20 minutes
+while caseback stays open. CLI sends track replies only with `--wait`. A timeout
+or interruption can leave a confirmed message without a recorded reply.
+The private file `~/.cache/caseback/send/history.json` honours `$XDG_CACHE_HOME`.
+Previews may contain sensitive information. Turning history off stops new records.
+Delete that file to remove stored previews. `--dry-run` never adds an entry.
 
 **Which session.** Every word you give has to be in the session's title, folder, branch,
 agent or key (`agent:id`, or the start of one), case ignored. Its prompts and what it's
@@ -530,16 +580,14 @@ replied); 1 when it can't be sent, or no reply came; 2 for a request that can't 
 (sending is off, the message is empty, or the words match more than one session); 124 when
 `--timeout` passes first; 130 when you interrupt it. `--json` prints the result.
 
-**Tell your agents.** Something like this in `CLAUDE.md` or `AGENTS.md` lets them use it.
-Codex runs commands in a sandbox that can't reach tmux, so it asks you to let it run
-`caseback send` outside the sandbox (you can allow that once for all). agy may ask too, as
-the message goes to a session it didn't start.
-
-```markdown
-To pass something to another coding-agent session on this machine (the one working on a
-pull request, say), run `caseback send --list` to find it, then
-`caseback send <words from its title or folder> "<message>"`. Add `--wait` for its reply.
-```
+**Tell your agents.** Run `caseback send --install-skill` once to make messaging
+discoverable in new sessions across your projects. It adds a small `caseback-send/SKILL.md`
+under `~/.agents/skills/` for Codex and Antigravity, and under `~/.claude/skills/`
+(or `$CLAUDE_CONFIG_DIR/skills/`) for Claude Code. Existing skills are never overwritten.
+Installing the skill leaves messaging permissions unchanged. Remove those two files
+to uninstall. Try asking “Ask the invoices session whether its change is ready and
+report back.” If a sandbox blocks tmux, the agent may need permission to run
+that specific Caseback command outside its sandbox.
 
 **What to keep in mind.** With `send` on, one agent can prompt another, and the message
 runs with the receiving session's permissions. Something that steers one session (a
@@ -548,10 +596,19 @@ line tells the receiving agent, and you, that the message isn't from you, but it
 an agent from acting on it. Sessions outside tmux (the desktop app, an IDE, a terminal
 without tmux) can't be reached. Text left unsent in a session's prompt box is only seen
 on the line the cursor is on, and a message would be added to it, so caseback can't rule
-that out. Two `send`s to one session at the same moment can both find it free, and their
-messages would go together.
+that out. Senders sharing a cache use a per-session lock during delivery.
 
 ## Plan usage limits
+
+Percentages show usage **consumed**. The header includes plan names when space permits.
+caseback reads Codex's `plan_type` when present in the same local report as the limits.
+For Claude Code it reads `subscriptionType` from `claude auth status --json`
+when usage windows are available. A Team subscription may leave the seat type
+unspecified. Set `plan = "Team Premium"` under `[providers.claude]` if that is your
+seat. Antigravity's quota report doesn't identify the subscription, so you can
+supply a label under `[providers.antigravity]`. A [configured label](#route-tasks-across-providers)
+takes precedence and skips the separate plan lookup. The label is also available as `plan` in `--json` usage rows and
+`route --json` choices. No account lookup is needed.
 
 Claude Code shares your plan's 5-hour and weekly usage only with its
 [status line](https://code.claude.com/docs/en/statusline) command. To show them
@@ -593,8 +650,9 @@ as it runs: a session `started` or `ended`, `needs-you`, is `done` (finished its
 changed `status` otherwise. Each says when, the session's state before, and the session as
 `--json` has it.
 
-`caseback send --list --json` lists the running sessions and whether each can take a
-message now, and `caseback send --json` prints what it sent and any reply
+`caseback send --list --json` reports `send_enabled` and each session's readiness.
+`caseback send --history --json` reads the saved previews.
+`caseback send --json` prints what it sent and any reply
 ([message a running session](#message-a-running-session)).
 
 `caseback wait` blocks until a session needs you or finishes, prints that event as one
@@ -652,18 +710,24 @@ background server), then read the conversation's own files: Codex's rollout file
   one line is written to a file only you can read in `~/.cache/caseback/ask/`; the session's
   shell deletes it once read, and caseback deletes any left unread (tmux didn't start the
   session) once over an hour old, the next time it writes one. `caseback send` keeps empty
-  per-session lock files in `~/.cache/caseback/send/`. All of these honour
+  per-session lock files in `~/.cache/caseback/send/` and, with history enabled,
+  a private `history.json` and its lock there. All of these honour
   `$XDG_CACHE_HOME`. `config.toml` is read, never written.
 - **No credentials.** Claude Code keeps credentials in `*.key` files next to the session
   files. caseback never opens them.
-- **Runs agents' usage commands when needed**, such as `agy usage` for Antigravity CLI's
-  limits: only while that agent is running, at most once every 5 minutes, and never with
-  `--no-usage-commands`. It writes its answer to `~/.cache/caseback/antigravity/usage.json`.
+- **Checks plans and usage** unless you pass `--no-usage-commands`. The live view runs
+  `claude auth status --json` in the background at most once every 15 minutes.
+  One-off commands can wait up to three seconds. Only a recognised plan name is
+  kept in memory. caseback never saves the status response or account identifiers.
+  It runs `agy usage` only while Antigravity CLI is running, at most once every
+  5 minutes, and saves the limits in `~/.cache/caseback/antigravity/usage.json`.
   When you pick Antigravity CLI in `n`, or give `route` or `ask` a `--model`, it runs
   `agy models` once (in the background, kept for 15 minutes) to list the models you can
   start on. Codex's list is read from its own
   `models_cache.json`.
-- **Types into a session only for `caseback send`**, which is off until `config.toml` has
+- **Installs a messaging skill only on explicit request** with `caseback send --install-skill`
+  in the two personal skill folders [described above](#message-a-running-session).
+- **Types into a session only for `caseback send` or `m`**, both off until `config.toml` has
   `[send] enabled = true`, and only into a session waiting for its next prompt, in a tmux
   pane where it is the foreground program, with no key pressed there in the last 5 seconds
   and only the prompt mark to the left of the cursor

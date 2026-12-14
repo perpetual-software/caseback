@@ -8,10 +8,31 @@ from dataclasses import replace
 from caseback.agents.base import Agent
 from caseback.agents.io import git_branch
 from caseback.agents.registry import LOAD_FAILED
-from caseback.model import Snapshot, sort_sessions
+from caseback.config import RoutingConfig
+from caseback.model import Snapshot, UsageLimits, sort_sessions
 
 
-def gather(agents: Sequence[Agent], now: float, problems: dict[str, str] | None = None) -> Snapshot:
+def _with_plan(
+    agent: Agent, limits: UsageLimits, routing: RoutingConfig, *, background: bool
+) -> UsageLimits:
+    """Prefer an explicit label. Only ask the CLI when the usage report lacks one."""
+    plan = routing.provider(agent.id).plan or limits.plan
+    if not plan:
+        try:
+            plan = agent.subscription_plan(background=background)
+        except Exception:  # an optional lookup must never hide usable windows
+            return limits
+    return replace(limits, plan=plan) if plan and plan != limits.plan else limits
+
+
+def gather(
+    agents: Sequence[Agent],
+    now: float,
+    problems: dict[str, str] | None = None,
+    *,
+    routing: RoutingConfig | None = None,
+    background: bool = False,
+) -> Snapshot:
     """Sessions and limits from every agent.
 
     `problems` carries earlier ones, such as adapters that failed to load (keyed by id,
@@ -41,6 +62,8 @@ def gather(agents: Sequence[Agent], now: float, problems: dict[str, str] | None 
             errors.append(f"couldn't read usage limits: {exc}")
         else:
             if limits is not None and limits.windows:
+                if routing is not None:
+                    limits = _with_plan(agent, limits, routing, background=background)
                 snap.limits.append(limits)
         if errors:
             snap.problems[agent.name] = "; ".join(errors)

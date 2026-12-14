@@ -204,6 +204,7 @@ class Rollout:
         self.sandbox = ""  # its sandbox policy at the latest turn: "read-only", say
         self.limits: tuple[LimitWindow, ...] = ()
         self.limits_at = 0.0
+        self.plan = ""
         self._pending: dict[str, str] = {}  # call id -> the call in one line
         self._asks: dict[str, str] = {}  # call id -> why, for calls that need your approval
         self._direct: list[str] = []  # shell calls made directly, oldest first, not yet run
@@ -471,6 +472,10 @@ class Rollout:
         windows = [w for k in ("primary", "secondary") if (w := limit_window(raw.get(k)))]
         if windows:
             self.limits, self.limits_at = tuple(windows), ts
+            plan = _str(raw.get("plan_type"))
+            self.plan = (
+                plan.replace("_", " ").title() if re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", plan) else ""
+            )
 
     def _event(self, ts: float, kind: EventKind, text: str) -> None:
         self.activity.recent.append(Event(ts, kind, text))

@@ -308,6 +308,7 @@ class UsageLimits:
     windows: tuple[LimitWindow, ...]
     # Providers may abbreviate or hide groups in the header. Keep stable labels for alerts.
     alert_windows: tuple[LimitWindow, ...] = ()
+    plan: str = ""  # optional subscription label reported with these windows
 
 
 @dataclass

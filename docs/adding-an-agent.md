@@ -122,7 +122,9 @@ agent with another mark is held back. If the agent runs a session's commands fro
 that isn't the session's own (Codex runs them from a shared server), set `session_env` to
 the variable it gives each command holding the session's id, so `send` can say which
 session a message is from. If the
-agent has account-wide limits, return them from `usage_limits()`. If it
+agent has account-wide limits, return them from `usage_limits()` (with optional `plan`
+set on `UsageLimits`, or implement `subscription_plan(background=...)` when plan lookup
+is separate; never block a live refresh when `background=True`). If it
 needs its own command, for example a hook the agent calls, return it from `commands()`.
 Users run it as `caseback <id> <command>`.
 
@@ -163,8 +165,10 @@ and those keys simply don't offer your agent.
   open, so return at once, finding a slow list in the background. caseback leaves out any
   model id that doesn't look like one, since it goes into a command. Only ask for a name
   your agent keeps itself: caseback doesn't keep names of its own.
-- **`start_with(..., prompt=..., read_only=...)`** is also how `a`, `H` and `caseback ask`
-  start your agent. Set `accepts_prompt` if you can pass `prompt` as the session's first
+- **`start_with(..., prompt=..., read_only=...)`** is also how Auto, `a`, `H` and
+  `caseback ask` start your agent. Set `effort_option` (e.g. `"--effort={effort}"`) if
+  your CLI takes a single option immediately after the executable for configured effort.
+  Set `accepts_prompt` if you can pass `prompt` as the session's first
   message, in an interactive session (put it after `--`, or whatever ends your agent's
   options, so a prompt starting with `-` isn't read as one). Set `supports_read_only` if
   `read_only=True` starts a session that asks before changing anything (a plan mode or a

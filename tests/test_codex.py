@@ -823,13 +823,16 @@ def test_text_inside_a_command_or_patch_isnt_taken_for_asking(codex: FakeCodex) 
 
 def test_the_newest_limits_win_whichever_file_has_them(codex: FakeCodex) -> None:
     codex.rollout(A, [meta(A), tokens(at=NOW - 600, used=14.0)])
-    other = codex.rollout(B, [meta(B), tokens(at=NOW - 30, used=83.0)])  # `codex exec`, say
+    report = tokens(at=NOW - 30, used=83.0)
+    report["payload"]["rate_limits"]["plan_type"] = "pro"
+    other = codex.rollout(B, [meta(B), report])  # `codex exec`, say
     os.utime(other, (NOW - 30, NOW - 30))
     codex.run(41, A)
     agent = codex.agent()
     agent.sessions(NOW)
     limits = agent.usage_limits(NOW)
     assert limits is not None
+    assert limits.plan == "Pro"
     assert limits.windows[0].used_percent == 83.0
 
 
@@ -842,6 +845,7 @@ def test_limits_for_another_allowance_arent_taken_for_codexs(codex: FakeCodex) -
     agent.sessions(NOW)
     limits = agent.usage_limits(NOW)
     assert limits is not None
+    assert limits.plan == "Plus"
     assert limits.windows[0].used_percent == 12.0
 
 
@@ -1042,3 +1046,16 @@ def test_a_codex_read_only_by_its_config_is_restarted_read_only(codex: FakeCodex
     command, _ = restart_of(codex.agent())
     assert command is not None
     assert command[-1] == "--sandbox=read-only"
+
+
+def test_new_report_without_a_valid_plan_clears_the_old_label(codex: FakeCodex) -> None:
+    report = tokens(at=NOW - 5, used=20)
+    report["payload"]["rate_limits"]["plan_type"] = "bad\x1b[0m"
+    codex.rollout(A, [meta(A), tokens(at=NOW - 30), report])
+    codex.run(41, A)
+    agent = codex.agent()
+    agent.sessions(NOW)
+    limits = agent.usage_limits(NOW)
+    assert limits is not None
+    assert limits.plan == ""
+    assert limits.windows[0].used_percent == 20

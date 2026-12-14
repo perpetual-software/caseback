@@ -31,7 +31,7 @@ def test_demo_json_has_a_stable_shape(capsys: pytest.CaptureFixture[str]) -> Non
     assert [s["activity"]["background_agents"] for s in sessions[2:4]] == [2, 0]
     assert sessions[5]["activity"] is None
     assert [s["agent"] for s in sessions[:2]] == ["demo", "demo-codex"]
-    assert len(data["usage_limits"]) == 3
+    assert [lim["plan"] for lim in data["usage_limits"]] == ["Team", "Plus", "AI Pro"]
     assert [w["label"] for w in data["usage_limits"][0]["windows"]] == ["5h", "week"]
     assert data["problems"] == {}
 
@@ -364,7 +364,9 @@ def test_send_list_says_why_a_session_cant_take_a_message(
     monkeypatch.setattr(cli, "gather", lambda agents, now, problems: Snapshot(now, [s]))
     monkeypatch.setattr("caseback.cli.shutil.which", lambda name: f"/bin/{name}")
     assert main(["send", "--list", "--json", "--no-usage-commands"]) == 0
-    rows = json.loads(capsys.readouterr().out)["sessions"]
+    listing = json.loads(capsys.readouterr().out)
+    assert listing["send_enabled"] is False
+    rows = listing["sessions"]
     assert rows == [
         {
             "session_key": "claude:a1",
@@ -427,3 +429,23 @@ def test_doctor_reports_config_errors(
     out = capsys.readouterr().out
     assert "enabled should be true or false" in out
     assert "No agents detected" in out
+
+
+def test_install_messaging_skill_is_explicit_and_never_overwrites(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "custom"))
+    assert main(["send", "--install-skill"]) == 0
+    assert main(["send", "--install-skill"]) == 0
+    path = Path("skills/caseback-send/SKILL.md")
+    first = tmp_path / ".agents" / path
+    assert first.read_text() == (tmp_path / "custom" / path).read_text()
+    first.write_text("my own skill")
+    assert main(["send", "--install-skill"]) == 1
+    assert first.read_text() == "my own skill"
+
+
+def test_history_json_reads_only_local_previews(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["send", "--history", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["messages"] == []

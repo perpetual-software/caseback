@@ -70,6 +70,7 @@ class CodexCLI(Agent):
     name = AGENT_NAME
     env = ("CODEX_HOME",)
     chooses_model = True
+    effort_option = '--config=model_reasoning_effort="{effort}"'
     accepts_prompt = True
     supports_read_only = True
     session_env = "CODEX_THREAD_ID"  # in each command it runs, from its shared server
@@ -121,10 +122,12 @@ class CodexCLI(Agent):
     def usage_limits(self, now: float) -> UsageLimits | None:
         """The plan's limits, as Codex last heard them with a reply."""
         # the newest Codex heard, from a session here or another conversation's file
-        windows, at = max(self._reader.limits, self._reader.newest_limits(now), key=lambda f: f[1])
+        windows, at, plan = max(
+            self._reader.limits, self._reader.newest_limits(now), key=lambda f: f[1]
+        )
         if not windows:
             return None
-        return UsageLimits(self.id, self.name, at, windows)
+        return UsageLimits(self.id, self.name, at, windows, plan=plan)
 
     def recent(self, limit: int) -> list[Conversation]:
         return self._reader.recent(limit)

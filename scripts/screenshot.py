@@ -22,7 +22,7 @@ from caseback.demo import demo_agents
 from caseback.ui.text import Painter
 from caseback.ui.view import Context, build
 
-WIDTH = 104
+WIDTH = 116
 OUT = Path(__file__).resolve().parent.parent / "docs" / "screenshot.svg"
 
 # Perpetual's dark surface (#111827) with a standard ANSI palette.

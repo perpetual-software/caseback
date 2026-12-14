@@ -7,6 +7,9 @@ cache file, and the adapter reads it from there.
 
 from __future__ import annotations
 
+import json
+import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -16,6 +19,59 @@ from caseback.model import LimitWindow, UsageLimits
 
 # Claude Code's names for the windows, in display order, with their labels.
 WINDOW_LABELS = {"five_hour": "5h", "seven_day": "week"}
+
+
+PLAN_REFRESH_SECONDS = 15 * 60
+PLAN_LABELS = {
+    "free": "Free",
+    "pro": "Pro",
+    "max": "Max",
+    "team": "Team",
+    "enterprise": "Enterprise",
+}
+
+
+def read_plan() -> str:
+    """Keep only a known subscription name, never identity fields from auth status."""
+    try:
+        result = subprocess.run(
+            ["claude", "auth", "status", "--json"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+            check=True,
+        )
+        data = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError, UnicodeError):
+        return ""
+    if not isinstance(data, dict) or data.get("loggedIn") is not True:
+        return ""
+    subscription = data.get("subscriptionType")
+    return PLAN_LABELS.get(subscription.lower(), "") if isinstance(subscription, str) else ""
+
+
+class PlanReader:
+    """Keep only the label in memory. Back off on failed lookups too."""
+
+    def __init__(self) -> None:
+        self._label = ""
+        self._next = 0.0
+        self._thread: threading.Thread | None = None
+
+    def get(self, *, background: bool) -> str:
+        now = time.monotonic()
+        if now >= self._next and not (self._thread and self._thread.is_alive()):
+            self._next = now + PLAN_REFRESH_SECONDS
+            if background:
+                self._thread = threading.Thread(target=self._refresh, daemon=True)
+                self._thread.start()
+            else:
+                self._refresh()
+        return self._label
+
+    def _refresh(self) -> None:
+        self._label = read_plan()
 
 
 def cache_file() -> Path:

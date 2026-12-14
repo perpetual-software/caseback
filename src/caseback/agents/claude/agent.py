@@ -64,6 +64,7 @@ class ClaudeCode(Agent):
     name = AGENT_NAME
     env = ("CLAUDE_CONFIG_DIR",)
     chooses_model = True
+    effort_option = "--effort={effort}"
     names_sessions = True  # --name: Claude Code shows it, and keeps it on resume
     accepts_prompt = True
     supports_read_only = True
@@ -82,6 +83,7 @@ class ClaudeCode(Agent):
         super().__init__(options)
         self.root = root or config_dir()
         self.limits_file = limits_file
+        self._plan = limits.PlanReader()
         self._reader = SessionReader(self.root, self.options, is_alive)
         self._end = end
         self._program = program or process.program_path
@@ -112,6 +114,11 @@ class ClaudeCode(Agent):
 
     def usage_limits(self, now: float) -> UsageLimits | None:
         return limits.load(self.id, self.name, self.limits_file)
+
+    def subscription_plan(self, *, background: bool) -> str:
+        if not self.options.usage_commands or self.root != config_dir():
+            return ""
+        return self._plan.get(background=background)
 
     def recent(self, limit: int) -> list[Conversation]:
         return history.recent(

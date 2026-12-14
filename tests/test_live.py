@@ -1742,3 +1742,272 @@ def test_every_help_row_fits_an_80_column_terminal() -> None:
     for line in view.help_lines(80, 100):
         assert width(line) <= 80
         assert "…" not in line, line
+
+
+def test_auto_new_session_preview_override_and_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from caseback.agents.codex import CodexCLI
+    from caseback.config import load_config
+
+    monkeypatch.setattr(shutil, "which", lambda cmd: f"/bin/{cmd}")
+    path = tmp_path / "config.toml"
+    path.write_text("[providers.claude]\nplan='Team'\nmodel='opus'")
+    view = launch_view()
+    view.routing_config = load_config(path)
+    launcher = Launcher([ClaudeCode(), CodexCLI()], home=str(tmp_path), here=str(tmp_path))
+    for agent in launcher.agents:
+        monkeypatch.setattr(agent, "recent", lambda limit: [])
+    view.launcher = launcher
+    press(view, "n")
+    press(view, "\r")
+    picker = view.picker
+    assert picker
+    assert picker.shown[0].label == "Auto"
+    press(view, "\r")
+    box = view.ask_box
+    assert box
+    assert not view.picker
+    text = "\n".join(view.ask_lines(box, 110, 20))
+    assert "Claude Code (opus) · Team" in text
+    assert "Optional task" in text
+    press(view, "\x1b")
+    assert view.picker is picker
+    assert not view.ask_box
+    press(view, "\r")
+    press(view, "down")
+    for key in "Add tests":
+        press(view, key)
+    assert view.ask_box
+    assert "your pick · Codex CLI" in "\n".join(view.ask_lines(view.ask_box, 100, 20))
+    # Codex jumps to first place. An explicit choice should follow it.
+    now = time.time()
+    view.snapshot.limits = [
+        UsageLimits("codex", "Codex CLI", now, (LimitWindow("5h", 5, now + 3600),))
+    ]
+    assert "your pick · Codex CLI" in "\n".join(view.ask_lines(view.ask_box, 100, 20))
+    press(view, "\r")
+    choice = view.start_with
+    assert choice
+    assert choice.cwd == str(tmp_path)
+    assert choice.agent == "codex"
+    assert choice.command[-2:] == ("--", "Add tests")
+
+
+def test_auto_launch_empty_without_preview_placeholder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(shutil, "which", lambda cmd: f"/bin/{cmd}")
+    view = launch_view()
+    agent = ClaudeCode()
+    monkeypatch.setattr(agent, "recent", lambda limit: [])
+    view.launcher = Launcher([agent], home=str(tmp_path), here=str(tmp_path))
+    for key in ("n", "\r", "\r", "\t", "\t", "\r"):
+        press(view, key)
+    assert view.start_with
+    assert view.start_with.role == "review"
+    assert view.start_with.command == ("claude", "--model=opus", "--permission-mode=plan")
+
+
+def test_auto_refresh_cannot_silently_switch_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from caseback.agents.codex import CodexCLI
+
+    monkeypatch.setattr(shutil, "which", lambda cmd: f"/bin/{cmd}")
+    view = launch_view()
+    view.launcher = Launcher([ClaudeCode(), CodexCLI()], home=str(tmp_path), here=str(tmp_path))
+    box = live.AskBox("Auto", str(tmp_path), ("code",), prompt="fix it", back=Picker("Start", []))
+    view.ask_box = box
+    view.ask_lines(box, 100, 20)
+    now = time.time()
+    view.snapshot.limits = [
+        UsageLimits("claude", "Claude Code", now, (LimitWindow("5h", 100, now + 3600),))
+    ]
+    press(view, "\r")
+    assert not view.start_with
+    assert "changed" in view.flash
+    view.ask_lines(box, 100, 20)
+    press(view, "\r")
+    assert view.start_with
+    assert view.start_with.agent == "codex"
+
+
+def test_message_composer_pins_session_and_paste_cannot_send(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from caseback.config import RoutingConfig
+
+    view = launch_view()
+    recipient = view.sessions[0]
+    view.selected = recipient.key
+    press(view, "m")
+    assert not view.ask_box
+    assert "off" in view.flash
+    view.routing_config = RoutingConfig(send_enabled=True)
+    monkeypatch.setattr(view.messages, "readiness", lambda *args: "")
+    sent = []
+    monkeypatch.setattr(
+        view.messages, "submit", lambda target, body, load: sent.append((target.key, body))
+    )
+    press(view, "m")
+    box = view.ask_box
+    assert box is not None
+    assert box.recipient is recipient
+    view.selected = view.sessions[1].key
+    for key in ["paste_start", "q", "\r", "x", "paste_end"]:
+        press(view, key)
+    assert box.prompt == "q x"
+    assert not sent
+    assert recipient.label in "\n".join(view.ask_lines(box, 120, 10))
+    press(view, "\r")
+    assert sent == [(recipient.key, "q x")]
+    assert view.ask_box is None
+    press(view, "M")
+    assert view.messages.history == []
+    press(view, "\x1b")
+    assert view.messages.history is None
+
+
+def test_footer_keeps_normal_help_when_send_is_off_and_fits_80_cols_when_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from caseback.config import RoutingConfig
+
+    view = launch_view()
+    view.selected = view.sessions[0].key
+    off_footer = view.footer(110, 0, 20)
+    assert "m message" not in off_footer
+    assert "space details" in off_footer
+
+    view.routing_config = RoutingConfig(send_enabled=True)
+    monkeypatch.setattr(view.messages, "readiness", lambda *args: "busy")
+    wide = view.footer(116, 0, 20)
+    assert "m message unavailable" in wide
+    assert "? help" in wide
+    assert "q quit" in wide
+
+    narrow = view.footer(80, 0, 20)
+    assert "m message unavailable" in narrow
+    assert "? help" in narrow
+    assert "q quit" in narrow
+    assert width(narrow) <= 80
+
+
+def test_messages_readiness_caches_per_snapshot_and_handles_edge_cases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from caseback import send
+    from caseback.ui.messages import Messages
+
+    messages = Messages()
+    base = launch_view().sessions[0]
+    first = replace(base, session_id="a", pid=101, alive=True, status=Status.IDLE)
+    second = replace(base, session_id="b", pid=102, alive=True, status=Status.IDLE)
+    closed = replace(base, session_id="c", pid=103, alive=False, status=Status.EXITED)
+    dup_a = replace(base, session_id="d", pid=104, alive=True, status=Status.IDLE)
+    dup_b = replace(base, session_id="d", pid=105, alive=True, status=Status.IDLE)
+    snap = Snapshot(100.0, sessions=[first, second, closed, dup_a, dup_b])
+    tmux = FakeTmux({})
+
+    calls: list[str] = []
+
+    def fake_readiness(
+        target: Session,
+        runner: Tmux,
+        *,
+        several_lines: bool,
+        now: float,
+        in_fg: object,
+    ) -> tuple[None, send.NotReady | None]:
+        calls.append(target.key)
+        return None, (send.NotReady("busy", True) if target.key == second.key else None)
+
+    monkeypatch.setattr(send, "readiness", fake_readiness)
+    assert messages.readiness(snap, first, tmux) == ""
+    assert messages.readiness(snap, second, tmux) == "busy"
+    assert messages.readiness(snap, first, tmux) == ""  # still cached for same snapshot
+    assert calls == [first.key, second.key]
+    assert messages.readiness(snap, closed, tmux) == "session closed"
+    assert messages.readiness(snap, dup_a, tmux) == "session open in multiple processes"
+
+    next_snap = Snapshot(101.0, sessions=[first, second])
+    assert messages.readiness(next_snap, first, tmux) == ""
+    assert calls == [first.key, second.key, first.key]
+
+
+def test_messages_submit_reports_reply_failure_and_exception(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from caseback import config, send
+    from caseback.ui.messages import Messages
+
+    messages = Messages()
+    target = replace(launch_view().sessions[0], title="Build API", alive=True, status=Status.IDLE)
+    outcomes: list[send.SendResult | Exception] = [
+        send.SendResult("done", 0, "done", target, response="All set"),
+        send.SendResult("failed", 1, "pane is busy", target),
+        RuntimeError("boom"),
+    ]
+
+    def fake_send(*args: object, **kwargs: object) -> send.SendResult:
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(config, "load_config", lambda: config.RoutingConfig(send_enabled=True))
+    monkeypatch.setattr(send, "send", fake_send)
+
+    for expected in ("Reply from Build API · M history", "pane is busy", "Delivery uncertain"):
+        messages.submit(target, "status?", lambda now: Snapshot(now, [target]))
+        assert expected in messages.notices.get(timeout=2)
+
+
+def test_messages_history_wraps_scrolls_and_preserves_scroll_on_background_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from caseback import messaging
+    from caseback.ui.messages import Messages
+
+    painter = Painter(color=False)
+    messages = Messages()
+
+    # Empty state wraps cleanly even on narrow terminals.
+    messages.open_history()
+    empty_lines = messages.history_lines(painter, cols=40, view=6)
+    assert len(empty_lines) > 2
+    assert all("…" not in line for line in empty_lines)
+
+    rows = [
+        {
+            "time": "2026-12-14 10:00:00",
+            "id": f"m{i}",
+            "sender": "terminal",
+            "session_key": f"claude:s{i}",
+            "title": f"Session {i}",
+            "message": f"Check item {i} " + ("detail " * 8),
+            "status": "done",
+            "response": f"Verified {i}",
+        }
+        for i in range(4)
+    ]
+    monkeypatch.setattr(messaging, "history", lambda: list(rows))
+    messages.open_history()
+    page1 = messages.history_lines(painter, cols=60, view=6)
+    assert len(page1) == 6
+    assert "Message history · newest first" in page1[0]
+
+    messages.navigate("down", page=5)
+    messages.navigate("down", page=5)
+    assert messages.scroll == 2
+    messages.open_history(reset_scroll=False)
+    assert messages.scroll == 2
+    messages.navigate("r", page=5)
+    assert messages.scroll == 0
+    messages.navigate("pgdn", page=5)
+    assert messages.scroll == 5
+    messages.navigate("up", page=5)
+    assert messages.scroll == 4
+    messages.navigate("M", page=5)
+    assert messages.history is None

@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from caseback import __version__, ask, config, events, restore, route, send
+from caseback import __version__, ask, config, events, messaging, restore, route, send
 from caseback.agents import registry
 from caseback.agents.base import Agent, AgentOptions, clean_prompt, plain_model_id
 from caseback.agents.io import cache_path
@@ -56,6 +56,7 @@ with tmux:
   Ctrl-\\      come back to caseback; press again to widen the list
   n / r       start a new session, or pick up a past conversation
   a / H       ask with the best provider, or hand off for a second opinion
+  m / M       message the selected session or view local message history
   R           restart the selected session in its pane (asks first)
   u           reopen sessions ended by a machine or tmux restart
 
@@ -64,10 +65,10 @@ its own (--here keeps it where it is). caseback reads the agents' local files an
 never writes to them. It runs an agent's own command when you press n, r, R, u, a
 or H, or run caseback ask; ends sessions when you confirm X, D or R, and the one
 caseback ask --wait started once it has replied (not with --keep); runs an agent's
-usage command (agy usage) while it runs (--no-usage-commands stops it); lists agy's
-models (agy models) when you pick agy in n or give route or ask a --model; and types
-into a session only for caseback send, which is off until you turn it on in config.toml.
-caseback itself sends nothing over the network.
+usage or plan command (agy usage, claude auth status) unless --no-usage-commands is
+set; lists agy's models (agy models) when you pick agy in n or give route or ask a
+--model; and types into a session only for caseback send or m, which are off until
+you turn sending on in config.toml. caseback itself sends nothing over the network.
 """
 
 
@@ -107,7 +108,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     ap.add_argument(
         "--no-usage-commands",
         action="store_true",
-        help="don't run agents' own usage-limit commands in the background",
+        help="skip usage and plan commands (agy usage, claude auth status)",
     )
     ap.add_argument(
         "--desktop",
@@ -319,7 +320,7 @@ def _routing_options(ap: argparse.ArgumentParser, *, agent_help: str) -> None:
     ap.add_argument("--json", action="store_true", help="print the result as JSON")
     ap.add_argument(
         "--no-usage-commands", action="store_true",
-        help="don't run agents' usage commands (agy usage) to read their limits",
+        help="skip usage and plan commands (agy usage, claude auth status)",
     )  # fmt: skip
 
 
@@ -408,7 +409,7 @@ def route_command(argv: Sequence[str]) -> int:
     now = time.time()
     decision = route.route(
         setup.agents,
-        gather(setup.agents, now, setup.problems),
+        gather(setup.agents, now, setup.problems, routing=setup.cfg),
         cwd=setup.cwd,
         role=args.role,
         config=setup.cfg,
@@ -501,7 +502,7 @@ def ask_command(argv: Sequence[str]) -> int:
             keep=args.keep,
             timeout=args.timeout,
             interval=args.interval,
-            load=lambda now: gather(agents, now, problems),
+            load=lambda now: gather(agents, now, problems, routing=setup.cfg),
             on_status=lambda msg: print(f"{ap.prog}: {_safe(msg)}", file=sys.stderr),
         )
     except KeyboardInterrupt:
@@ -555,7 +556,7 @@ def wait_command(argv: Sequence[str]) -> int:
     )  # fmt: skip
     ap.add_argument(
         "--no-usage-commands", action="store_true",
-        help="don't run agents' usage commands (agy usage) to read their limits",
+        help="skip usage and plan commands (agy usage, claude auth status)",
     )  # fmt: skip
     args = ap.parse_args(argv)
     args.demo = args.all = args.desktop = False
@@ -608,7 +609,16 @@ def send_command(argv: Sequence[str]) -> int:
         "key (agent:id, or the start of one); with --list, words to narrow the list",
     )  # fmt: skip
     ap.add_argument("message", nargs="*", help="the message, or - to read it from stdin")
-    ap.add_argument(
+    modes = ap.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--history", action="store_true", help="show recent confirmed messages and replies"
+    )
+    modes.add_argument(
+        "--install-skill",
+        action="store_true",
+        help="install the personal caseback-send skill for Claude, Codex and Antigravity",
+    )
+    modes.add_argument(
         "--list", action="store_true",
         help="list the running sessions, and whether a message can be sent to each now",
     )  # fmt: skip
@@ -633,9 +643,41 @@ def send_command(argv: Sequence[str]) -> int:
     )  # fmt: skip
     ap.add_argument(
         "--no-usage-commands", action="store_true",
-        help="don't run agents' usage commands (agy usage) to read their limits",
+        help="skip usage and plan commands (agy usage, claude auth status)",
     )  # fmt: skip
     args = ap.parse_args(argv)
+    if args.history or args.install_skill:
+        if (
+            args.session
+            or args.message
+            or args.wait
+            or args.queue
+            or args.dry_run
+            or args.timeout is not None
+        ):
+            ap.error("history and skill installation take no session or delivery options")
+        if args.install_skill:
+            if args.json:
+                ap.error("--install-skill takes no --json")
+            try:
+                for path in messaging.install_skill():
+                    print(_safe(str(path)))
+            except OSError as exc:
+                print(f"{ap.prog}: {_safe(str(exc))}", file=sys.stderr)
+                return 1
+        else:
+            rows = messaging.history()
+            if args.json:
+                print(dumps({"schema_version": send.SCHEMA_VERSION, "messages": rows}, indent=2))
+            elif not rows:
+                print("No saved messages. Set history = true under [send] to keep previews.")
+            else:
+                for row in rows:
+                    print(messaging.summary(row))
+                    print("  " + row["message"])
+                    if row["response"]:
+                        print("  ↳ " + row["response"])
+        return 0
     if args.timeout is not None and not (args.wait or args.queue):
         ap.error("--timeout only applies with --wait or --queue")
     cfg = config.load_config()
@@ -717,9 +759,18 @@ def _send_list(
     snap = load(time.time())
     sender = send.sender_of(snap.sessions, os.getpid(), ancestors, _sender_env_keys(agents))
     query = " ".join([args.session, *args.message]).strip()
-    rows = send.listing(snap.sessions, query, Tmux(), sender=sender)
+    rows = send.listing(snap.sessions, query, Tmux(), sender=sender, enabled=cfg.send_enabled)
     if args.json:
-        print(dumps({"schema_version": send.SCHEMA_VERSION, "sessions": rows}, indent=2))
+        print(
+            dumps(
+                {
+                    "schema_version": send.SCHEMA_VERSION,
+                    "send_enabled": cfg.send_enabled,
+                    "sessions": rows,
+                },
+                indent=2,
+            )
+        )
         return 0
     if not cfg.send_enabled:
         print(f"{prog}: sending is off until {config.config_path()} has [send] enabled = true")
@@ -778,8 +829,16 @@ def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
     home = str(Path.home())
     agents, problems = watched_agents(args, home)
 
+    routing = config.RoutingConfig() if args.demo else config.load_config()
+
     def load(now: float) -> Snapshot:
-        return gather(agents, now, problems)
+        return gather(
+            agents,
+            now,
+            problems,
+            routing=None if args.watch else routing,
+            background=not (args.once or args.json),
+        )
 
     if args.json:
         print(snapshot_json(load(time.time())))
@@ -795,8 +854,7 @@ def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
 
     painter = make_painter(args.no_color)
     animate = not (args.no_animation or os.environ.get("REDUCED_MOTION"))
-    routing = config.load_config()
-    if routing.warnings and not args.demo:  # shown with the agents' problems
+    if routing.warnings:  # shown with the agents' problems
         more = f" (and {len(routing.warnings) - 1} more)" if len(routing.warnings) > 1 else ""
         problems["config.toml"] = routing.warnings[0] + more
     if args.once:

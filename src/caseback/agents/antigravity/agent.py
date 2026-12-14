@@ -29,6 +29,7 @@ class AntigravityCLI(Agent):
     id = AGENT_ID
     name = AGENT_NAME
     chooses_model = True
+    effort_option = "--effort={effort}"
     accepts_prompt = True
     supports_read_only = True
 

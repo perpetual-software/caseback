@@ -31,6 +31,7 @@ from rich.text import Text
 
 from caseback.agents.claude.agent import MODEL_ALIASES
 from caseback.collect import gather
+from caseback.config import ProviderConfig, RoutingConfig
 from caseback.demo import (
     AGENT_ID,
     AGENT_NAME,
@@ -181,6 +182,8 @@ def come_back(scene: Scene, view: LiveView) -> None:
 
 
 def start_billing(scene: Scene, view: LiveView) -> None:
+    assert view.start_with
+    assert view.start_with.agent == AGENT_ID
     view.start_with = None  # tmux would start it beside caseback; here the scene does
     view.away = "you"
     _put_beside(view, BILLING_PID)
@@ -233,6 +236,11 @@ SCRIPT: list[tuple[str | Action, str | None, int]] = [
     ("n", "n · start a session: browse folders from where caseback started", 12),
     ("b", "type to narrow the folders", 2),
     ("i", "type to narrow the folders", 8),
+    ("\r", "⏎ · choose Auto or a specific provider", 9),
+    ("\r", "Auto · compare plans, preferred models and usage before starting", 17),
+    ("\t", "Tab · change the role, or use ↑↓ to override the pick", 12),
+    ("\x1b", "Esc · back to manual selection", 4),
+    ("down", "↓ · choose Claude Code", 5),
     ("\r", "⏎ · then pick a model, or keep the agent's default", 8),
     *[(k, "type to narrow the models", 2) for k in "son"],
     ("", "type to narrow the models", 6),
@@ -242,6 +250,10 @@ SCRIPT: list[tuple[str | Action, str | None, int]] = [
     ("\r", "⏎ · it starts beside caseback", 1),
     (start_billing, "⏎ · it starts beside caseback", 24),
     (back_to("Write the v2 upgrade guide"), "Ctrl-\\ · back, and select a finished session", 8),
+    ("m", "m · message this session directly", 6),
+    *[(k, "m · ask a session that already has the context", 1) for k in "Check the upgrade steps"],
+    ("", "Enter sends to this session, Esc cancels", 12),
+    ("\x1b", "Esc · cancel the message", 4),
     ("H", "H · a second opinion from another provider: the one with most usage left", 20),
     ("\r", "⏎ · it starts beside caseback, read-only", 1),
     (start_review, "⏎ · it starts beside caseback, read-only", 26),
@@ -284,12 +296,20 @@ class _Starter:
     name as Claude Code does."""
 
     id, name, env = "demo", "Claude Code (demo)", ()
-    chooses_model = names_sessions = True
+    chooses_model = names_sessions = accepts_prompt = True
 
     def start_command(self, cwd: str) -> list[str]:
         return ["claude"]
 
-    def start_with(self, cwd: str, *, model: str = "", name: str = "") -> list[str]:
+    def start_with(
+        self,
+        cwd: str,
+        *,
+        model: str = "",
+        name: str = "",
+        prompt: str = "",
+        read_only: bool = False,
+    ) -> list[str]:
         return ["claude"]
 
     def models(self) -> list[ModelOption]:
@@ -301,9 +321,10 @@ class _Starter:
 
 class _Reviewer:
     """One of the demo's other agents, which `H` can route to: it takes a prompt and starts
-    read-only (never run). `n` doesn't offer it, so the folder picker stays as it was."""
+    read-only (never run)."""
 
-    chooses_model = names_sessions = False
+    chooses_model = True
+    names_sessions = False
     accepts_prompt = supports_read_only = True
     env = ()
 
@@ -311,8 +332,8 @@ class _Reviewer:
         self.id, self.name = agent_id, name
         self.command, self.read_only = command, read_only
 
-    def start_command(self, cwd: str) -> None:
-        return None
+    def start_command(self, cwd: str) -> list[str]:
+        return self.command[:1]
 
     def start_with(
         self,
@@ -428,8 +449,21 @@ def frames(tree: Path) -> list[str]:
         context_window=0,
         tmux=_Tmux(),
         launcher=Launcher([_Starter(), *REVIEWERS], home=str(tree), here=str(tree / "src")),  # type: ignore[list-item]
+        routing_config=RoutingConfig(
+            send_enabled=True,
+            providers={
+                AGENT_ID: ProviderConfig(model="sonnet"),
+                PEER_ID: ProviderConfig(model="gemini-3.1-pro"),
+                CODEX_ID: ProviderConfig(model="gpt-6.2-sol"),
+            },
+        ),
         close=close,
     )
+    # The recording has simulated panes. Never probe a real terminal or deliver.
+    view.messages.readiness = lambda snap, target, tmux: (  # type: ignore[method-assign]
+        "" if target.status is Status.IDLE else "busy"
+    )
+    view.messages.submit = lambda *args: None  # type: ignore[method-assign]
     out, tick = [], 0
     view.refresh(now)
 
@@ -536,9 +570,11 @@ def main() -> int:
                 f"img{{display:block}}</style>{tags}"
             )
             png = work / f"batch{start}.png"
+            # A previous Chrome process can hold its profile lock briefly after exit.
+            profile = work / f"profile{start}"
             subprocess.run(
                 [CHROME, "--headless", "--disable-gpu", "--hide-scrollbars",
-                 "--force-device-scale-factor=1", f"--user-data-dir={work / 'profile'}",
+                 "--force-device-scale-factor=1", f"--user-data-dir={profile}",
                  f"--window-size={w},{h * len(batch)}", "--allow-file-access-from-files",
                  f"--screenshot={png}", f"file://{page}"],
                 check=True, capture_output=True,

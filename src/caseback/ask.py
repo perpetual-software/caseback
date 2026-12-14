@@ -133,7 +133,8 @@ def ask(
     if tree:
         cwd = str(tree.cwd)
 
-    loader = load or (lambda now: gather(agents, now))
+    routing = cfg or config.load_config()
+    loader = load or (lambda now: gather(agents, now, routing=routing))
     now = time.time()
     snap = loader(now)
     decision = route.route(
@@ -141,7 +142,7 @@ def ask(
         snap,
         cwd=cwd,
         role=role,
-        config=cfg or config.load_config(),
+        config=routing,
         exclude_agents=exclude_agents,
         prefer_agent=prefer_agent,
         prefer_model=prefer_model,

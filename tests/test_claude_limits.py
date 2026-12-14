@@ -87,3 +87,97 @@ def test_statusline_respects_no_color_and_sanitizes_model(
     assert "\x1b[" not in out
     assert "\x07" not in out
     assert out.startswith("Opus[31m 5.5 · ctx 38% · 5h 12%")
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        (
+            '{"loggedIn":true,"subscriptionType":"team","planTier":"other","email":"private"}',
+            "Team",
+        ),
+        ('{"loggedIn":true,"subscriptionType":"max"}', "Max"),
+        ('{"loggedIn":false,"subscriptionType":"team"}', ""),
+        ('{"loggedIn":true,"subscriptionType":"private"}', ""),
+        ('{"loggedIn":true,"subscriptionType":{}}', ""),
+        ("[]", ""),
+        ("broken", ""),
+    ],
+)
+def test_only_recognised_claude_plan_labels_survive(
+    monkeypatch: pytest.MonkeyPatch, payload: str, expected: str
+) -> None:
+    import subprocess
+
+    def status(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        assert command == ["claude", "auth", "status", "--json"]
+        assert kwargs["timeout"] == 3
+        return subprocess.CompletedProcess(command, 0, payload.encode())
+
+    monkeypatch.setattr(subprocess, "run", status)
+    assert limits.read_plan() == expected
+
+
+def test_claude_plan_lookup_is_optional_and_cached(
+    monkeypatch: pytest.MonkeyPatch, isolated_cache: Path
+) -> None:
+    from caseback.agents.base import AgentOptions
+    from caseback.collect import gather
+    from caseback.config import ProviderConfig, RoutingConfig
+
+    calls = []
+
+    def read_plan() -> str:
+        calls.append(True)
+        return "Team"
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(isolated_cache / "test-claude"))
+    monkeypatch.setattr(limits, "read_plan", read_plan)
+    agent = ClaudeCode()
+    cfg = RoutingConfig()
+    assert not gather([agent], NOW, routing=cfg).limits
+    limits.save(limits.raw_windows(PAYLOAD), now=NOW)
+    disabled = ClaudeCode(AgentOptions(usage_commands=False))
+    assert gather([disabled], NOW, routing=cfg).limits[0].plan == ""
+    manual = RoutingConfig(providers={"claude": ProviderConfig(plan="Team Premium")})
+    assert gather([agent], NOW, routing=manual).limits[0].plan == "Team Premium"
+    assert not calls
+    assert gather([agent], NOW, routing=cfg).limits[0].plan == "Team"
+    assert gather([agent], NOW + 1, routing=cfg).limits[0].plan == "Team"
+    assert calls == [True]
+
+
+def test_claude_plan_timeout_is_nonfatal(monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    def timeout(*args: object, **kwargs: object) -> None:
+        raise subprocess.TimeoutExpired("claude", 3)
+
+    monkeypatch.setattr(subprocess, "run", timeout)
+    assert limits.read_plan() == ""
+
+
+def test_live_plan_lookup_does_not_block_or_start_twice(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    started, release = threading.Event(), threading.Event()
+    calls = []
+
+    def lookup() -> str:
+        calls.append(True)
+        started.set()
+        release.wait(timeout=3)
+        return "Team"
+
+    monkeypatch.setattr(limits, "read_plan", lookup)
+    reader = limits.PlanReader()
+    try:
+        assert reader.get(background=True) == ""
+        assert started.wait(timeout=2)
+        assert reader.get(background=True) == ""
+    finally:
+        release.set()
+    assert reader._thread is not None
+    reader._thread.join(timeout=2)
+    assert reader.get(background=True) == "Team"
+    assert calls == [True]

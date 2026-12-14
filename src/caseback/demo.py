@@ -295,6 +295,7 @@ def plan_limits(started: float) -> UsageLimits:
     return UsageLimits(
         agent=AGENT_ID,
         agent_name=AGENT_NAME,
+        plan="Team",
         captured_at=started - 20,
         windows=(
             LimitWindow("5h", 34.0, started + 2 * 3600 + 41 * 60),
@@ -307,6 +308,7 @@ def peer_limits(started: float) -> UsageLimits:
     return UsageLimits(
         agent=PEER_ID,
         agent_name=PEER_NAME,
+        plan="AI Pro",
         captured_at=started - 45,
         windows=(
             LimitWindow("5h", 18.0, started + 4 * 3600 + 12 * 60),
@@ -319,6 +321,7 @@ def codex_limits(started: float) -> UsageLimits:
     return UsageLimits(
         agent=CODEX_ID,
         agent_name=CODEX_NAME,
+        plan="Plus",
         captured_at=started - 75,
         windows=(
             LimitWindow("5h", 12.0, started + 3 * 3600 + 26 * 60),

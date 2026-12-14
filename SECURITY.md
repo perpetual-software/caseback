@@ -27,7 +27,8 @@ of the machine can see it with `ps`. We treat these as security bugs:
 - caseback changing anything in an agent's folder, including by opening its SQLite
   databases in place (it reads Antigravity CLI's from a private copy), or leaving such a
   copy behind;
-- caseback making any network request (agents' own commands, such as `agy usage`, which
+- caseback making any network request (agents' own commands, such as `agy usage` and
+  `claude auth status`, which
   caseback runs unless you pass `--no-usage-commands`, and `agy models` when you start an
   agy session or give `route` or `ask` a `--model`, are the agent's own requests);
 - text from a transcript reaching the terminal as an escape sequence;
@@ -36,10 +37,14 @@ of the machine can see it with `ps`. We treat these as security bugs:
   anywhere other than `~/.cache/caseback/live/` and `~/.cache/caseback/ask/` (a prompt too
   long to give tmux in one line, readable only by you, deleted by the session's shell once
   read, and any left unread deleted, once over an hour old, the next time one is written),
-  `caseback send` writing anything but empty locks in `~/.cache/caseback/send/`,
+  messaging writing anything except empty locks and opt-in private history in
+  `~/.cache/caseback/send/` (the dashboard uses the same files),
   or anything writing `~/.config/caseback/config.toml`;
-- caseback running any command other than an adapter's own start, resume, restart, usage
-  or model-list command (such as `agy usage --json` or `agy models`), the system tools the
+- installing a skill without `caseback send --install-skill`, overwriting an existing
+  skill, or writing outside the two documented personal skill locations during install.
+- caseback running any command other than an adapter's own start, resume, restart, usage,
+  plan lookup or model-list command (such as `agy usage --json`, `claude auth status --json`
+  or `agy models`), the system tools the
   README lists (`ps`, `lsof`, `open` or `xdg-open`, `git`, `tmux`, and `cat`, `printf` and
   `rm` in a session's shell, for a staged prompt), git running anything
   git settings add (an external diff tool, text conversion, a file-system monitor, a
@@ -51,7 +56,7 @@ of the machine can see it with `ps`. We treat these as security bugs:
   Worktrees share repository metadata and do not sandbox the agent itself.
 - caseback taking a lock an agent uses to mark a running conversation (Codex CLI's
   `thread-writer-locks`, Antigravity CLI's `presence`), which it may only see is held;
-- caseback typing into a session other than for `caseback send`; `send` typing anything
+- caseback typing into a session outside `caseback send` or the `m` composer, typing anything
   while it's off (until config.toml has `[send] enabled = true`), into a session that
   isn't waiting for its next prompt (one at work, waiting on you, or with no conversation
   yet), into a pane where the session isn't the foreground program, into the session it

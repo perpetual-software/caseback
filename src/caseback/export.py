@@ -96,6 +96,7 @@ def snapshot_dict(snap: Snapshot) -> dict[str, Any]:
             {
                 "agent": lim.agent,
                 "captured_at": lim.captured_at,
+                "plan": lim.plan or None,
                 "windows": [
                     {"label": w.label, "used_percent": w.used_percent, "resets_at": w.resets_at}
                     for w in lim.windows
