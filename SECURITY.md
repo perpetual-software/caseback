@@ -37,6 +37,8 @@ of the machine can see it with `ps`. We treat these as security bugs:
   anywhere other than `~/.cache/caseback/live/` and `~/.cache/caseback/ask/` (a prompt too
   long to give tmux in one line, readable only by you, deleted by the session's shell once
   read, and any left unread deleted, once over an hour old, the next time one is written),
+  opt-in usage history writing outside `~/.cache/caseback/usage/` or storing prompts,
+  replies, raw project paths or raw session IDs,
   messaging writing anything except empty locks and opt-in private history in
   `~/.cache/caseback/send/` (the dashboard uses the same files),
   or anything writing `~/.config/caseback/config.toml`;

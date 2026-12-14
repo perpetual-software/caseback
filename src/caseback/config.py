@@ -89,6 +89,19 @@ class ProviderConfig:
 
 
 @dataclass(frozen=True)
+class Project:
+    allow: tuple[str, ...] | None = None
+    prefer: str = ""
+    strategy: str = ""
+
+    def allows(self, agent: str) -> bool:
+        return self.allow is None or agent in self.allow
+
+
+STRATEGIES = ("balanced", "quality", "economy", "reset")
+
+
+@dataclass(frozen=True)
 class RoutingConfig:
     high_usage_percent: float = 80.0
     show_warm_session: bool = True
@@ -101,6 +114,22 @@ class RoutingConfig:
     warnings: tuple[str, ...] = ()
 
     providers: dict[str, ProviderConfig] = field(default_factory=dict)
+
+    strategy: str = "balanced"
+    learn: bool = False
+    projects: dict[Path, Project] = field(default_factory=dict)
+
+    def project(self, cwd: str) -> Project:
+        """Closest configured folder wins. Resolve symlinks before matching."""
+        if self.projects:
+            try:
+                here = Path(cwd).resolve()
+            except (OSError, RuntimeError, ValueError):
+                return Project(allow=())
+            for folder in (here, *here.parents):
+                if folder in self.projects:
+                    return self.projects[folder]
+        return Project()
 
     def provider(self, agent: str) -> ProviderConfig:
         return self.providers.get(agent, ProviderConfig())
@@ -118,7 +147,9 @@ def config_path() -> Path:
     return Path(base) / "caseback" / "config.toml"
 
 
-ROUTING_KEYS = frozenset({"high_usage_percent", "show_warm_session", "default_order"})
+ROUTING_KEYS = frozenset(
+    {"high_usage_percent", "show_warm_session", "default_order", "strategy", "learn"}
+)
 ROLE_KEYS = frozenset({"candidates", "read_only"})
 SEND_KEYS = frozenset({"enabled", "history"})
 
@@ -140,9 +171,9 @@ def load_config(path: Path | None = None) -> RoutingConfig:
 
     warnings: list[str] = [
         f"unknown table or key {key!r} (expected [routing], [providers.<id>], "
-        "[roles.<name>] and [send])"
+        "[projects.<path>], [roles.<name>] and [send])"
         for key in raw
-        if key not in ("routing", "roles", "send", "providers")
+        if key not in ("routing", "roles", "send", "providers", "projects")
     ]
     routing = raw.get("routing", {})
     if not isinstance(routing, dict):
@@ -198,9 +229,20 @@ def load_config(path: Path | None = None) -> RoutingConfig:
         if parsed is not None:
             roles[name] = parsed
 
+    strategy = routing.get("strategy", "balanced")
+    if strategy not in STRATEGIES:
+        warnings.append(f"[routing] strategy should be one of {', '.join(STRATEGIES)}")
+        strategy = "balanced"
+    learn = routing.get("learn", False)
+    if not isinstance(learn, bool):
+        warnings.append("[routing] learn should be true or false")
+        learn = False
     enabled, history = _send_options(raw.get("send", {}), warnings)
     return RoutingConfig(
         high_usage_percent=high_usage,
+        strategy=strategy,
+        learn=learn,
+        projects=_projects(raw.get("projects", {}), warnings),
         show_warm_session=show_warm_session,
         default_order=default_order,
         roles=roles,
@@ -330,3 +372,43 @@ def _candidate(item: object) -> RoleCandidate | None:
     if model and not plain_model_id(model):
         return None
     return RoleCandidate(agent, model)
+
+
+def _projects(raw: object, warnings: list[str]) -> dict[Path, Project]:
+    if not isinstance(raw, dict):
+        warnings.append("projects should be tables keyed by absolute folder")
+        return {}
+    result = {}
+    for name, entry in raw.items():
+        where = f"[projects.{name!r}]"
+        try:
+            path = Path(name).expanduser()
+            if not path.is_absolute() or not isinstance(entry, dict):
+                raise ValueError
+            path = path.resolve()
+        except (OSError, ValueError, RuntimeError):
+            warnings.append(f"{where} needs an absolute path or ~/folder and a table")
+            continue
+        for key in entry.keys() - {"allow", "prefer", "strategy"}:
+            warnings.append(f"{where}: unknown key {key!r}")
+        allowed = None
+        if "allow" in entry:
+            value = entry["allow"]
+            if isinstance(value, list):
+                allowed = _agent_ids(value, where, warnings)
+            else:
+                warnings.append(f"{where} allow should be a list, blocking all providers")
+                allowed = ()
+        prefer = entry.get("prefer", "")
+        if not isinstance(prefer, str) or (prefer and not AGENT_ID.fullmatch(prefer)):
+            warnings.append(f"{where} prefer should be an agent id")
+            prefer = ""
+        elif prefer and allowed is not None and prefer not in allowed:
+            warnings.append(f"{where} prefer {prefer!r} is excluded by allow, ignoring prefer")
+            prefer = ""
+        strategy = entry.get("strategy", "")
+        if (strategy and strategy not in STRATEGIES) or not isinstance(strategy, str):
+            warnings.append(f"{where} unknown strategy")
+            strategy = ""
+        result[path] = Project(allowed, prefer, strategy)
+    return result

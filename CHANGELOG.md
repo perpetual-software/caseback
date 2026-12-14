@@ -6,6 +6,18 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-14
+
+### Added
+
+- Press `Ctrl-T` in Auto, `a` or `H` to cycle through Balanced, Quality, Economy
+  and Reset. Use `--strategy` with `route` and `ask` for the same choices.
+- Set allowed and preferred providers and a strategy per folder in `config.toml`.
+- Opt into local learning with `[routing]` and `learn = true`. Auto estimates
+  remaining turns from observed usage and offers repeated choices with `Ctrl-Y`.
+- Press `U` for 7 or 30 days of usage trends, or run `caseback usage`.
+  `caseback usage --clear` deletes the history.
+
 ## [0.13.0] - 2026-12-14
 
 ### Added
@@ -497,7 +509,8 @@ First release.
 - `--once` and `--json` snapshots, and a `--demo` mode with made-up sessions.
 - Keyboard navigation, a details view, and opening a session's folder.
 
-[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/perpetual-software/caseback/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/perpetual-software/caseback/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/perpetual-software/caseback/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/perpetual-software/caseback/compare/v0.10.0...v0.11.0

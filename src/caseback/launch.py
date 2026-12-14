@@ -12,6 +12,7 @@ from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from caseback import learning
 from caseback.agents.base import Agent, plain_model_id
 from caseback.ui.text import clean, duration, short_home
 from caseback.worktrees import Worktree
@@ -36,6 +37,7 @@ class Choice:
     parent: str = ""  # parent session key, for cross-provider handoffs (H)
     role: str = ""  # routing role tag, for tmux pane metadata
     worktree: Worktree | None = None
+    launch: learning.Launch | None = None
     auto: bool = False  # open the routing preview in this folder
 
 

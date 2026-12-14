@@ -55,11 +55,16 @@ def test_readme_links_work_on_pypi() -> None:
 def test_the_readmes_config_examples_are_read_without_complaint(tmp_path: Path) -> None:
     from caseback.config import load_config
 
-    routing, sending = re.findall(r"```toml\n(.*?)```", README.read_text(), re.S)
+    routing, projects, sending = re.findall(r"```toml\n(.*?)```", README.read_text(), re.S)
     path = tmp_path / "config.toml"
-    path.write_text(routing)
+    path.write_text(routing + "\n" + projects)
     config = load_config(path)
     assert config.warnings == ()
+    assert not config.learn
+    project = config.project(str(Path.home() / "Code/work/repo"))
+    assert project.allow == ("claude", "codex")
+    assert project.prefer == "claude"
+    assert project.strategy == "quality"
     assert config.roles["review"].read_only
     assert [c.agent for c in config.roles["review"].candidates] == ["codex", "claude"]
     assert not config.send_enabled

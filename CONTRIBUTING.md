@@ -64,8 +64,12 @@ src/caseback/
   events.py          the changes --watch and wait report (started, needs-you, done, ...)
   restore.py         the sessions a restart ended, for u
   gitdiff.py         what a session's folder hasn't committed, for its details
-  config.py          reads ~/.config/caseback/config.toml (routing and roles)
-  route.py           picks a provider and model for a task: route, ask, a and H
+  config.py          reads routing, project, provider, role and messaging settings
+  route.py           picks a provider and model for Auto, route, ask, a and H
+  learning.py        observes usage changes and keeps opt-in local history
+  usage.py           summarises usage history for U and caseback usage
+  send.py            delivers a message to a running session and checks for a reply
+  messaging.py       handles optional message history and skill installation
   ask.py             caseback ask --wait: finds the session it started, waits, reads its reply
   worktrees.py       planning and creating Git worktrees for ask and a
   launch.py          what n and r offer: folders, agents, models, names and past conversations
@@ -73,6 +77,7 @@ src/caseback/
   ui/theme.py        colours and symbols
   ui/view.py         cards and header; pure functions of a Snapshot
   ui/live.py         the interactive loop: keys, the picker, jumping and starting
+  ui/messages.py     the message composer, delivery worker and history view
   ui/tmux.py         everything caseback asks tmux to do
   demo.py            a made-up agent for --demo, the screenshot and tests
   cli.py             command line
@@ -111,15 +116,22 @@ A few rules keep it maintainable:
 
 ## Releases
 
-Maintainers release by bumping `__version__` in `src/caseback/__init__.py`, moving the
-changelog entries under the new version, and pushing a `vX.Y.Z` tag. The Release workflow
-then:
+1. Bump `__version__` in `src/caseback/__init__.py`. Move the changelog entries
+   under `## [X.Y.Z] - YYYY-MM-DD` and update both comparison links.
+2. Refresh the demo assets above if needed. Check the README, run the local checks
+   and open a release PR. Verify the package builds and installs in a clean environment.
+3. Squash-merge after CI passes. Verify the merged commit on `main` and its checks,
+   then tag that commit `vX.Y.Z` and push only that tag.
 
-1. builds the package and checks the tag matches the version;
-2. waits for a maintainer to approve the `pypi` environment;
-3. publishes to PyPI with Trusted Publishing (no stored token) and signed PEP 740
-   attestations;
-4. creates the GitHub release, with that version's changelog as its notes.
+The Release workflow runs three jobs.
+
+1. **Build** checks the tag matches the version and builds the wheel and source distribution.
+2. **Publish to PyPI** waits for approval of the `pypi` environment and publishes with
+   Trusted Publishing and signed PEP 740 attestations.
+3. **GitHub release** attaches the same files and uses that version's changelog as its notes.
+
+Verify the release notes, tag target and file hashes on GitHub and PyPI. When the
+social card changes, upload `docs/social/card.png` in the repository's social preview settings.
 
 Releases are immutable: once published, a release's files and tag can't be changed, and
 `v*` tags can't be moved or deleted, even by admins. If a tag or release is wrong, fix it

@@ -29,12 +29,13 @@ import threading
 import time
 import tty
 from collections.abc import Callable, Collection, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import FrameType
 from typing import Any
 
-from caseback import config, gitdiff, restore, route, worktrees
+from caseback import config, gitdiff, learning, restore, route, usage, worktrees
 from caseback.agents.base import MAX_PROMPT_BYTES, clean_prompt, prompt_too_large
 from caseback.agents.io import lock_file, read_json, write_json_atomic
 from caseback.agents.process import memory, pid_alive
@@ -61,7 +62,7 @@ HELP_NAME = "type a name, or leave it empty   ⏎ start   esc back"
 HELP_FOLDERS = "⏎ start in it   → open   ← up   type to filter   ^R recent folders   esc cancel"
 HELP_RECENT = "⏎ start in it   → open   type to filter   ^R browse folders   esc cancel"
 HELP_FILTER = "type to filter sessions   ⏎ keep   esc clear"
-HELP_ASK = "⏎ start   Tab role   ↑↓/^N^P provider   esc cancel"
+HELP_ASK = "⏎ start   Tab role   Ctrl-T strategy   ↑↓/^N^P provider   esc cancel"
 FRAME_SECONDS = 0.25  # spinner rate; also poll granularity
 HOLD_SECONDS = 20  # after a key press, the cards keep their order this long
 KEYS = {
@@ -98,6 +99,8 @@ HELP_ROWS: tuple[tuple[str, str], ...] = (
     ("n / r", "new session (folder, agent, model, name), or resume one (tmux)"),
     ("a / H", "ask with best provider, or second opinion on selected (tmux)"),
     ("m / M", "message the selected session / recent messages and replies"),
+    ("U", "usage trends, estimates and Auto choices"),
+    ("Ctrl-T", "cycle strategy in Auto, a or H"),
     ("Ctrl-G in a", "switch between this folder and a new Git worktree"),
     ("→ ← in n", "open a folder, or go up; Ctrl-R for recent folders"),
     ("c", "toggle compact 3-line cards"),
@@ -244,6 +247,9 @@ class AskBox:
     worktree: bool = False
     recipient: Session | None = None
     back: Picker | None = None  # Auto returns to the provider list on Escape
+    strategy: str = ""
+    suggested: tuple[str, str] | None = None
+    project: str = ""
     preview: tuple[str, str] | None = None  # provider and model last shown
 
     def choice_index(self, options: list[route.RouteCandidate]) -> int:
@@ -322,12 +328,18 @@ class LiveView:
         only_agents: Collection[str] | None = None,  # set by -a: preserve other agents' cache
         git: bool = False,  # read open sessions' uncommitted changes with git
         routing_config: config.RoutingConfig | None = None,
+        usage_report: Callable[[float, int], usage.Report] | None = None,
     ) -> None:
         self.load = load
         self.marks = marks
         self.running_file, self.reopen = running, reopen
         self.only_agents = frozenset(only_agents) if only_agents is not None else None
         self.routing_config = routing_config or config.RoutingConfig()
+        self.observer = learning.Observer() if self.routing_config.learn else None
+        self._usage_worker: ThreadPoolExecutor | None = None
+        self.usage_report = usage_report or (usage.report if self.observer else None)
+        self.usage: usage.Report | None = None
+        self.usage_scroll = 0
         self.git = gitdiff.Watcher() if git else None
         self.saved = restore.load(running)  # the sessions last seen running, and any lost
         self._lost_checked = False
@@ -414,6 +426,8 @@ class LiveView:
 
     def _start_async_refresh(self, now: float) -> None:
         """Fetch the next snapshot on a worker thread so slow adapters never stall keys."""
+        if self.observer and not self._usage_worker:
+            self._usage_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="usage")
         if self._fetch_thread is not None and self._fetch_thread.is_alive():
             return
 
@@ -431,6 +445,9 @@ class LiveView:
         copy of an agent's database behind."""
         if self._fetch_thread is not None:
             self._fetch_thread.join(timeout)
+        if self._usage_worker:
+            self._usage_worker.shutdown()
+            self._usage_worker = None
 
     def _consume_async_refresh(self) -> bool:
         with self._fetch_lock:
@@ -467,6 +484,13 @@ class LiveView:
         if self.tmux:
             self.tmux.refresh(self.sessions)
             viewed = self.tmux.viewed
+        if self.observer:
+            tags = dict(self.tmux.launches) if self.tmux else {}
+            if self._usage_worker:
+                # Keep snapshots ordered and SQLite commits off the keyboard loop.
+                self._usage_worker.submit(self.observer.observe, snap, tags)
+            else:
+                self.observer.observe(snap, tags)
         status = {s.key: s.status for s in self.sessions}
         before = self._last_status
         resets = self._limit_resets(snap) if self.bell else []
@@ -1049,6 +1073,18 @@ class LiveView:
         elif self.show_help:
             if key in ("?", "\x1b", "q", "Q", "\n", "\r", " ", "\x03"):
                 self.show_help = False
+        elif self.usage is not None:
+            if key in ("U", "q", "Q", "\x03", "\x1b"):
+                self.usage = None
+            elif key in ("r", "\t") and self.usage_report:
+                days = self.usage.days if key == "r" else (7 if self.usage.days == 30 else 30)
+                self.usage = self.usage_report(time.time(), days)
+                self.usage_scroll = 0
+            else:
+                step = {"up": -1, "down": 1, "j": 1, "k": -1, "pgdn": page, "pgup": -page}.get(
+                    key, 0
+                )
+                self.usage_scroll = max(0, self.usage_scroll + step)
         elif self.messages.history is not None:
             self.messages.navigate(key, page)
         elif self.filtering:
@@ -1072,6 +1108,13 @@ class LiveView:
             self.filtering = True
         elif key in ("n", "r"):
             self.open_picker(key)
+        elif key == "U":
+            self.usage = (
+                self.usage_report(time.time(), 30)
+                if self.usage_report
+                else usage.Report(30, error=usage.DISABLED)
+            )
+            self.usage_scroll = 0
         elif key == "M":
             if self.launcher is None:
                 self.say("message history is unavailable here")
@@ -1268,6 +1311,21 @@ class LiveView:
             parent=session.key,
         )
 
+    def _suggestion(
+        self, box: AskBox, options: list[route.RouteCandidate]
+    ) -> tuple[str, str] | None:
+        if self.observer and options:
+            if not box.project:
+                box.project = learning.project_id(box.cwd)
+            pair = self.observer.history.suggestion(box.project, box.role)
+            if (
+                pair
+                and (pair[0] != options[0].agent or (pair[1] and pair[1] != options[0].model))
+                and any(c.agent == pair[0] for c in options)
+            ):
+                return pair
+        return None
+
     def _route_for(
         self, box: AskBox, *, prompt: str | None = None, cwd: str = ""
     ) -> route.RouteDecision:
@@ -1278,6 +1336,11 @@ class LiveView:
             cwd=cwd or box.cwd,
             role=box.role,
             config=self.routing_config,
+            strategy=box.strategy,
+            source=box.cwd,
+            prefer_agent=box.suggested[0] if box.suggested else "",
+            prefer_model=box.suggested[1] if box.suggested else "",
+            history=self.observer.history if self.observer else None,
             exclude_agents=box.exclude_agents,
             prompt="x" if prompt is None else prompt,  # preview filters to prompt-capable agents
             now=time.time(),
@@ -1322,6 +1385,16 @@ class LiveView:
             command=chosen.command,
             env=chosen.env,
             agent=chosen.agent,
+            launch=learning.Launch(
+                learning.project_id(box.cwd),
+                box.role,
+                chosen.agent,
+                chosen.model,
+                chosen.effort,
+                "override" if index or box.suggested else "auto",
+            )
+            if self.observer
+            else None,
             parent=box.parent,
             role=box.role,
         )
@@ -1343,14 +1416,24 @@ class LiveView:
         if key == "\x07" and not box.parent:  # Ctrl-G in a, never in H
             box.worktree = not box.worktree
             return
+        if key == "\x14":  # Ctrl-T
+            modes = config.STRATEGIES
+            current = self._route_for(box).strategy
+            box.strategy = modes[(modes.index(current) + 1) % len(modes)]
+            box.suggested = box.override = box.preview = None
+            return
         if key == "\t":
+            box.suggested = None
             box.role_index = (box.role_index + 1) % max(len(box.roles), 1)
             box.override = None
             box.preview = None
             return
         decision = self._route_for(box)
         options = ([decision.selected] if decision.selected else []) + list(decision.alternatives)
-        if key in ("down", "\x0e", "up", "\x10"):
+        if key == "\x19":  # Ctrl-Y
+            box.suggested = None if box.suggested else self._suggestion(box, options)
+            box.override = box.preview = None
+        elif key in ("down", "\x0e", "up", "\x10"):
             if options:
                 step = 1 if key in ("down", "\x0e") else -1
                 idx = box.choice_index(options)
@@ -1395,7 +1478,8 @@ class LiveView:
 
     def _start_options(self, folder: Choice) -> list[Choice]:
         assert self.launcher is not None
-        manual = self.launcher.agents_in(folder)
+        project = self.routing_config.project(folder.cwd)
+        manual = [c for c in self.launcher.agents_in(folder) if project.allows(c.agent)]
         available = {c.agent for c in manual}
         if any(
             a.id in available and getattr(a, "accepts_prompt", False) for a in self.launcher.agents
@@ -1421,6 +1505,13 @@ class LiveView:
                 return
             chosen = shown[min(picker.index, len(shown) - 1)]
             following = picker.then(chosen) if picker.then else []
+            if (
+                picker.then
+                and not following
+                and not self.routing_config.project(chosen.cwd).allows(chosen.agent)
+            ):
+                self.say("no available provider for this folder")
+                return
             if len(following) > 1:  # several agents could start here: which one?
                 home = self.launcher.home if self.launcher else str(Path.home())
                 where = short_home(chosen.cwd, home)
@@ -1473,6 +1564,18 @@ class LiveView:
         if ready is None:
             self.say("its agent couldn't start it as asked")
             return
+        if ready.fresh and self.observer:
+            ready = replace(
+                ready,
+                launch=learning.Launch(
+                    learning.project_id(ready.cwd),
+                    "default",
+                    ready.agent,
+                    ready.model or "",
+                    "",
+                    "manual",
+                ),
+            )
         self.start_with = ready
 
     def _browse_key(self, picker: Picker, key: str, shown: list[Choice]) -> bool:
@@ -1549,6 +1652,29 @@ class LiveView:
         visible = frame.body[self.scroll : self.scroll + view]
         if self.show_help:
             visible = self.help_lines(cols, view)
+        elif self.usage is not None:
+            report = self.usage.lines(self.snapshot)
+            if self.observer and self.observer.history.error:
+                report.insert(1, self.observer.history.error)
+            self.usage_scroll = min(self.usage_scroll, max(len(report) - view, 0))
+            visible = [
+                " "
+                + self.painter.fit(
+                    [
+                        (
+                            line,
+                            t.bold(t.ACCENT)
+                            if i == 0
+                            else t.TEXT
+                            if line.startswith(" ")
+                            else t.bold(t.OK),
+                        )
+                    ],
+                    cols - 2,
+                )
+                for i, line in enumerate(report)
+                if self.usage_scroll <= i < self.usage_scroll + view
+            ]
         elif self.messages.history is not None:
             visible = self.messages.history_lines(self.painter, cols, view)
         elif self.ask_box is not None:
@@ -1613,7 +1739,9 @@ class LiveView:
         options = ([decision.selected] if decision.selected else []) + list(decision.alternatives)
         idx = box.choice_index(options)
         box.preview = (options[idx].agent, options[idx].model) if options and idx >= 0 else None
-        role_note = f"[{box.role}" + (" · read-only]" if decision.read_only else "]")
+        role_note = f"[{box.role} · {decision.strategy}" + (
+            " · read-only]" if decision.read_only else "]"
+        )
         title: list[Seg] = [(box.title, t.bold(t.TEXT)), ("  " + role_note, t.ACCENT)]
         prompt_line: list[Seg] = [
             ("❯ ", t.bold(t.ACCENT)),
@@ -1623,7 +1751,7 @@ class LiveView:
             prompt_line.append((" Optional task · leave blank for an interactive session", t.MUTED))
         lines = [
             "",
-            " " + p.fit(title, cols - 2),
+            " " + p.fit(title, cols - 2, flex=0),
             "",
             " " + p.fit(prompt_line, cols - 2),
             "",
@@ -1666,6 +1794,18 @@ class LiveView:
                 )
         else:
             lines.append(" " + p.fit([("⚠ ", t.WARN), (decision.reason, t.WARN)], cols - 2))
+        if box.suggested:
+            lines.append(" " + p.fit([("Ctrl-Y  undo suggested choice", t.ACCENT)], cols - 2))
+        elif pair := self._suggestion(box, options):
+            provider = next(c.agent_name for c in options if c.agent == pair[0])
+            label = f"{provider} ({pair[1]})" if pair[1] else provider
+            lines.append(
+                " "
+                + p.fit(
+                    [(f"Ctrl-Y  try {label} · your usual pick here for {box.role}", t.ACCENT)],
+                    cols - 2,
+                )
+            )
         warm = None if box.worktree else decision.warm_session
         if warm is not None and warm.activity is not None:
             left = duration(max(warm.activity.cache_expires_at - time.time(), 0))
@@ -1780,6 +1920,8 @@ class LiveView:
                 help_line = "⏎ send   Ctrl-U clear   esc cancel"
             elif self.ask_box.back:
                 help_line = HELP_ASK.replace("esc cancel", "esc back")
+        elif self.usage is not None:
+            help_line, where = "Tab 7/30 days   ↑↓ scroll   r refresh   Esc back", ""
         elif self.messages.history is not None:
             help_line, where = "↑↓ scroll   r refresh   Esc back", ""
         elif self.picker is not None:
@@ -1833,7 +1975,14 @@ class LiveView:
             line = choice.worktree.guard(line)
             self.say(f"created {choice.worktree.description}")
             retained = f", kept {choice.worktree.branch} (git worktree list)"
-        start = Start(line, choice.cwd, choice.env, parent=choice.parent, role=choice.role)
+        start = Start(
+            line,
+            choice.cwd,
+            choice.env,
+            parent=choice.parent,
+            role=choice.role,
+            launch=choice.launch,
+        )
         if tmux.inside:
             client = tmux.start_beside(start, parent=choice.parent, role=choice.role)
             if client is None:

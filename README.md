@@ -20,6 +20,8 @@ preferences and available usage. Any session can get a second opinion from anoth
   it; `Ctrl-\` brings you back. Start, resume, restart and reopen sessions without leaving it
   ([work from one screen](#work-from-one-screen-tmux)).
 - **Use every plan you pay for.** Choose Auto in `n` to preview a provider and model.
+  Press `Ctrl-T` to [change strategy](#choosing-a-strategy). With [local usage history](#local-usage-history)
+  enabled, `U` shows usage trends and estimates how many similar turns each plan has left.
   `caseback ask` and `a` use the same rules. `H` has a different provider
   review a session's work, read-only. `caseback ask --wait` lets a script, or another agent,
   use any provider as a sub-agent and get its reply
@@ -39,7 +41,7 @@ It supports Claude Code, Codex CLI and Antigravity CLI out of the box. Each agen
 adapter, so others can be added without changing the rest of caseback
 ([supported agents](#supported-agents)).
 
-![caseback in tmux with six sessions from Claude Code, Codex CLI and Antigravity CLI, and each one's usage limits; two need you, a Claude Code plan to approve and a Codex command to allow, the longest wait first. Enter opens the one with a plan to approve beside caseback, where the plan is approved and it gets back to work. Ctrl-\\ returns to caseback, with that session still selected. In the a prompt, Ctrl-G previews a new Git worktree for a separate task. Esc cancels the preview. n browses folders and previews Auto’s recommendation by role, plan and usage. Esc returns to the manual provider, model and name pickers. m opens a message for the selected session and Esc cancels it. H on a finished Claude Code session asks another provider for a second opinion: caseback picks Codex CLI, which has more of its usage left than Antigravity CLI, starts it read-only beside caseback, and the reviewer's card says which session it's reviewing.][demo]
+![caseback in tmux with six sessions from Claude Code, Codex CLI and Antigravity CLI, and each one's usage limits; two need you, a Claude Code plan to approve and a Codex command to allow, the longest wait first. Enter opens the one with a plan to approve beside caseback, where the plan is approved and it gets back to work. Ctrl-\\ returns to caseback, with that session still selected. U shows example usage trends and estimated turns left. In the a prompt, Ctrl-G previews a new Git worktree for a separate task. Esc cancels the preview. n browses folders and previews Auto’s recommendation by role, plan and usage. Ctrl-T changes the strategy. Esc returns to the manual provider, model and name pickers. m opens a message for the selected session and Esc cancels it. H on a finished Claude Code session asks another provider for a second opinion: caseback picks Codex CLI, which has more of its usage left than Antigravity CLI, starts it read-only beside caseback, and the reviewer's card says which session it's reviewing.][demo]
 
 <sub>The caseback pane is the real live view on `caseback --demo`'s made-up sessions; the
 sessions beside it and the tmux window around it are mocked up for the recording. See
@@ -231,6 +233,9 @@ window of its own and takes your terminal there ([why](#work-from-one-screen-tmu
 | `Esc`           | Close details, filter or help; in `n` and `r`, go back a step or cancel; in `a` and `H`, cancel |
 | `n`             | Start a new session with Auto or choose manually (tmux)      |
 | `a`             | Ask with the best provider and model right now, routed by usage and role (tmux) |
+| `U`             | [Usage history](#local-usage-history), estimated turns and Auto choices |
+| `Ctrl-T`        | Cycle strategies in Auto, `a` or `H` |
+| `Ctrl-Y`        | Try or undo a suggested provider and model for this launch |
 | `Ctrl-G` in `a` | Toggle a new Git worktree for this task |
 | `H`             | Second opinion / handoff on the selected session, routed to a different provider (tmux) |
 | `m` / `M`       | Message the selected session / view local message history |
@@ -295,7 +300,8 @@ picked a folder, choose **Auto** or a specific agent.
 
 **Auto** previews one provider and model, its plan if known, and the reason for the choice.
 Leave the prompt blank for an interactive session or type the first task. `Tab` changes the
-role, `↑` and `↓` pick another provider, and `Ctrl-G` gives it a new Git worktree.
+role, `Ctrl-T` changes the strategy, `↑` and `↓` pick another provider, and `Ctrl-G`
+gives it a new Git worktree.
 `Enter` starts the selected session. `Esc` goes back to manual selection. The
 [router](#route-tasks-across-providers) uses the selected role, initially `default`.
 It doesn't analyse the text of your prompt or start extra agents.
@@ -349,7 +355,8 @@ any other terminal the key does what it always did.
 ## Route tasks across providers
 
 Auto, `a` and `caseback ask` use the same ranking. They consider the usage each
-provider last reported, how fast it's going, and your preferences for the role.
+provider last reported, how fast it's going, your strategy and your preferences for
+the project and role.
 Reviews and exploration start read-only. You can ask a different provider for a
 second opinion or let an agent hand off a task and wait for the answer. The choice follows rules you can read below, with no network
 calls, API keys or model doing the choosing. Claude Code shares its usage only through its
@@ -432,6 +439,22 @@ at.
 interrupt it. `route --json` and `ask --json` print the decision or the result, each with
 its own `schema_version`.
 
+### Choosing a strategy
+
+Press `Ctrl-T` in Auto, `a` or `H` to preview the next strategy. For a single command,
+try `caseback route --strategy reset` or `caseback ask --strategy economy "Check the tests"`.
+The selected strategy also appears in `route --json`.
+
+| Strategy | How Auto chooses |
+| --- | --- |
+| `balanced` (default) | Weighs remaining usage and your role preferences. Learned estimates can adjust the score by up to 10 points. |
+| `quality` | Gives more weight to the first providers in your preferred order for that role. You decide what counts as quality. |
+| `economy` | Removes the role bonus and favours remaining allowance. Estimates can adjust scores by up to 45 points once there are at least two providers eligible for a bonus and all of them have estimates. |
+| `reset` | Favours usable allowance that resets within five hours. The closer the reset, the bigger the bonus. |
+
+The extra bonuses require fresh usage below the high usage threshold and no forecast
+of running out early. Every strategy respects exhausted limits and read-only requirements.
+
 **How the pick is made.** Each provider that can take the task scores the room left in its
 tightest usage window (100 minus the percentage used; 50 if its usage is unknown), plus 20
 for the role's first choice, 14, 8 and 2 for the next. It loses 30 when that window is at or
@@ -446,11 +469,13 @@ can carry on there instead; it doesn't change the pick.
 
 **Config** (optional). caseback reads `~/.config/caseback/config.toml` (or
 `$XDG_CONFIG_HOME/caseback/config.toml`), and never writes it. The live view reads it when it
-starts. Anything it can't use is ignored, and `route`, `ask` and the live view say what and
-why.
+starts. Check `caseback doctor` for configuration errors. The live view, `route`,
+`ask` and `usage` also report warnings.
 
 ```toml
 [routing]
+strategy = "balanced"
+learn = false             # opt in to local usage history and suggestions
 high_usage_percent = 80   # a window this full counts against its provider
 show_warm_session = true  # mention a warm idle session in the same folder
 default_order = ["claude", "codex", "antigravity"]   # for agents a role doesn't list
@@ -485,6 +510,67 @@ Values above 0 and up to 10 are accepted. Plan names alone never change the scor
 A role's `candidates` are its order of preference, not a limit: other installed agents come
 after them, in `default_order`. Giving a built-in role just `read_only` keeps its
 candidates.
+
+### Project preferences
+
+Use a path in your personal config to limit which providers can start new sessions there.
+
+```toml
+[projects."~/Code/work"]
+allow = ["claude", "codex"]
+prefer = "claude"
+strategy = "quality"
+```
+
+The closest matching folder supplies the whole rule, including in subfolders. Paths
+resolve through symlinks. `allow` filters the manual `n` picker and routed launches,
+including explicit `--agent` requests. An empty list blocks all new launches there.
+A new task with `--worktree` uses the original folder's rule. `prefer` moves an
+eligible provider to the front of the role order and can add 15 points. If
+`allow` excludes the preferred provider, Caseback ignores `prefer` and warns you.
+These preferences apply to new Caseback sessions. They don't control existing
+conversations, resumes or commands run outside Caseback. Check `caseback doctor`
+after editing your config, as unreadable files fall back to defaults.
+
+### Local usage history
+
+Set `learn = true` under `[routing]` and restart the dashboard. Press `U` to see
+output tokens by day and week, active sessions by provider and model, observed
+unused allowance just before resets and how often you took Auto's recommendation.
+`Tab` switches between 7 and 30 days, `r` refreshes and `Esc` goes back.
+Try `caseback --demo` for sample data, or `caseback usage --days 7` for your
+own local totals without opening the dashboard.
+
+- While the dashboard runs, Caseback compares fresh usage reports before and
+  after an isolated turn. It skips overlapping work it can see on that provider,
+  changed plans and windows that reset. Usage elsewhere on the same account
+  can still affect the result. Activity while the dashboard is closed is missing.
+- After at least three comparable observations with a measurable median change,
+  Auto divides the remaining percentage by the median percentage per turn.
+  It shows the smallest estimate among the windows it can measure, naming
+  the window. Confidence is low until ten samples, then moderate. This is a
+  rough estimate of similar turns, and a single task can take many turns.
+  If the median is below 0.0001 percentage points, the report says the change
+  is too small to estimate.
+- Samples are grouped by provider, plan label, launch model, effort, role and
+  window. Launches using the CLI default share a separate `default model`
+  entry even when the CLI changes its default. Output totals still show the
+  observed model. Sessions without a Caseback launch record use the observed model,
+  default role and unknown effort. A model or effort change within the CLI
+  may make the estimate less useful.
+- If the same provider and model account for a majority of your explicit
+  choices for a role in a checkout, with at least three picks, Auto can
+  suggest them. Manual `n` choices count toward the default role. `Ctrl-Y`
+  previews that pick for one launch, and pressing it again undoes it. Your
+  configuration stays unchanged.
+
+History is off by default. When enabled, Caseback stores counts, timestamps,
+usage changes, provider and model IDs, roles and choices in a private local
+database. It hashes project paths, session IDs and plan labels. It stores no
+prompts or replies in usage history. Reads exclude entries older than 30 days.
+Caseback removes expired entries on writes, at most once an hour.
+Use `caseback usage --clear` to delete the records, including when
+learning is off. Restart open dashboards to discard in-memory estimates.
 
 ## Message a running session
 
@@ -711,7 +797,9 @@ background server), then read the conversation's own files: Codex's rollout file
   shell deletes it once read, and caseback deletes any left unread (tmux didn't start the
   session) once over an hour old, the next time it writes one. `caseback send` keeps empty
   per-session lock files in `~/.cache/caseback/send/` and, with history enabled,
-  a private `history.json` and its lock there. All of these honour
+  a private `history.json` and its lock there. Opt-in [usage history](#local-usage-history)
+  uses `~/.cache/caseback/usage/history.sqlite3` and a random ID on each new
+  tmux pane to associate it with the launch. All of these honour
   `$XDG_CACHE_HOME`. `config.toml` is read, never written.
 - **No credentials.** Claude Code keeps credentials in `*.key` files next to the session
   files. caseback never opens them.

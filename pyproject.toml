@@ -1,7 +1,7 @@
 [project]
 name = "caseback"
 dynamic = ["version"]
-description = "Run your coding agents from one terminal: every Claude Code, Codex CLI and Antigravity CLI session live, jump into the one that needs you, and route each task to the provider with the most usage left."
+description = "Run Claude Code, Codex CLI and Antigravity CLI from one terminal. See live sessions and route tasks by plan usage, project and model preferences."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

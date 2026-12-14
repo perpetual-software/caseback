@@ -19,7 +19,18 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from caseback import __version__, ask, config, events, messaging, restore, route, send
+from caseback import (
+    __version__,
+    ask,
+    config,
+    events,
+    learning,
+    messaging,
+    restore,
+    route,
+    send,
+    usage,
+)
 from caseback.agents import registry
 from caseback.agents.base import Agent, AgentOptions, clean_prompt, plain_model_id
 from caseback.agents.io import cache_path
@@ -32,12 +43,13 @@ from caseback.ui.tmux import SESSION_KEY, Tmux
 from caseback.ui.view import Context, render
 
 DESCRIPTION = (
-    "Run your coding agents from one terminal: every session on this machine, live. With\n"
-    "tmux, jump into the one that needs you and start new ones, and send each task to the\n"
-    "provider with the most usage left (caseback ask, or a and H in the live view)."
+    "Run your coding agents from one terminal. With tmux, jump into a live session\n"
+    "or start a new one. Route tasks by plan usage, project and model preferences\n"
+    "with caseback ask, or a and H in the live view."
 )
 EPILOG = """\
 other commands:
+  caseback usage                  show local usage statistics (--help)
   caseback doctor                 check configuration, tools and local session readers
   caseback agents                 list installed agent adapters and their commands
   caseback route [PROMPT]         recommend the best provider and model right now (--help)
@@ -49,6 +61,7 @@ other commands:
 
 keys:
   c / / / ?   toggle compact cards, filter sessions, or show all keys
+  U           usage trends and Auto choices
   X           close the selected session (asks first)
   D           close idle sessions you've seen (asks first)
 with tmux:
@@ -264,6 +277,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return list_agents(argv[1:])
     subcommands = {
         "doctor": doctor_command,
+        "usage": usage_command,
         "route": route_command,
         "ask": ask_command,
         "wait": wait_command,
@@ -274,6 +288,33 @@ def main(argv: Sequence[str] | None = None) -> int:
     if argv and argv[0] in registry.specs():
         return run_agent_command(argv[0], argv[1:])
     return dashboard(parse_args(argv), argv)
+
+
+def usage_command(argv: Sequence[str]) -> int:
+    ap = argparse.ArgumentParser(
+        prog="caseback usage", description="Local usage while the dashboard was running"
+    )
+    group = ap.add_mutually_exclusive_group()
+    group.add_argument("--days", type=int, choices=(7, 30), default=30)
+    group.add_argument("--clear", action="store_true", help="delete local usage and choice history")
+    args = ap.parse_args(argv)
+    cfg = config.load_config()
+    for warning in cfg.warnings:
+        print(f"{ap.prog}: {config.config_path()}: {warning}", file=sys.stderr)
+    if args.clear:
+        try:
+            learning.clear()
+        except learning.ERRORS:
+            print("Cannot clear usage history", file=sys.stderr)
+            return 1
+        print("Cleared usage history")
+        return 0
+    if not cfg.learn:
+        print(usage.DISABLED)
+        return 0
+    report = usage.report(time.time(), args.days)
+    print("\n".join(report.lines()))
+    return int(bool(report.error))
 
 
 def _write_line(line: str) -> None:
@@ -304,6 +345,9 @@ def _shown(command: Sequence[str]) -> str:
 
 def _routing_options(ap: argparse.ArgumentParser, *, agent_help: str) -> None:
     ap.add_argument("--role", default="default", help=ROLE_HELP)
+    ap.add_argument(
+        "--strategy", choices=config.STRATEGIES, default="", help="how to rank providers"
+    )
     ap.add_argument("--cwd", default="", help="the folder to work in (default: this one)")
     ap.add_argument("-a", "--agent", action="append", default=[], metavar="ID", help=agent_help)
     ap.add_argument("--model", default="", metavar="ID", help="use this model (and so its agent)")
@@ -413,6 +457,8 @@ def route_command(argv: Sequence[str]) -> int:
         cwd=setup.cwd,
         role=args.role,
         config=setup.cfg,
+        strategy=args.strategy,
+        history=learning.history(setup.cfg.learn, now),
         exclude_agents=setup.others,
         prefer_agent=setup.agent,
         prefer_model=args.model,
@@ -491,6 +537,7 @@ def ask_command(argv: Sequence[str]) -> int:
             cwd=setup.cwd,
             role=args.role,
             cfg=setup.cfg,
+            strategy=args.strategy,
             exclude_agents=setup.others,
             prefer_agent=setup.agent,
             prefer_model=args.model,
@@ -917,6 +964,9 @@ def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
     def reopen(kept: restore.Kept) -> tuple[list[str], tuple[str, ...]] | None:
         return reopen_command(by_id.get(kept.agent), kept)
 
+    if args.demo:
+        from caseback.demo import usage_report  # noqa: PLC0415
+
     LiveView(
         load,
         painter,
@@ -937,5 +987,6 @@ def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
         only_agents=frozenset(by_id) if args.agent else None,
         git=not args.demo,
         routing_config=routing,
+        usage_report=usage_report if args.demo else None,
     ).run()
     return 0
