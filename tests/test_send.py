@@ -1027,3 +1027,54 @@ def test_wait_rejects_replacement_process_even_with_the_same_tag() -> None:
         assert result.status == "failed"
         assert not result.response
         assert "changed process" in result.reason
+        assert result.pane_id == PANE
+
+
+def test_passive_wait_omits_do_not_use_caseback_send_hint() -> None:
+    world = World([_session()], after=[_busy, _replied("All set")])
+    result = _send(
+        world,
+        wait=True,
+        announce_wait=False,
+        cfg=replace(ON, send_history=True),
+        timeout=5,
+    )
+    assert result.status == "done"
+    assert result.response == "All set"
+    assert "Sender is waiting" not in world.pasted[0]
+    assert "Do not use caseback send" not in world.pasted[0]
+
+
+def test_dry_run_rejects_circular_wait() -> None:
+    from caseback import messaging
+
+    origin = _session("origin", title="Origin", pid=1000, status=Status.IDLE)
+    target = _session("target", title="Target", pid=PID, status=Status.IDLE)
+    world = World([origin, target])
+    with messaging.active_send("aabbcc", origin.key, target.key):
+        res = _send(
+            world,
+            target=origin.key,
+            dry_run=True,
+            ancestors_of=lambda _: [PID],
+        )
+    assert res.status == "failed"
+    assert "circular wait" in res.reason
+
+
+def test_stale_unlocked_active_lock_files_are_swept() -> None:
+    import os
+    import time
+
+    from caseback import messaging
+
+    folder = messaging.history_path().parent
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    stale = folder / (
+        f"active-aabbcc-{messaging._digest('a')}-{messaging._digest('b')}-leftover.lock"
+    )
+    stale.write_bytes(b"")
+    old = time.time() - messaging._STALE_LOCK_SECONDS - 5.0
+    os.utime(stale, (old, old))
+    assert not messaging.circular_wait("b", "a")
+    assert not stale.exists()

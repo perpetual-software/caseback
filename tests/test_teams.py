@@ -3191,3 +3191,71 @@ def test_regression_shared_lead_worktree_diff_reads_lead_cwd(tmp_path: Path) -> 
     assert rev.ok
     assert seen_review_cwds == [str(wt)]
     assert "wt_only.py (+7/-0)" in " ".join(rev.command)
+
+
+def test_claude_teammate_watching_with_final_response_and_turn_end_completes_result(
+    tmp_path: Path,
+) -> None:
+    lead = teams.LeadRecord(
+        server="", pane="%1", tty="/dev/ttys001", root_pid=199, started_at=NOW,
+        session_key=LEAD_KEY, agent="codex",
+    )  # fmt: skip
+    team = teams.create_team(
+        project_cwd=str(tmp_path), strategy="balanced", lead=lead, team_id=TEAM_HEX, now=NOW
+    )
+    m, _ = teams.reserve_slot(
+        team.team_id, role="explore", agent="claude", max_agents=4, snap=Snapshot(NOW), tmux=None,
+        now=NOW,
+    )  # fmt: skip
+    assert m is not None
+    marker = "[caseback team explorer-1 998877]"
+    teams.activate_member(
+        team.team_id, m.member_id, pane="%7", tty="/dev/ttys007", root_pid=777, started_at=NOW,
+        prompt_marker=marker,
+    )  # fmt: skip
+    tmux = Tmux(
+        run=lambda args: (
+            "0\t777" if args[:2] == ["display-message", "-p"] and "#{pane_pid}" in args[-1] else ""
+        ),
+        ttys=lambda pids: {780: "/dev/ttys007"},
+    )
+
+    interim = Session(
+        "claude", "Claude Code", "c-watch", 780, str(tmp_path), Status.WATCHING, "watching", True,
+        NOW + 1, NOW + 3,
+        activity=Activity(
+            model_id="opus",
+            last_prompt=f"{marker} Inspect logs",
+            last_prompt_at=NOW + 2,
+            last_response="Still checking...",
+            response_final=False,
+            last_response_at=NOW + 3,
+            last_turn_end=NOW + 4,
+        ),
+    )  # fmt: skip
+    r1 = teams.member_result(
+        team.team_id, m.member_id, load=lambda _: Snapshot(NOW + 4, [interim]), tmux=tmux,
+        is_descendant=lambda p, r: (p, r) == (780, 777), diff_reader=lambda f, b: None,
+    )  # fmt: skip
+    assert r1.status == "busy"
+    assert r1.response == ""
+
+    done_watching = replace(
+        interim,
+        activity=Activity(
+            model_id="opus",
+            last_prompt=f"{marker} Inspect logs",
+            last_prompt_at=NOW + 2,
+            last_response="Found root cause in worker.py.",
+            response_final=True,
+            last_response_at=NOW + 5,
+            last_turn_end=NOW + 6,
+        ),
+    )
+    r2 = teams.member_result(
+        team.team_id, m.member_id, load=lambda _: Snapshot(NOW + 7, [done_watching]), tmux=tmux,
+        is_descendant=lambda p, r: (p, r) == (780, 777), diff_reader=lambda f, b: None,
+    )  # fmt: skip
+    assert r2.ok
+    assert r2.status == "done"
+    assert r2.response == "Found root cause in worker.py."

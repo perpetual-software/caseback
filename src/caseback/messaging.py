@@ -46,6 +46,7 @@ def history_path() -> Path:
 
 
 _ACTIVE = re.compile(r"active-([0-9a-f]{6})-([0-9a-f]{64})-([0-9a-f]{64})-.+\.lock")
+_STALE_LOCK_SECONDS = 10.0
 
 
 def _digest(key: str) -> str:
@@ -63,19 +64,35 @@ def active_send(tag: str, sender: str, target: str) -> Iterator[None]:
         yield
 
 
+def _sweep_stale_lock(path: Path, now: float) -> None:
+    """Remove an unlocked leftover `active-*.lock` from a crashed/SIGKILLed sender."""
+    with contextlib.suppress(OSError):
+        if now - path.stat().st_mtime < _STALE_LOCK_SECONDS:
+            return
+        with path.open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            path.unlink(missing_ok=True)
+
+
 def _active() -> Iterator[tuple[str, str, str]]:
+    now = time.time()
     for path in history_path().parent.glob("active-*.lock"):
         match = _ACTIVE.fullmatch(path.name)
         if not match:
             continue
+        locked = False
         try:
             with path.open("rb") as lock:
                 try:
                     fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    yield match[1], match[2], match[3]
+                    locked = True
         except FileNotFoundError:
             continue  # the other sender finished while we were looking
+        if locked:
+            yield match[1], match[2], match[3]
+        else:
+            _sweep_stale_lock(path, now)
 
 
 def circular_wait(sender: str, target: str) -> bool:

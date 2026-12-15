@@ -68,6 +68,7 @@ class Messages:
                     cfg=cfg,
                     terminal=True,
                     wait=cfg.send_history,
+                    announce_wait=False,
                     timeout=send.DEFAULT_TIMEOUT,
                     on_status=self.notices.put,
                 )

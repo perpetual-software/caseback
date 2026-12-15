@@ -369,6 +369,7 @@ def send(
     expected: Session | None = None,
     dry_run: bool = False,
     wait: bool = False,
+    announce_wait: bool | None = None,
     queue: bool = False,
     timeout: float | None = None,
     interval: float = 1.0,
@@ -403,7 +404,13 @@ def send(
         key=found.key,
         tag=tag,
         sender=sender.key if sender is not None else "",
-        text=compose(tag, sender, body, terminal=terminal, wait=wait),
+        text=compose(
+            tag,
+            sender,
+            body,
+            terminal=terminal,
+            wait=wait if announce_wait is None else announce_wait,
+        ),
         several_lines="\n" in body,
         runner=runner,
         load=load,
@@ -465,6 +472,23 @@ class _Delivery:
             status, code, why, session, pane, self.tag, self.sender, self.text, response
         )
 
+    def _circular_error(self, found: Session) -> SendResult | None:
+        if not self.sender:
+            return None
+        try:
+            cycle = messaging.circular_wait(self.sender, found.key)
+        except OSError as exc:
+            return self.result("failed", 1, f"cannot check active sends: {exc}", found)
+        if cycle:
+            return self.result(
+                "failed",
+                1,
+                "circular wait: this session is already waiting on you. "
+                "Answer in your final reply here instead of sending another message.",
+                found,
+            )
+        return None
+
     def run(
         self,
         snap: Snapshot,
@@ -478,6 +502,8 @@ class _Delivery:
         terminal: bool,
     ) -> SendResult:
         if dry_run:
+            if problem := self._circular_error(found):
+                return problem
             ready = self.until_ready(snap, found, queue=False)
             if isinstance(ready, SendResult):
                 return ready
@@ -491,19 +517,8 @@ class _Delivery:
                     stack.enter_context(messaging.active_send(self.tag, self.sender, found.key))
                 except OSError as exc:
                     return self.result("failed", 1, f"cannot register send: {exc}", found)
-            if self.sender:
-                try:
-                    cycle = messaging.circular_wait(self.sender, found.key)
-                except OSError as exc:
-                    return self.result("failed", 1, f"cannot check active sends: {exc}", found)
-                if cycle:
-                    return self.result(
-                        "failed",
-                        1,
-                        "circular wait: this session is already waiting on you. "
-                        "Answer in your final reply here instead of sending another message.",
-                        found,
-                    )
+            if problem := self._circular_error(found):
+                return problem
             return self._exchange(
                 snap, found, body, wait=wait, queue=queue, history=history, terminal=terminal
             )
@@ -744,7 +759,9 @@ class _Delivery:
                 why = f"{name} received another prompt before its reply could be verified"
                 return self.result("failed", 1, why, current, pane=sent.pane_id)
             if last and current.pid != last.pid:
-                return self.result("failed", 1, f"{name} changed process before replying", last)
+                return self.result(
+                    "failed", 1, f"{name} changed process before replying", last, pane=sent.pane_id
+                )
             last = current
             if current.status in (Status.BUSY, Status.WATCHING):
                 saw_busy = True
