@@ -361,7 +361,7 @@ class Transcript:
                         self._event(ts, "said", text)
                         texts.append(text.strip())
         if texts:
-            a.set_response("\n\n".join(texts), ts)
+            a.set_response("\n\n".join(texts), ts, final=message.get("stop_reason") == "end_turn")
 
     def _user(self, d: Record, message: Record, ts: float) -> None:
         a = self.activity

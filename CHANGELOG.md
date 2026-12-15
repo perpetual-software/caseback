@@ -6,6 +6,14 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `caseback send --wait` asks for a direct answer and collects a verified final
+  Claude Code reply even when background commands keep the session watching.
+  Caseback rejects circular sends between identified sessions sharing a cache.
+- Opt-in message history shows queued sends, delivery, pending replies and interrupted
+  waits. Message previews are saved only after delivery is confirmed.
+
 ## [0.15.0] - 2026-12-15
 
 ### Added

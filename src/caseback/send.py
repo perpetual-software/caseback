@@ -32,6 +32,7 @@ import secrets
 import shutil
 import time
 from collections.abc import Callable, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -177,9 +178,13 @@ def header(tag: str, sender: Session | None, *, terminal: bool = False) -> str:
     return f"[caseback message {tag} from {who}]"
 
 
-def compose(tag: str, sender: Session | None, body: str, *, terminal: bool = False) -> str:
+def compose(
+    tag: str, sender: Session | None, body: str, *, terminal: bool = False, wait: bool = False
+) -> str:
     """The text typed into the session: the header, then the message (one line if it is)."""
     top = header(tag, sender, terminal=terminal)
+    if wait:
+        top += " [Sender is waiting. Reply here in your final answer. Do not use caseback send.]"
     return f"{top}\n\n{body}" if "\n" in body else f"{top} {body}"
 
 
@@ -398,7 +403,7 @@ def send(
         key=found.key,
         tag=tag,
         sender=sender.key if sender is not None else "",
-        text=compose(tag, sender, body, terminal=terminal),
+        text=compose(tag, sender, body, terminal=terminal, wait=wait),
         several_lines="\n" in body,
         runner=runner,
         load=load,
@@ -409,40 +414,16 @@ def send(
         is_alive=is_alive,
         sleep=sleep,
     )
-    ready = delivery.until_ready(snap, found, queue=queue and not dry_run)
-    if isinstance(ready, SendResult):
-        return ready
-    session, pane = ready
-    if dry_run:
-        return delivery.result(
-            "dry_run", 0, f"would send to {_name(session)}", session, pane=pane.id
-        )
-    sent = delivery.deliver(session, pane, queue=queue)
-    return _finish_delivery(delivery, sent, body, cfg, terminal=terminal, wait=wait)
-
-
-def _finish_delivery(
-    delivery: _Delivery,
-    sent: SendResult,
-    body: str,
-    cfg: config.RoutingConfig,
-    *,
-    terminal: bool,
-    wait: bool,
-) -> SendResult:
-    if sent.status != "sent":
-        return sent
-    source = sent.sender or ("terminal" if terminal else "unknown")
-    if cfg.send_history:
-        messaging.remember(sent, body, source)
-    if not wait:
-        return sent
-    if delivery.on_status and terminal:
-        delivery.on_status(sent.reason)
-    answer = delivery.wait_for_reply(sent)
-    if cfg.send_history:
-        messaging.remember(answer, body, source)
-    return answer
+    return delivery.run(
+        snap,
+        found,
+        body,
+        dry_run=dry_run,
+        wait=wait,
+        queue=queue,
+        history=cfg.send_history,
+        terminal=terminal,
+    )
 
 
 def _name(session: Session) -> str:
@@ -483,6 +464,81 @@ class _Delivery:
         return SendResult(
             status, code, why, session, pane, self.tag, self.sender, self.text, response
         )
+
+    def run(
+        self,
+        snap: Snapshot,
+        found: Session,
+        body: str,
+        *,
+        dry_run: bool,
+        wait: bool,
+        queue: bool,
+        history: bool,
+        terminal: bool,
+    ) -> SendResult:
+        if dry_run:
+            ready = self.until_ready(snap, found, queue=False)
+            if isinstance(ready, SendResult):
+                return ready
+            session, pane = ready
+            return self.result(
+                "dry_run", 0, f"would send to {_name(session)}", session, pane=pane.id
+            )
+        with ExitStack() as stack:
+            if (wait or queue) and (self.sender or history):
+                try:
+                    stack.enter_context(messaging.active_send(self.tag, self.sender, found.key))
+                except OSError as exc:
+                    return self.result("failed", 1, f"cannot register send: {exc}", found)
+            if self.sender:
+                try:
+                    cycle = messaging.circular_wait(self.sender, found.key)
+                except OSError as exc:
+                    return self.result("failed", 1, f"cannot check active sends: {exc}", found)
+                if cycle:
+                    return self.result(
+                        "failed",
+                        1,
+                        "circular wait: this session is already waiting on you. "
+                        "Answer in your final reply here instead of sending another message.",
+                        found,
+                    )
+            return self._exchange(
+                snap, found, body, wait=wait, queue=queue, history=history, terminal=terminal
+            )
+
+    def _exchange(
+        self,
+        snap: Snapshot,
+        found: Session,
+        body: str,
+        *,
+        wait: bool,
+        queue: bool,
+        history: bool,
+        terminal: bool,
+    ) -> SendResult:
+        source = self.sender or ("terminal" if terminal else "unknown")
+        if queue and history:
+            messaging.remember(self.result("queued", 0, "", found), "", source)
+        ready = self.until_ready(snap, found, queue=queue)
+        sent = ready if isinstance(ready, SendResult) else self.deliver(*ready, queue=queue)
+        if sent.status != "sent":
+            if queue and history:
+                messaging.remember(sent, "", source, status=f"delivery_{sent.status}")
+            return sent
+        if history:
+            messaging.remember(sent, body, source, status="awaiting_reply" if wait else "sent")
+        if not wait:
+            return sent
+        if self.on_status and terminal:
+            self.on_status(sent.reason)
+        answer = self.wait_for_reply(sent)
+        if history:
+            status = "done" if answer.status == "done" else f"reply_{answer.status}"
+            messaging.remember(answer, body, source, status=status)
+        return answer
 
     def until_ready(
         self, snap: Snapshot, first: Session, *, queue: bool
@@ -617,6 +673,10 @@ class _Delivery:
             if current is None and self._gone(snap, session.pid):
                 why = f"{_name(session)} ended before taking the message"
                 return self.result("failed", 1, why, session, pane=pane.id)
+            if current and current.pid != session.pid:
+                return self.result(
+                    "failed", 1, "session changed process during delivery", session, pane=pane.id
+                )
             arrived = _arrived(current, self.tag, before, sent_at) if current else 0.0
             if current is not None and arrived:
                 self.prompt_at = arrived
@@ -683,10 +743,12 @@ class _Delivery:
             ):
                 why = f"{name} received another prompt before its reply could be verified"
                 return self.result("failed", 1, why, current, pane=sent.pane_id)
+            if last and current.pid != last.pid:
+                return self.result("failed", 1, f"{name} changed process before replying", last)
             last = current
             if current.status in (Status.BUSY, Status.WATCHING):
                 saw_busy = True
-            elif current.status is Status.WAITING and current.waiting_for is not WaitReason.PLAN:
+            if current.status is Status.WAITING and current.waiting_for is not WaitReason.PLAN:
                 why = (current.waiting_for or WaitReason.INPUT).value
                 if self.on_status is not None and why != told:
                     told = why
@@ -710,8 +772,19 @@ class _Delivery:
                 reply = a.last_response
             ended = a.last_turn_end >= self.prompt_at and a.last_turn_end != self.previous_end
         plan = session.status is Status.WAITING and session.waiting_for is WaitReason.PLAN
+        # Claude can finish the requested turn while unrelated background shells
+        # keep it watching. Require both final text and a fresh turn boundary.
+        watching = (
+            session.status is Status.WATCHING
+            and session.agent == "claude"
+            and a is not None
+            and a.response_final
+            and ended
+            and a.last_turn_end >= a.last_response_at
+        )
         if not (
-            (plan and reply) or (session.status is Status.IDLE and (saw_busy or reply or ended))
+            ((plan or watching) and reply)
+            or (session.status is Status.IDLE and (saw_busy or reply or ended))
         ):
             return None
         if reply:
