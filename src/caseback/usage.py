@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from collections import Counter
 from dataclasses import dataclass, field
 
@@ -21,6 +22,8 @@ class Report:
     accepted: int = 0
     overrides: int = 0
     costs: dict[learning.CostKey, list[float]] = field(default_factory=dict)
+    team_count: int = 0
+    team_providers: list[tuple[str, int, int]] = field(default_factory=list)
     error: str = ""
     demo_names: dict[str, str] = field(default_factory=dict)
 
@@ -33,6 +36,7 @@ class Report:
             not self.models
             and not self.costs
             and not self.resets
+            and not self.team_providers
             and not (self.accepted + self.overrides)
         ):
             return [
@@ -85,6 +89,18 @@ class Report:
                 else:
                     info += "   ·   change too small to estimate"
                 result.append(info)
+        if self.team_providers:
+            team_total = sum(output for _, _, output in self.team_providers)
+            t_unit = "team" if self.team_count == 1 else "teams"
+            result += [
+                "",
+                f"Teams   ·   {self.team_count} {t_unit}   ·   {tokens(team_total)} out",
+            ]
+            for agent, count, output in self.team_providers:
+                label = self.demo_names.get(agent, agent)
+                unit = "session" if count == 1 else "sessions"
+                share = f" ({output / team_total:.0%})" if team_total else ""
+                result.append(f"  {label}   ·   {count} {unit}   ·   {tokens(output)} out{share}")
         if self.resets:
             result += ["", "Unused at reset   ·   average of last readings before reset"]
             for agent, window, n, unused in self.resets:
@@ -132,6 +148,22 @@ def report(now: float, days: int = 30) -> Report:
                 "SELECT agent,model,effort,role,plan,window,cost FROM turns WHERE at>?", (since,)
             ):
                 result.costs.setdefault((agent, model, effort, role, plan, window), []).append(cost)
+            try:
+                result.team_count = (
+                    db.execute(
+                        "SELECT count(distinct team) FROM activity WHERE at>? AND team!=''",
+                        (since,),
+                    ).fetchone()[0]
+                    or 0
+                )
+                result.team_providers = db.execute(
+                    """SELECT agent,count(distinct session),sum(delta)
+                        FROM activity WHERE at>? AND team!=''
+                        GROUP BY agent ORDER BY sum(delta) DESC""",
+                    (since,),
+                ).fetchall()
+            except sqlite3.OperationalError:
+                pass  # older v1 read-only database before first write upgrades it
     except learning.ERRORS:
         result.error = "Can't read usage history"
     return result

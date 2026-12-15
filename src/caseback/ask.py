@@ -17,9 +17,9 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from caseback import config, events, learning, route, worktrees
+from caseback import config, events, learning, route, teams, worktrees
 from caseback.agents.base import MAX_PROMPT_BYTES, Agent, clean_prompt, prompt_too_large
-from caseback.agents.process import descends_from, pid_alive
+from caseback.agents.process import ancestors, descends_from, pid_alive
 from caseback.collect import gather
 from caseback.model import Session, Snapshot, Status, WaitReason
 from caseback.ui.tmux import Start, Tmux, shell_line
@@ -119,6 +119,13 @@ def ask(
     on_status: StatusCallback | None = None,
     is_descendant: DescendsCheck = descends_from,
     is_alive: AliveCheck = pid_alive,
+    my_pid: int = 0,
+    env_keys: Sequence[str] = (),
+    caller_cwd: str = "",
+    caller_agents: Sequence[Agent] | None = None,
+    caller_load: LoadSnapshot | None = None,
+    ancestors_of: teams.AncestorsFn | None = None,
+    args_of: teams.ProcessArgsFn | None = None,
 ) -> AskResult:
     """Route `prompt`, start the chosen session in tmux, and optionally wait for its reply."""
     finder = shutil.which if which is None else which
@@ -139,6 +146,30 @@ def ask(
     loader = load or (lambda now: gather(agents, now, routing=routing))
     now = time.time()
     snap = loader(now)
+    if my_pid > 0:
+        ident_agents = caller_agents if caller_agents is not None else agents
+        if caller_agents is not None:
+            ident_loader = caller_load or (lambda at: gather(ident_agents, at, routing=routing))
+            ident_snap = ident_loader(now)
+        else:
+            ident_snap = snap
+        known: dict[str, str] = {}
+        for agent in ident_agents:
+            known.update(agent.session_certainty())
+        check_tmux = tmux if tmux is not None else (Tmux() if finder("tmux") else None)
+        blocked = teams.check_ask_caller(
+            ident_snap,
+            check_tmux,
+            my_pid=my_pid,
+            env_keys=env_keys,
+            caller_cwd=caller_cwd or source,
+            ancestors_of=ancestors if ancestors_of is None else ancestors_of,
+            args_of=teams.process_args if args_of is None else args_of,
+            known_sessions=known,
+            now=now,
+        )
+        if blocked:
+            return AskResult("failed", 1, cwd, role, blocked)
     decision = route.route(
         agents,
         snap,

@@ -55,7 +55,9 @@ def test_readme_links_work_on_pypi() -> None:
 def test_the_readmes_config_examples_are_read_without_complaint(tmp_path: Path) -> None:
     from caseback.config import load_config
 
-    routing, projects, sending = re.findall(r"```toml\n(.*?)```", README.read_text(), re.S)
+    routing, projects, sending, teams_cfg = re.findall(
+        r"```toml\n(.*?)```", README.read_text(), re.S
+    )
     path = tmp_path / "config.toml"
     path.write_text(routing + "\n" + projects)
     config = load_config(path)
@@ -72,3 +74,9 @@ def test_the_readmes_config_examples_are_read_without_complaint(tmp_path: Path) 
     config = load_config(path)
     assert config.warnings == ()
     assert config.send_enabled
+    path.write_text(teams_cfg)
+    config = load_config(path)
+    assert config.warnings == ()
+    assert config.teams.enabled
+    assert config.teams.max_agents == 4
+    assert config.teams.max_depth == 1

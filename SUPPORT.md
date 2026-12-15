@@ -7,8 +7,9 @@ caseback is maintained by [Perpetual](https://perpetual.software) on a best-effo
   and terminal. Agents change their file formats without notice, so the agent's version
   matters most. For anything about jumping or starting sessions, also include `tmux -V` and
   whether caseback was running inside tmux or with `--here`. For `route`, `ask`, `a` or
-  `H`, include the command you ran and your `~/.config/caseback/config.toml`, if you have
-  one; `caseback route --json` shows how caseback chose.
+  `H`, include a redacted command and only the relevant settings. For Teams, include
+  the roles and which step failed. Replace prompts, session IDs and paths with examples.
+  Keep the team cache, approval requests and result files private.
 - **An idea or a question:** [open an issue](https://github.com/perpetual-software/caseback/issues/new/choose).
 - **Support for another agent:** see [adding an agent](docs/adding-an-agent.md) and open an
   issue to discuss it.

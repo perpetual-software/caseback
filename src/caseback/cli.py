@@ -29,6 +29,7 @@ from caseback import (
     restore,
     route,
     send,
+    teams,
     usage,
 )
 from caseback.agents import registry
@@ -54,6 +55,7 @@ other commands:
   caseback agents                 list installed agent adapters and their commands
   caseback route [PROMPT]         recommend the best provider and model right now (--help)
   caseback ask [PROMPT]           route a task, start a session in tmux, optionally wait (--help)
+  caseback team <action>          coordinate a Caseback team from its Lead (--help)
   caseback wait [WORDS]           wait until a session needs you or finishes (--help)
   caseback send SESSION MESSAGE   type a message into a running session (off until you turn
                                   it on; --help)
@@ -280,6 +282,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "usage": usage_command,
         "route": route_command,
         "ask": ask_command,
+        "team": team_command,
         "wait": wait_command,
         "send": send_command,
     }
@@ -530,6 +533,22 @@ def ask_command(argv: Sequence[str]) -> int:
     if isinstance(setup, int):
         return setup
     agents, problems = setup.agents, setup.problems
+    caller_agents: Sequence[Agent] | None = None
+    caller_load: ask.LoadSnapshot | None = None
+    env_agents: Sequence[Agent] = agents
+    if setup.agent:
+        # Caller identification must inspect every installed provider, even with -a/--agent.
+        all_ns = argparse.Namespace(
+            demo=False,
+            all=False,
+            desktop=False,
+            agent=None,
+            no_usage_commands=True,
+        )
+        all_agents, all_problems = watched_agents(all_ns, str(Path.home()))
+        caller_agents = all_agents
+        caller_load = lambda at: gather(all_agents, at, all_problems, routing=setup.cfg)  # noqa: E731
+        env_agents = all_agents
     try:
         result = ask.ask(
             agents,
@@ -551,6 +570,11 @@ def ask_command(argv: Sequence[str]) -> int:
             interval=args.interval,
             load=lambda now: gather(agents, now, problems, routing=setup.cfg),
             on_status=lambda msg: print(f"{ap.prog}: {_safe(msg)}", file=sys.stderr),
+            my_pid=os.getpid(),
+            env_keys=_sender_env_keys(env_agents),
+            caller_cwd=str(Path.cwd()),
+            caller_agents=caller_agents,
+            caller_load=caller_load,
         )
     except KeyboardInterrupt:
         if args.worktree:
@@ -577,6 +601,368 @@ def ask_command(argv: Sequence[str]) -> int:
     else:
         print(_safe(result.response))
     return result.exit_code
+
+
+def _team_error(prog: str, code: str, reason: str, *, as_json: bool) -> int:
+    if as_json:
+        print(
+            dumps(
+                {
+                    "schema_version": teams.SCHEMA_VERSION,
+                    "ok": False,
+                    "error": code,
+                    "reason": reason,
+                },
+                indent=2,
+            )
+        )
+    else:
+        print(f"{prog}: {_safe(reason)}", file=sys.stderr)
+    return 1
+
+
+def _team_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        prog="caseback team",
+        description="Coordinate a Caseback team from its Lead session. Off until config.toml has "
+        "[teams] enabled = true.",
+    )
+    sub = ap.add_subparsers(dest="action", required=True)
+
+    dp = sub.add_parser("delegate", help="plan or asynchronously launch a teammate for a role")
+    dp.add_argument("--role", default="code", help=ROLE_HELP)
+    dp.add_argument(
+        "--strategy", choices=config.STRATEGIES, default="", help="how to rank providers"
+    )
+    dp.add_argument("--worktree", action="store_true", help="start in a new Git worktree")
+    dp.add_argument("--read-only", action="store_true", default=None, help="force read-only mode")
+    dp.add_argument("-a", "--agent", default="", metavar="ID", help="prefer this provider")
+    dp.add_argument("--model", default="", metavar="ID", help="prefer this model")
+    dp.add_argument("--dry-run", action="store_true", help="check eligibility and print the plan")
+    dp.add_argument("--json", action="store_true", help="print the result as JSON")
+    dp.add_argument("--no-usage-commands", action="store_true", help="skip usage and plan commands")
+    dp.add_argument("prompt", nargs="+", help="the task, or - to read it from stdin")
+
+    rp = sub.add_parser("review", help="start an independent read-only review of a teammate")
+    rp.add_argument("member", help="team member id, such as developer-1")
+    rp.add_argument(
+        "--strategy", choices=config.STRATEGIES, default="", help="how to rank providers"
+    )
+    rp.add_argument("--dry-run", action="store_true", help="check eligibility and print the plan")
+    rp.add_argument("--json", action="store_true", help="print the result as JSON")
+    rp.add_argument("--no-usage-commands", action="store_true", help="skip usage and plan commands")
+    rp.add_argument("prompt", nargs="*", help="optional review instructions")
+
+    sp = sub.add_parser("status", help="show each team member's role, provider, state and needs")
+    sp.add_argument("--team", default="", metavar="ID", help="team id (when run outside a team)")
+    sp.add_argument("--json", action="store_true", help="print the result as JSON")
+    sp.add_argument("--no-usage-commands", action="store_true", help="skip usage and plan commands")
+
+    res = sub.add_parser("result", help="read a teammate's state, diff summary and verified reply")
+    res.add_argument("member", help="team member id, such as developer-1")
+    res.add_argument("--wait", action="store_true", help="wait until the delegated turn finishes")
+    res.add_argument(
+        "--timeout",
+        type=float,
+        metavar="SECONDS",
+        help=f"with --wait, give up after this long (default: {int(teams.DEFAULT_RESULT_TIMEOUT)})",
+    )
+    res.add_argument(
+        "-i",
+        "--interval",
+        type=float,
+        default=1.0,
+        metavar="SECONDS",
+        help="with --wait, how often to look (default: 1)",
+    )
+    res.add_argument("--team", default="", metavar="ID", help="team id (when run outside a team)")
+    res.add_argument("--json", action="store_true", help="print the result as JSON")
+    res.add_argument(
+        "--no-usage-commands", action="store_true", help="skip usage and plan commands"
+    )
+
+    np = sub.add_parser("note", help="read or append private shared notes for a team")
+    np.add_argument("--list", action="store_true", help="list saved team notes")
+    np.add_argument("--team", default="", metavar="ID", help="team id (when run outside a team)")
+    np.add_argument("--json", action="store_true", help="print the result as JSON")
+    np.add_argument("--no-usage-commands", action="store_true", help="skip usage and plan commands")
+    np.add_argument("text", nargs="*", help="note text to append, or - to read from stdin")
+
+    isp = sub.add_parser(
+        "install-skill",
+        help="install the personal caseback-team skill for Claude, Codex and Antigravity",
+    )
+    isp.add_argument("--json", action="store_true", help="print the result as JSON")
+    return ap
+
+
+def _print_team_status(st: teams.TeamStatus, *, as_json: bool) -> int:
+    if as_json:
+        print(dumps(st.to_dict(), indent=2))
+        return 0
+    notes = f"  ({st.notes_count} notes)" if st.notes_count else ""
+    print(f"team {st.team_id[:8]}  {_safe(st.project_cwd)}  [{st.strategy}]{notes}")
+    for m in (st.lead, *st.members):
+        key = m.session_key or "acquiring"
+        extra = f"  needs {m.waiting_for}" if m.needs_input else ""
+        branch = f"  {m.branch}" if m.branch else ""
+        print(
+            f"  {_safe(m.member_id):<14} {_safe(m.role):<9} {_safe(m.agent):<12} "
+            f"{m.state:<9} {_safe(key)}{_safe(branch)}{_safe(extra)}"
+        )
+    return 0
+
+
+def _print_member_result(prog: str, res: teams.MemberResult, *, as_json: bool) -> int:
+    if as_json:
+        print(dumps(res.to_dict(), indent=2))
+        return res.exit_code
+    if not res.ok:
+        print(f"{prog}: {_safe(res.reason or res.status)}", file=sys.stderr)
+        return res.exit_code
+    if res.status == "done" and res.response:
+        print(_safe(res.response))
+    else:
+        detail = f" (needs {res.waiting_for})" if res.needs_input else ""
+        print(f"{_safe(res.member_id)}: {res.status}{_safe(detail)}")
+    return res.exit_code
+
+
+def _run_team_note(
+    prog: str,
+    args: argparse.Namespace,
+    *,
+    team: teams.TeamRecord,
+    caller: teams.CallerIdentity,
+    tmux: Tmux,
+) -> int:
+    if args.list or not args.text:
+        notes = teams.read_notes(team.team_id)
+        if args.json:
+            print(
+                dumps(
+                    {
+                        "schema_version": teams.SCHEMA_VERSION,
+                        "ok": True,
+                        "team_id": team.team_id,
+                        "notes": [n.to_dict() for n in notes],
+                    },
+                    indent=2,
+                )
+            )
+            return 0
+        if not notes:
+            print("No team notes yet.")
+            return 0
+        for entry in notes:
+            print(f"  [{_safe(entry.author)}] {_safe(entry.text)}")
+        return 0
+    author = teams.caller_author(team, caller, tmux)
+    note, err = teams.add_note(team.team_id, author=author, text=_read_prompt(args.text))
+    if note is None:
+        return _team_error(prog, "invalid_note", err, as_json=args.json)
+    if args.json:
+        print(
+            dumps(
+                {
+                    "schema_version": teams.SCHEMA_VERSION,
+                    "ok": True,
+                    "team_id": team.team_id,
+                    "note": note.to_dict(),
+                },
+                indent=2,
+            )
+        )
+    else:
+        print(f"[{_safe(note.author)}] {_safe(note.text)}")
+    return 0
+
+
+def _run_team_read(
+    prog: str,
+    args: argparse.Namespace,
+    *,
+    caller: teams.CallerIdentity,
+    load: ask.LoadSnapshot,
+    snap: Snapshot,
+    tmux: Tmux,
+) -> int:
+    team, err = teams.resolve_team_for_read(caller, tmux, requested_team=args.team)
+    if team is None:
+        return _team_error(prog, "unknown_team", err, as_json=args.json)
+    if args.action == "note":
+        return _run_team_note(prog, args, team=team, caller=caller, tmux=tmux)
+    if args.action == "status":
+        return _print_team_status(teams.team_status(team, snap, tmux), as_json=args.json)
+    try:
+        res = teams.member_result(
+            team.team_id,
+            args.member,
+            load=load,
+            tmux=tmux,
+            wait=args.wait,
+            timeout=args.timeout,
+            interval=args.interval,
+            on_status=lambda msg: print(f"{prog}: {_safe(msg)}", file=sys.stderr),
+        )
+    except KeyboardInterrupt:
+        print(f"\n{prog}: stopped waiting; teammate and checkout remain intact", file=sys.stderr)
+        return 130
+    return _print_member_result(prog, res, as_json=args.json)
+
+
+def _run_team_launch(
+    prog: str,
+    args: argparse.Namespace,
+    *,
+    caller: teams.CallerIdentity,
+    agents: Sequence[Agent],
+    load: ask.LoadSnapshot,
+    snap: Snapshot,
+    tmux: Tmux,
+    cfg: config.RoutingConfig,
+    now: float,
+) -> int:
+    lead_check = teams.verify_lead(caller, snap, tmux, cfg)
+    if not lead_check.ok or lead_check.team is None:
+        return _team_error(
+            prog,
+            lead_check.error_code or "unverified_caller",
+            lead_check.reason,
+            as_json=args.json,
+        )
+    team = lead_check.team
+
+    def status_note(msg: str) -> None:
+        print(f"{prog}: {_safe(msg)}", file=sys.stderr)
+
+    if args.action == "delegate":
+        res = teams.delegate(
+            team,
+            agents,
+            snap,
+            _read_prompt(args.prompt),
+            role=args.role,
+            cfg=cfg,
+            tmux=tmux,
+            strategy=args.strategy,
+            worktree=args.worktree,
+            read_only=args.read_only,
+            prefer_agent=args.agent,
+            prefer_model=args.model,
+            dry_run=args.dry_run,
+            now=now,
+            approval_ui_ready=True,
+            on_status=status_note,
+            load_snap=load,
+            load_cfg=config.load_config,
+        )
+    else:
+        review_prompt = _read_prompt(args.prompt) if args.prompt else ""
+        res = teams.review(
+            team,
+            args.member,
+            agents,
+            snap,
+            cfg=cfg,
+            tmux=tmux,
+            prompt=review_prompt
+            or "Review the changes in this checkout for bugs, edge cases and regressions.",
+            strategy=args.strategy,
+            dry_run=args.dry_run,
+            now=now,
+            approval_ui_ready=True,
+            on_status=status_note,
+            load_snap=load,
+            load_cfg=config.load_config,
+        )
+    if args.json:
+        print(dumps(res.to_dict(), indent=2))
+    elif not res.ok:
+        print(f"{prog}: {_safe(res.reason)}", file=sys.stderr)
+    elif res.status == "dry_run":
+        print(_safe(f"{res.agent_name} — {res.reason}"))
+    else:
+        print(_safe(f"{res.member_id} launched ({res.agent_name}) in tmux pane {res.pane_id}"))
+    return res.exit_code
+
+
+def team_command(argv: Sequence[str]) -> int:
+    """`caseback team`: Lead-only cross-provider delegation, status, results and review."""
+    ap = _team_parser()
+    args = ap.parse_args(argv)
+    if args.action == "install-skill":
+        try:
+            installed = [str(p) for p in teams.install_team_skill()]
+        except OSError as exc:
+            return _team_error(ap.prog, "install_failed", str(exc), as_json=args.json)
+        if args.json:
+            print(
+                dumps(
+                    {"schema_version": teams.SCHEMA_VERSION, "ok": True, "paths": installed},
+                    indent=2,
+                )
+            )
+        else:
+            for path in installed:
+                print(_safe(path))
+        return 0
+    if args.action == "result" and args.timeout is not None and not args.wait:
+        ap.error("--timeout only applies with --wait")
+    if args.action == "note" and args.list and args.text:
+        ap.error("--list takes no note text")
+    cfg = config.load_config()
+    for warning in cfg.warnings:
+        print(f"{ap.prog}: {config.config_path()}: {warning}", file=sys.stderr)
+    if args.action in ("delegate", "review") and not cfg.teams.enabled:
+        return _team_error(
+            ap.prog,
+            "teams_disabled",
+            f"teams are off until {config.config_path()} has [teams] enabled = true",
+            as_json=args.json,
+        )
+    if shutil.which("tmux") is None:
+        return _team_error(ap.prog, "no_tmux", "caseback team needs tmux", as_json=args.json)
+
+    ns = argparse.Namespace(
+        demo=False,
+        all=False,
+        desktop=False,
+        agent=None,
+        no_usage_commands=args.no_usage_commands,
+    )
+    agents, problems = watched_agents(ns, str(Path.home()))
+    now = time.time()
+
+    def load(at: float) -> Snapshot:
+        return gather(agents, at, problems, routing=cfg)
+
+    snap = load(now)
+    tmux = Tmux()
+    tmux.refresh(snap.sessions)
+    known: dict[str, str] = {}
+    for agent in agents:
+        known.update(agent.session_certainty())
+    caller = teams.identify_caller(
+        snap.sessions,
+        my_pid=os.getpid(),
+        env_keys=_sender_env_keys(agents),
+        caller_cwd=str(Path.cwd()),
+        known_sessions=known,
+    )
+    if args.action in ("status", "result", "note"):
+        return _run_team_read(ap.prog, args, caller=caller, load=load, snap=snap, tmux=tmux)
+    return _run_team_launch(
+        ap.prog,
+        args,
+        caller=caller,
+        agents=agents,
+        load=load,
+        snap=snap,
+        tmux=tmux,
+        cfg=cfg,
+        now=now,
+    )
 
 
 def wait_command(argv: Sequence[str]) -> int:

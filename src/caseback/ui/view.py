@@ -52,6 +52,17 @@ WAIT_LABELS = {  # what a waiting session needs from you: glyph, words
 }
 
 
+@dataclass(frozen=True)
+class TeamGroup:
+    """Dashboard metadata for a Caseback team header and orphan indicators."""
+
+    team_id: str
+    label: str
+    lead_key: str = ""
+    pending_approvals: int = 0
+    roles: Mapping[str, str] = field(default_factory=dict)  # session key -> role/member label
+
+
 @dataclass
 class Context:
     now: float
@@ -76,6 +87,8 @@ class Context:
     parent_labels: Mapping[str, str] = field(default_factory=dict)  # session key -> clean label
     overlaps: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     delegated: Mapping[str, Sequence[tuple[Session, str]]] = field(default_factory=dict)
+    session_teams: Mapping[str, str] = field(default_factory=dict)  # session key -> team id
+    team_groups: Mapping[str, TeamGroup] = field(default_factory=dict)  # team id -> metadata
 
     def clock(self, ts: float, fmt: str) -> str:
         try:
@@ -830,6 +843,122 @@ def header(snap: Snapshot, ctx: Context) -> list[str]:
     return lines
 
 
+def _render_cards_grid(
+    sessions: list[Session],
+    ctx: Context,
+    body: list[str],
+    spans: dict[str, tuple[int, int]],
+    order: list[str],
+) -> None:
+    columns = 2 if ctx.width >= TWO_COLUMNS_FROM and len(sessions) > 1 else 1
+    gap = 2
+    cell = (ctx.width - gap * (columns - 1)) // columns
+    for i in range(0, len(sessions), columns):
+        group = sessions[i : i + columns]
+        cards = [card(s, cell, ctx) for s in group]
+        tallest = max(len(c) for c in cards)
+        for s, lines in zip(group, cards, strict=True):
+            spans[s.key] = (len(body), len(body) + len(lines) - 1)
+            order.append(s.key)
+            lines.extend([" " * cell] * (tallest - len(lines)))  # level the shorter card
+        for row in zip(*cards, strict=True):
+            line = (" " * gap).join(row)
+            body.append(line + " " * (ctx.width - width(line)))
+
+
+def _team_header_line(
+    team_id: str,
+    lead: Session | None,
+    members: list[Session],
+    ctx: Context,
+) -> str:
+    p = ctx.painter
+    info = ctx.team_groups.get(team_id)
+    all_members = ([lead] if lead is not None else []) + members
+    total_out = sum(s.activity.tokens.output for s in all_members if s.activity)
+    label = (
+        clean(info.label)
+        if info and info.label
+        else (clean(lead.label) if lead is not None else team_id[:8])
+    )
+    count = len(all_members)
+    unit = "agent" if count == 1 else "agents"
+    segs: list[Seg] = [
+        ("▼ TEAM  ", t.bold(t.ACCENT)),
+        (label, t.bold(t.TEXT)),
+        (f" · {count} {unit} · {tokens(total_out)} out", t.MUTED),
+    ]
+    if info and info.pending_approvals > 0:
+        n = info.pending_approvals
+        segs.append((f" · ◆ {n} approval pending (A)", t.bold(t.WARN)))
+    alive_children = [s for s in members if s.alive]
+    active_children = [
+        s for s in alive_children if s.status in (Status.BUSY, Status.WATCHING, Status.WAITING)
+    ]
+    if (lead is None or not lead.alive) and alive_children:
+        n = len(alive_children)
+        segs.append(
+            (
+                f" · ⚠ Lead exited · {n} surviving teammate{'s' if n != 1 else ''}",
+                t.bold(t.WARN),
+            )
+        )
+    elif lead is not None and lead.status is Status.IDLE and active_children:
+        n = len(active_children)
+        segs.append(
+            (
+                f" · Lead idle · {n} active teammate{'s' if n != 1 else ''}",
+                t.ACCENT,
+            )
+        )
+    line = " " + p.fit(segs, max(ctx.width - 1, 10))
+    return line + " " * max(ctx.width - width(line), 0)
+
+
+def _render_team_block(
+    team_id: str,
+    grouped: list[Session],
+    ctx: Context,
+    *,
+    body: list[str],
+    spans: dict[str, tuple[int, int]],
+    order: list[str],
+) -> None:
+    p = ctx.painter
+    info = ctx.team_groups.get(team_id)
+    lead_key = info.lead_key if info else ""
+    lead = next(
+        (
+            s
+            for s in grouped
+            if (lead_key and s.key == lead_key)
+            or (not lead_key and not ctx.links.get(s.key, ("", ""))[0])
+        ),
+        None,
+    )
+    members = [s for s in grouped if s is not lead]
+    body.append(_team_header_line(team_id, lead, members, ctx))
+    if lead is not None:
+        lines = card(lead, ctx.width, ctx)
+        spans[lead.key] = (len(body), len(body) + len(lines) - 1)
+        order.append(lead.key)
+        for line in lines:
+            body.append(line + " " * max(ctx.width - width(line), 0))
+    indent = 3
+    child_width = max(ctx.width - indent, 20)
+    for idx, child in enumerate(members):
+        last_child = idx == len(members) - 1
+        head_prefix = p.paint("└─ " if last_child else "├─ ", t.BORDER)
+        cont_prefix = p.paint("   " if last_child else "│  ", t.BORDER)
+        lines = card(child, child_width, ctx)
+        spans[child.key] = (len(body), len(body) + len(lines) - 1)
+        order.append(child.key)
+        for row_i, line in enumerate(lines):
+            pref = head_prefix if row_i == 0 else cont_prefix
+            full = pref + line
+            body.append(full + " " * max(ctx.width - width(full), 0))
+
+
 # ── frame ───────────────────────────────────────────────────────────────────
 def build(snap: Snapshot, ctx: Context, *, unfiltered: Snapshot | None = None) -> Frame:
     # A filter hides cards, but an editor out of view can still overwrite this file.
@@ -858,20 +987,26 @@ def build(snap: Snapshot, ctx: Context, *, unfiltered: Snapshot | None = None) -
     body: list[str] = []
     spans: dict[str, tuple[int, int]] = {}
     order: list[str] = []
-    columns = 2 if ctx.width >= TWO_COLUMNS_FROM and len(sessions) > 1 else 1
-    gap = 2
-    cell = (ctx.width - gap * (columns - 1)) // columns
-    for i in range(0, len(sessions), columns):
-        group = sessions[i : i + columns]
-        cards = [card(s, cell, ctx) for s in group]
-        tallest = max(len(c) for c in cards)
-        for s, lines in zip(group, cards, strict=True):
-            spans[s.key] = (len(body), len(body) + len(lines) - 1)
-            order.append(s.key)
-            lines.extend([" " * cell] * (tallest - len(lines)))  # level the shorter card
-        for row in zip(*cards, strict=True):
-            line = (" " * gap).join(row)
-            body.append(line + " " * (ctx.width - width(line)))
+    if not ctx.session_teams:
+        _render_cards_grid(sessions, ctx, body, spans, order)
+        return Frame(header(snap, ctx), body, spans, order)
+
+    team_buckets: dict[str, list[Session]] = {}
+    team_order: list[str] = []
+    solo: list[Session] = []
+    for s in sessions:
+        tid = ctx.session_teams.get(s.key, "")
+        if tid:
+            if tid not in team_buckets:
+                team_order.append(tid)
+                team_buckets[tid] = []
+            team_buckets[tid].append(s)
+        else:
+            solo.append(s)
+    for tid in team_order:
+        _render_team_block(tid, team_buckets[tid], ctx, body=body, spans=spans, order=order)
+    if solo:
+        _render_cards_grid(solo, ctx, body, spans, order)
     return Frame(header(snap, ctx), body, spans, order)
 
 

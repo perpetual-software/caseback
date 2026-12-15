@@ -6,6 +6,29 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-15
+
+### Added
+
+- **Caseback Teams** starts with one Lead. Enable `[teams]` with `enabled = true` in
+  your config, then press `Ctrl-E` in `n` → Auto or `a` to preview the Lead and
+  available teammates. Teams is off by default.
+- The Lead can delegate work across providers, share notes and collect replies while
+  continuing its own work. Use `caseback team status` and `caseback team result` to
+  check progress. Add `--wait --timeout 600` to wait up to ten minutes (exit 124 on
+  timeout). All team commands support `--json`.
+- The dashboard groups each team, totals output tokens and highlights pending approvals
+  and teammates still running after the Lead exits. Press `A` to inspect a request,
+  then `y` or `n` to decide.
+- By default, writes require approval and a separate Git worktree. Only the Lead can
+  launch teammates. Project rules, usage limits and the team size cap apply.
+- `caseback team review` starts an independent read-only review in the developer’s
+  checkout. Results include the branch, base commit and diff summary. Caseback leaves
+  merging and cleanup to you.
+- With usage learning enabled, `U` and `caseback usage` show delegation by provider.
+  Usage history links records by opaque team ID. A separate private team cache can
+  contain prompts, notes and replies even when learning is off.
+
 ## [0.14.0] - 2026-12-14
 
 ### Added
@@ -509,7 +532,8 @@ First release.
 - `--once` and `--json` snapshots, and a `--demo` mode with made-up sessions.
 - Keyboard navigation, a details view, and opening a session's folder.
 
-[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/perpetual-software/caseback/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/perpetual-software/caseback/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/perpetual-software/caseback/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/perpetual-software/caseback/compare/v0.11.0...v0.12.0

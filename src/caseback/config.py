@@ -99,6 +99,20 @@ class Project:
 
 
 STRATEGIES = ("balanced", "quality", "economy", "reset")
+MAX_TEAM_AGENTS = 16
+
+
+@dataclass(frozen=True)
+class TeamsConfig:
+    """Opt-in multi-provider team delegation settings (`[teams]`)."""
+
+    enabled: bool = False
+    max_agents: int = 4
+    max_depth: int = 1
+    cross_provider: bool = True
+    approve_read_only: bool = False
+    approve_writes: bool = True
+    require_worktrees: bool = True
 
 
 @dataclass(frozen=True)
@@ -118,6 +132,7 @@ class RoutingConfig:
     strategy: str = "balanced"
     learn: bool = False
     projects: dict[Path, Project] = field(default_factory=dict)
+    teams: TeamsConfig = field(default_factory=TeamsConfig)
 
     def project(self, cwd: str) -> Project:
         """Closest configured folder wins. Resolve symlinks before matching."""
@@ -152,6 +167,17 @@ ROUTING_KEYS = frozenset(
 )
 ROLE_KEYS = frozenset({"candidates", "read_only"})
 SEND_KEYS = frozenset({"enabled", "history"})
+TEAMS_KEYS = frozenset(
+    {
+        "enabled",
+        "max_agents",
+        "max_depth",
+        "cross_provider",
+        "approve_read_only",
+        "approve_writes",
+        "require_worktrees",
+    }
+)
 
 
 def load_config(path: Path | None = None) -> RoutingConfig:
@@ -171,9 +197,9 @@ def load_config(path: Path | None = None) -> RoutingConfig:
 
     warnings: list[str] = [
         f"unknown table or key {key!r} (expected [routing], [providers.<id>], "
-        "[projects.<path>], [roles.<name>] and [send])"
+        "[projects.<path>], [roles.<name>], [send] and [teams])"
         for key in raw
-        if key not in ("routing", "roles", "send", "providers", "projects")
+        if key not in ("routing", "roles", "send", "providers", "projects", "teams")
     ]
     routing = raw.get("routing", {})
     if not isinstance(routing, dict):
@@ -238,11 +264,13 @@ def load_config(path: Path | None = None) -> RoutingConfig:
         warnings.append("[routing] learn should be true or false")
         learn = False
     enabled, history = _send_options(raw.get("send", {}), warnings)
+    teams = _teams_options(raw.get("teams", {}), warnings)
     return RoutingConfig(
         high_usage_percent=high_usage,
         strategy=strategy,
         learn=learn,
         projects=_projects(raw.get("projects", {}), warnings),
+        teams=teams,
         show_warm_session=show_warm_session,
         default_order=default_order,
         roles=roles,
@@ -412,3 +440,43 @@ def _projects(raw: object, warnings: list[str]) -> dict[Path, Project]:
             strategy = ""
         result[path] = Project(allowed, prefer, strategy)
     return result
+
+
+def _teams_options(raw: object, warnings: list[str]) -> TeamsConfig:
+    if not isinstance(raw, dict):
+        warnings.append("teams should be a table: [teams]")
+        return TeamsConfig()
+    warnings += [f"[teams]: unknown key {key!r}" for key in raw if key not in TEAMS_KEYS]
+    enabled = raw.get("enabled", False)
+    if not isinstance(enabled, bool):
+        warnings.append("[teams] enabled should be true or false, so teams stays off")
+        return TeamsConfig()
+    max_agents = raw.get("max_agents", 4)
+    if (
+        isinstance(max_agents, bool)
+        or not isinstance(max_agents, int)
+        or not 2 <= max_agents <= MAX_TEAM_AGENTS
+    ):
+        warnings.append(f"[teams] max_agents should be an integer from 2 to {MAX_TEAM_AGENTS}")
+        max_agents = 4
+    max_depth = raw.get("max_depth", 1)
+    if isinstance(max_depth, bool) or max_depth != 1:
+        warnings.append("[teams] max_depth must be 1 (only one level of delegation is supported)")
+        max_depth = 1
+
+    def flag(key: str, default: bool) -> bool:
+        value = raw.get(key, default)
+        if not isinstance(value, bool):
+            warnings.append(f"[teams] {key} should be true or false")
+            return default
+        return value
+
+    return TeamsConfig(
+        enabled=enabled,
+        max_agents=max_agents,
+        max_depth=max_depth,
+        cross_provider=flag("cross_provider", True),
+        approve_read_only=flag("approve_read_only", False),
+        approve_writes=flag("approve_writes", True),
+        require_worktrees=flag("require_worktrees", True),
+    )

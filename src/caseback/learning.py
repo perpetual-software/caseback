@@ -5,11 +5,12 @@ from __future__ import annotations
 import hashlib
 import math
 import os
+import re
 import secrets
 import sqlite3
 import time
 from collections import Counter, defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,6 +28,8 @@ MIN_SAMPLES = 3
 MIN_PERCENT = 0.0001
 BUSY_TIMEOUT = 0.5
 ERRORS = (OSError, sqlite3.Error, ValueError, TypeError, OverflowError)
+SCHEMA_VERSION = 2
+TEAM_ID = re.compile(r"^[0-9a-f]{32}$")
 
 
 def digest(value: str) -> str:
@@ -47,11 +50,12 @@ def project_id(cwd: str) -> str:
 
 SCHEMA = {
     "launches": """at REAL, id TEXT PRIMARY KEY, project TEXT, role TEXT, agent TEXT,
-                   model TEXT, effort TEXT, kind TEXT""",
+                   model TEXT, effort TEXT, kind TEXT, team TEXT NOT NULL DEFAULT ''""",
     "turns": """at REAL, id TEXT, agent TEXT, model TEXT, effort TEXT, role TEXT,
                 plan TEXT, window TEXT, cost REAL, PRIMARY KEY(id, window)""",
     "activity": """at REAL, session TEXT, agent TEXT, model TEXT, total INTEGER,
-                   delta INTEGER, PRIMARY KEY(session, total)""",
+                   delta INTEGER, team TEXT NOT NULL DEFAULT '',
+                   PRIMARY KEY(session, total)""",
     "resets": """at REAL, agent TEXT, window TEXT, unused REAL, PRIMARY KEY(agent, window, at)""",
 }
 
@@ -72,21 +76,40 @@ def reader() -> Iterator[sqlite3.Connection]:
         db.close()
 
 
+def _has_column(db: sqlite3.Connection, table: str, column: str) -> bool:
+    rows = db.execute(f"PRAGMA table_info({table})").fetchall()
+    return any(row[1] == column for row in rows)
+
+
 def _initialize(db: sqlite3.Connection, target: Path) -> None:
     # Switching from a rollback journal to WAL requires an exclusive lock. Serialize
-    # first opens across dashboards, including upgrades of existing unversioned files.
+    # first opens and schema upgrades across dashboards.
     with lock_file(target):
-        if db.execute("PRAGMA user_version").fetchone()[0]:
+        version = int(db.execute("PRAGMA user_version").fetchone()[0])
+        if version >= SCHEMA_VERSION:
             return
-        db.execute("PRAGMA journal_mode=WAL")
+        if version == 0:
+            db.execute("PRAGMA journal_mode=WAL")
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                for table, columns in SCHEMA.items():
+                    db.execute(f"CREATE TABLE IF NOT EXISTS {table} ({columns})")
+                    db.execute(f"CREATE INDEX IF NOT EXISTS {table}_at ON {table}(at)")
+                db.execute("CREATE INDEX IF NOT EXISTS activity_team ON activity(team)")
+                db.execute("CREATE TABLE IF NOT EXISTS maintenance (pruned_at REAL)")
+                if not db.execute("SELECT 1 FROM maintenance").fetchone():
+                    db.execute("INSERT INTO maintenance VALUES (NULL)")
+                db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            return
         with db:
             db.execute("BEGIN IMMEDIATE")
-            for table, columns in SCHEMA.items():
-                db.execute(f"CREATE TABLE IF NOT EXISTS {table} ({columns})")
-                db.execute(f"CREATE INDEX IF NOT EXISTS {table}_at ON {table}(at)")
-            db.execute("CREATE TABLE maintenance (pruned_at REAL)")
-            db.execute("INSERT INTO maintenance VALUES (NULL)")
-            db.execute("PRAGMA user_version=1")
+            if version < 2:
+                if not _has_column(db, "launches", "team"):
+                    db.execute("ALTER TABLE launches ADD COLUMN team TEXT NOT NULL DEFAULT ''")
+                if not _has_column(db, "activity", "team"):
+                    db.execute("ALTER TABLE activity ADD COLUMN team TEXT NOT NULL DEFAULT ''")
+                db.execute("CREATE INDEX IF NOT EXISTS activity_team ON activity(team)")
+            db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
 
 @contextmanager
@@ -98,7 +121,7 @@ def database(now: float) -> Iterator[sqlite3.Connection]:
         target.touch(mode=0o600, exist_ok=True)
     db = sqlite3.connect(target, timeout=BUSY_TIMEOUT)
     try:
-        if not db.execute("PRAGMA user_version").fetchone()[0]:
+        if int(db.execute("PRAGMA user_version").fetchone()[0]) < SCHEMA_VERSION:
             _initialize(db, target)
         with db:
             db.execute("BEGIN IMMEDIATE")
@@ -127,17 +150,20 @@ class Launch:
     model: str
     effort: str
     kind: str  # auto, override or manual
+    team: str = ""  # opaque 32-hex Caseback team id, or ""
 
     def record(self) -> str:
         """Called only after tmux created a pane. Return its opaque correlation id."""
         if self.model and not plain_model_id(self.model):
             return ""
+        team_id = self.team if TEAM_ID.fullmatch(self.team) else ""
         uid = secrets.token_hex(16)
         now = time.time()
         try:
             with database(now) as db:
                 db.execute(
-                    "INSERT INTO launches VALUES (?,?,?,?,?,?,?,?)",
+                    "INSERT INTO launches (at,id,project,role,agent,model,effort,kind,team) "
+                    "VALUES (?,?,?,?,?,?,?,?,?)",
                     (
                         now,
                         uid,
@@ -147,6 +173,7 @@ class Launch:
                         self.model,
                         self.effort,
                         self.kind,
+                        team_id,
                     ),
                 )
         except ERRORS:
@@ -270,7 +297,12 @@ class Observer:
         self.loaded_at = 0.0
         self.tags: set[str] = set()
 
-    def observe(self, snap: Snapshot, tags: dict[str, str]) -> None:
+    def observe(
+        self,
+        snap: Snapshot,
+        tags: dict[str, str],
+        team_tags: Mapping[str, str] | None = None,
+    ) -> None:
         now = snap.taken_at
         prev, self.previous = self.previous, snap
         new_tags = set(tags.values())
@@ -285,6 +317,7 @@ class Observer:
             return
         old = {s.key: s for s in prev.sessions if s.alive}
         rows = []
+        teams_map = team_tags or {}
         for s in snap.sessions:
             last = old.get(s.key)
             if not (s.alive and s.activity):
@@ -294,7 +327,11 @@ class Observer:
             total = s.activity.tokens.output
             baseline = last.activity.tokens.output if last and last.activity else 0
             if total > baseline:
-                rows.append((now, digest(s.key), s.agent, _model(s), total, total - baseline))
+                raw_team = teams_map.get(s.key, "")
+                team_id = raw_team if TEAM_ID.fullmatch(raw_team) else ""
+                rows.append(
+                    (now, digest(s.key), s.agent, _model(s), total, total - baseline, team_id)
+                )
         limits = {lim.agent: lim for lim in snap.limits}
         turns, resets = [], []
         for agent in self.pending.keys() - limits.keys():
@@ -370,7 +407,7 @@ class Observer:
         try:
             with database(now) as db:
                 # Two dashboards may see the same session at different polling rates.
-                for at, session_hash, agent, model, total, delta in rows:
+                for at, session_hash, agent, model, total, delta, team_id in rows:
                     seen = (
                         db.execute(
                             "SELECT max(total) FROM activity WHERE session=?", (session_hash,)
@@ -379,8 +416,17 @@ class Observer:
                     )
                     if total > seen:
                         db.execute(
-                            "INSERT INTO activity VALUES (?,?,?,?,?,?)",
-                            (at, session_hash, agent, model, total, min(delta, total - seen)),
+                            "INSERT INTO activity (at,session,agent,model,total,delta,team) "
+                            "VALUES (?,?,?,?,?,?,?)",
+                            (
+                                at,
+                                session_hash,
+                                agent,
+                                model,
+                                total,
+                                min(delta, total - seen),
+                                team_id,
+                            ),
                         )
                 db.executemany("INSERT OR IGNORE INTO turns VALUES (?,?,?,?,?,?,?,?,?)", turns)
                 db.executemany("INSERT OR IGNORE INTO resets VALUES (?,?,?,?)", resets)

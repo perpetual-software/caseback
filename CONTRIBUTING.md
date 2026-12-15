@@ -68,6 +68,7 @@ src/caseback/
   route.py           picks a provider and model for Auto, route, ask, a and H
   learning.py        observes usage changes and keeps opt-in local history
   usage.py           summarises usage history for U and caseback usage
+  teams.py           checks Lead identity, coordinates approvals and collects team results
   send.py            delivers a message to a running session and checks for a reply
   messaging.py       handles optional message history and skill installation
   ask.py             caseback ask --wait: finds the session it started, waits, reads its reply

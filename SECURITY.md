@@ -18,9 +18,16 @@ Security fixes go into the latest release.
 caseback reads coding agents' local session files and transcripts. Those contain your prompts,
 file paths and tool output. With tmux, it also moves panes, binds one key and starts agents'
 own commands, and ends or restarts a session's process when you ask it to. With `caseback
-send` turned on, it types messages into running sessions. A prompt you give `a`, `H` or
-`caseback ask` goes to the agent on its command line, where, as for any program, other users
-of the machine can see it with `ps`. We treat these as security bugs:
+send` turned on, it types messages into running sessions. A prompt from `a`, `H`,
+`caseback ask` or a team launch goes to the agent on its command line, where, as for any program, other users
+of the machine can see it with `ps`. Each provider receives its own task.
+
+Teams stores operational state in `~/.cache/caseback/teams/<id>/`, even with learning off.
+This can include checkout paths, session identifiers, approval prompts after a decision,
+shared notes, errors and collected replies. The usage database's 30-day retention limit
+and `caseback usage --clear` do not apply to these files. Keep them out of bug reports.
+
+We treat these as security bugs:
 
 - caseback opening, copying or sending anything it shouldn't, for example the `*.key`
   credential files beside Claude Code's session files;
@@ -38,12 +45,16 @@ of the machine can see it with `ps`. We treat these as security bugs:
   long to give tmux in one line, readable only by you, deleted by the session's shell once
   read, and any left unread deleted, once over an hour old, the next time one is written),
   opt-in usage history writing outside `~/.cache/caseback/usage/` or storing prompts,
-  replies, raw project paths or raw session IDs,
+  replies, notes, raw project paths or raw session IDs (only opaque 32-hex team IDs link
+  delegation accounting),
+  team state, pending approvals and shared notes writing outside
+  `~/.cache/caseback/teams/<id>/` (private `0700` dirs and `0600` files),
   messaging writing anything except empty locks and opt-in private history in
   `~/.cache/caseback/send/` (the dashboard uses the same files),
   or anything writing `~/.config/caseback/config.toml`;
-- installing a skill without `caseback send --install-skill`, overwriting an existing
-  skill, or writing outside the two documented personal skill locations during install.
+- installing a skill without `caseback send --install-skill` or `caseback team install-skill`,
+  overwriting an existing skill or symlink, or writing outside the two documented personal
+  skill locations during install.
 - caseback running any command other than an adapter's own start, resume, restart, usage,
   plan lookup or model-list command (such as `agy usage --json`, `claude auth status --json`
   or `agy models`), the system tools the
@@ -52,8 +63,8 @@ of the machine can see it with `ps`. We treat these as security bugs:
   git settings add (an external diff tool, text conversion, a file-system monitor, a
   hook or filter command), locking the original checkout's index or building a command from unchecked
   text in an agent's files, such as a conversation id, title, folder or model name;
-- caseback creating a Git worktree without an explicit request (`ask --worktree` or
-  `Ctrl-G` enabled in `a`), changing the original checkout's files or index during setup,
+- caseback creating a Git worktree outside `ask --worktree`, a launch with `Ctrl-G`
+  enabled or a team launch configured to use a worktree, changing the original checkout's files or index during setup,
   or starting the task in the original folder when the worktree couldn't be created.
   Worktrees share repository metadata and do not sandbox the agent itself.
 - caseback taking a lock an agent uses to mark a running conversation (Codex CLI's
@@ -67,7 +78,7 @@ of the machine can see it with `ps`. We treat these as security bugs:
   going without its first line saying who it's from, or reaching the pane as anything but
   one paste and one Enter (a control character in it acting as a key, say); or the message
   going on a command line, where `ps` would show it;
-- a session started read-only (by `caseback ask --read-only`, by `a`, `H` or `ask` with a
+- a session started read-only (by `caseback ask --read-only`, by `a`, `H`, `ask` or Teams with a
   read-only role, or by you with `codex --sandbox read-only` or `agy --mode plan`) coming
   back from `R` or `u` with more access than it had, or being reported read-only when it
   isn't. Read-only is each agent's own mode, which asks you before changing anything: that
@@ -81,9 +92,15 @@ of the machine can see it with `ps`. We treat these as security bugs:
 - a restart (`R`) replacing anything in a tmux pane other than the session you chose, after
   it ended, or caseback's own wrapper left waiting there;
 - text from a session, or a folder's name, reaching tmux as a command, format or style
-  (pane tags `@caseback-parent` and `@caseback-role` accept only validated session keys and
-  role names, and a `#` in a folder is doubled);
-- an agent's reply, which `caseback ask --wait` prints, reaching the terminal as an escape
+  (pane tags `@caseback-parent`, `@caseback-role` and `@caseback-team` accept only validated
+  session keys, role names and opaque 32-hex team IDs, and a `#` in a folder is doubled);
+- a teammate bypassing `max_depth = 1`, project provider restrictions, or write approval
+  rules through `caseback team` or direct `caseback ask`, or an approval request creating a
+  worktree or launching a pane before a deliberate dashboard approval bound to the exact
+  launch details (or after dashboard detachment, timeout, or Lead exit). Team controls govern
+  Caseback launches only; processes running under the same user account can still invoke
+  provider CLIs directly, and pane tags alone cannot isolate mutually untrusted processes.
+- an agent's reply, which `caseback ask --wait` or `caseback team result` prints, reaching the terminal as an escape
   sequence;
 - `Ctrl-\` bound over a binding you made yourself, acting for a terminal other than the one
   you use caseback from, or left bound after caseback quits;
