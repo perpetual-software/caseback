@@ -147,6 +147,7 @@ class Transcript:
         # wrote there: Claude Code records the ExitPlanMode call only once it's answered
         self._plan_path = ""
         self._plan_written = ""
+        self._last_response_msg_id = ""
         self.running_agents: dict[str, str] = {}  # running agent calls: tool id -> asked
         self.background_calls: frozenset[str] = frozenset()
         # tool_use id -> (launched at, agent id), for background sub-agents still working
@@ -355,13 +356,27 @@ class Transcript:
                     if synthetic:
                         a.last_error = text.strip()
                         a.last_response = ""
+                        a.response_final = False
+                        self._last_response_msg_id = ""
                         self._event(ts, "error", text.strip())
                     else:
                         a.last_action = "said: " + text
                         self._event(ts, "said", text)
                         texts.append(text.strip())
+        msg_id = str(message.get("id") or "")
+        end_turn = message.get("stop_reason") == "end_turn"
         if texts:
-            a.set_response("\n\n".join(texts), ts)
+            a.set_response("\n\n".join(texts), ts, final=end_turn)
+            self._last_response_msg_id = msg_id
+        elif (
+            not side
+            and not synthetic
+            and end_turn
+            and msg_id
+            and msg_id == self._last_response_msg_id
+            and a.last_response
+        ):
+            a.response_final = True
 
     def _user(self, d: Record, message: Record, ts: float) -> None:
         a = self.activity

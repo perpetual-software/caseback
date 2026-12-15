@@ -480,3 +480,47 @@ def test_a_new_prompt_clears_the_error_of_the_turn_before(tmp_path: Path) -> Non
     records = [prompt("hi", at=NOW - 60), api_err, prompt("try again", at=NOW - 30)]
     a = parse(tmp_path / "again.jsonl", records).activity
     assert a.last_error == ""
+
+
+def test_split_chunk_end_turn_marks_response_final_and_synthetic_error_clears_it(
+    tmp_path: Path,
+) -> None:
+    text_chunk: dict[str, object] = {
+        "type": "assistant",
+        "timestamp": iso(NOW - 20),
+        "message": {
+            "id": "msg_split",
+            "model": "claude-opus-5-5",
+            "stop_reason": None,
+            "content": [{"type": "text", "text": "Done and verified."}],
+        },
+    }
+    end_chunk: dict[str, object] = {
+        "type": "assistant",
+        "timestamp": iso(NOW - 19),
+        "message": {
+            "id": "msg_split",
+            "model": "claude-opus-5-5",
+            "stop_reason": "end_turn",
+            "content": [],
+        },
+    }
+    a = parse(tmp_path / "split.jsonl", [prompt("go", at=NOW - 30), text_chunk, end_chunk]).activity
+    assert a.last_response == "Done and verified."
+    assert a.response_final is True
+
+    api_err = {
+        "type": "assistant",
+        "timestamp": iso(NOW - 10),
+        "isApiErrorMessage": True,
+        "message": {
+            "id": "msg_err",
+            "model": "<synthetic>",
+            "content": [{"type": "text", "text": "API Error: 529 Overloaded"}],
+        },
+    }
+    b = parse(
+        tmp_path / "err_after.jsonl", [prompt("go", at=NOW - 30), text_chunk, end_chunk, api_err]
+    ).activity
+    assert b.last_response == ""
+    assert b.response_final is False

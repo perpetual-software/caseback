@@ -1044,7 +1044,9 @@ def send_command(argv: Sequence[str]) -> int:
     ap.add_argument("message", nargs="*", help="the message, or - to read it from stdin")
     modes = ap.add_mutually_exclusive_group()
     modes.add_argument(
-        "--history", action="store_true", help="show recent confirmed messages and replies"
+        "--history",
+        action="store_true",
+        help="show queued sends, delivery status and observed replies",
     )
     modes.add_argument(
         "--install-skill",
@@ -1107,7 +1109,8 @@ def send_command(argv: Sequence[str]) -> int:
             else:
                 for row in rows:
                     print(messaging.summary(row))
-                    print("  " + row["message"])
+                    if row["message"]:
+                        print("  " + row["message"])
                     if row["response"]:
                         print("  ↳ " + row["response"])
         return 0

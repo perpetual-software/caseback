@@ -2484,6 +2484,15 @@ def _delegated_turn_finished(session: Session) -> bool:
         return False
     if session.status is Status.WAITING and session.waiting_for is WaitReason.PLAN:
         return bool(a.last_response)
+    if (
+        session.status is Status.WATCHING
+        and session.agent == "claude"
+        and a.response_final
+        and a.last_response
+        and a.last_response_at >= a.last_prompt_at
+        and a.last_turn_end >= a.last_response_at
+    ):
+        return True
     if session.status is not Status.IDLE:
         return False
     return bool(a.last_response or a.last_error or a.turn_durations_ms)

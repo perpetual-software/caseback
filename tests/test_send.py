@@ -865,3 +865,216 @@ def test_message_round_trip_in_disposable_tmux(real_tmux: Run, tmp_path: Path) -
     assert result.status == "done", result.reason
     assert b"check receipt" in out.read_bytes()
     assert messaging.history()[0]["response"] == "Verified reply"
+
+
+@pytest.mark.parametrize("history", [False, True])
+def test_wait_rejects_send_back_and_collects_final_claude_reply_while_watching(
+    tmp_path: Path, history: bool
+) -> None:
+    from caseback import messaging
+    from caseback.agents.claude.transcript import Transcript
+
+    from conftest import iso, prompt, said, write_jsonl
+
+    origin = _session("origin", title="Reports", pid=1000, status=Status.BUSY)
+    cfg = replace(ON, send_history=history)
+
+    def reply(session: Session) -> Session:
+        assert session.activity is not None
+        # The receiving agent tries a separate queued return while its caller waits.
+        reverse = World([origin, session])
+        result = _send(
+            reverse,
+            target=origin.key,
+            cfg=cfg,
+            queue=True,
+            ancestors_of=lambda _: [PID],
+            sleep=lambda _: pytest.fail("circular wait"),
+        )
+        assert result.exit_code == 1
+        assert "final reply" in result.reason
+        assert not _typed(reverse)
+        if history:
+            [row] = messaging.history()
+            assert row["status"] == "awaiting_reply"
+        path = tmp_path / "response.jsonl"
+        answer = said("Ready", NOW + 20)
+        answer["message"]["stop_reason"] = "end_turn"
+        write_jsonl(
+            path,
+            [
+                prompt(session.activity.last_prompt, NOW + 10),
+                answer,
+                {
+                    "type": "system",
+                    "subtype": "turn_duration",
+                    "durationMs": 10000,
+                    "timestamp": iso(NOW + 21),
+                },
+            ],
+        )
+        tr = Transcript(path)
+        tr.update(NOW + 22)
+        return replace(session, status=Status.WATCHING, activity=tr.activity)
+
+    world = World([origin, _session()], after=[_busy, reply, _replied("too late")])
+    result = _send(world, wait=True, queue=True, cfg=cfg, timeout=10)
+    assert result.response == "Ready"
+    assert "Sender is waiting" in world.pasted[0]
+    assert world.entered == 1
+    assert not messaging.circular_wait("claude:abc123", origin.key)
+    if history:
+        [row] = messaging.history()
+        assert (row["status"], row["response"]) == ("done", "Ready")
+    else:
+        assert not messaging.history_path().exists()
+
+
+@pytest.mark.parametrize(("final", "end"), [(False, NOW + 15), (True, 0), (True, NOW + 11)])
+def test_watching_requires_final_text_and_a_matching_turn_end(final: bool, end: float) -> None:
+    def watching(s: Session) -> Session:
+        s = _says("checking")(s)
+        assert s.activity
+        s.activity.response_final = final
+        s.activity.last_turn_end = end
+        return replace(s, status=Status.WATCHING)
+
+    world = World([_session()], after=[watching, watching, _replied("complete")])
+    assert _send(world, wait=True, timeout=5).response == "complete"
+
+
+def test_wait_detects_longer_cycles_and_releases_locks_on_exit() -> None:
+    from caseback import messaging
+
+    with messaging.active_send("aabbcc", "a", "b"), messaging.active_send("ddeeff", "b", "c"):
+        assert messaging.circular_wait("c", "a")
+        assert not messaging.circular_wait("d", "a")
+        assert not messaging.circular_wait("a", "b")
+    assert not messaging.circular_wait("c", "a")
+
+
+@pytest.mark.parametrize("queued", [True, False])
+def test_interrupted_history_distinguishes_queue_from_confirmed_delivery(queued: bool) -> None:
+    from caseback import messaging
+
+    def cancel(_: float) -> None:
+        if not queued and not world.entered:
+            return
+        if not messaging.history_path().exists():
+            return
+        [row] = messaging.history()
+        assert row["status"] == ("queued" if queued else "awaiting_reply")
+        raise KeyboardInterrupt
+
+    world = World([_session(status=Status.BUSY if queued else Status.IDLE)])
+    with pytest.raises(KeyboardInterrupt):
+        _send(world, wait=True, queue=queued, cfg=replace(ON, send_history=True), sleep=cancel)
+    [row] = messaging.history()
+    assert row["status"] == ("interrupted" if queued else "reply_interrupted")
+    assert row["message"] == ("" if queued else "Add the fix")
+    assert world.entered == int(not queued)
+    assert not row["response"]
+
+
+def test_queue_timeout_does_not_save_unsent_text() -> None:
+    from caseback import messaging
+
+    world = World([_session(status=Status.BUSY)])
+    _send(world, queue=True, timeout=0, cfg=replace(ON, send_history=True))
+    [row] = messaging.history()
+    assert row["status"] == "delivery_timed_out"
+    assert "Add the fix" not in messaging.history_path().read_text()
+
+
+def test_wait_registration_dies_with_the_sender_process() -> None:
+    import subprocess
+    import sys
+
+    from caseback import messaging
+
+    # Simulate a shell killed without running context manager cleanup.
+    code = """
+import os
+from caseback import messaging
+with messaging.active_send('abc123', 'claude:first', 'claude:second'):
+    print('ready', flush=True)
+    input()
+    os._exit(0)
+"""
+    with subprocess.Popen(
+        [sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    ) as process:
+        assert process.stdout is not None
+        assert process.stdout.readline().strip() == "ready"
+        try:
+            assert messaging.circular_wait("claude:second", "claude:first")
+            [lock] = messaging.history_path().parent.glob("active-*.lock")
+            assert "claude" not in lock.name
+            assert lock.stat().st_size == 0
+        finally:
+            process.communicate("\n", timeout=5)
+    assert process.returncode == 0
+    assert not messaging.circular_wait("claude:second", "claude:first")
+
+
+def test_wait_rejects_replacement_process_even_with_the_same_tag() -> None:
+    def replaced(session: Session) -> Session:
+        return replace(_replied("wrong process")(session), pid=PID + 1)
+
+    for during_confirmation in (True, False):
+        world = World([_session()], after=[replaced] if during_confirmation else [_busy, replaced])
+        result = _send(world, wait=True, timeout=5)
+        assert result.status == "failed"
+        assert not result.response
+        assert "changed process" in result.reason
+        assert result.pane_id == PANE
+
+
+def test_passive_wait_omits_do_not_use_caseback_send_hint() -> None:
+    world = World([_session()], after=[_busy, _replied("All set")])
+    result = _send(
+        world,
+        wait=True,
+        announce_wait=False,
+        cfg=replace(ON, send_history=True),
+        timeout=5,
+    )
+    assert result.status == "done"
+    assert result.response == "All set"
+    assert "Sender is waiting" not in world.pasted[0]
+    assert "Do not use caseback send" not in world.pasted[0]
+
+
+def test_dry_run_rejects_circular_wait() -> None:
+    from caseback import messaging
+
+    origin = _session("origin", title="Origin", pid=1000, status=Status.IDLE)
+    target = _session("target", title="Target", pid=PID, status=Status.IDLE)
+    world = World([origin, target])
+    with messaging.active_send("aabbcc", origin.key, target.key):
+        res = _send(
+            world,
+            target=origin.key,
+            dry_run=True,
+            ancestors_of=lambda _: [PID],
+        )
+    assert res.status == "failed"
+    assert "circular wait" in res.reason
+
+
+def test_stale_unlocked_active_lock_files_are_swept() -> None:
+    import os
+    import time
+
+    from caseback import messaging
+
+    folder = messaging.history_path().parent
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    stale = folder / (
+        f"active-aabbcc-{messaging._digest('a')}-{messaging._digest('b')}-leftover.lock"
+    )
+    stale.write_bytes(b"")
+    old = time.time() - messaging._STALE_LOCK_SECONDS - 5.0
+    os.utime(stale, (old, old))
+    assert not messaging.circular_wait("b", "a")
+    assert not stale.exists()

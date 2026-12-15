@@ -6,6 +6,19 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-15
+
+### Fixed
+
+- `caseback send --wait` asks for a direct answer and collects a verified final
+  Claude Code reply even when background commands keep the session watching
+  (including `caseback team result --wait`). Dashboard `m` messages keep passive
+  reply recording without injecting the CLI wait hint. Caseback rejects circular
+  sends between identified sessions sharing a cache, including with `--dry-run`,
+  and sweeps stale unlocked wait locks after crashes.
+- Opt-in message history shows queued sends, delivery, pending replies and interrupted
+  waits. Message previews are saved only after delivery is confirmed.
+
 ## [0.15.0] - 2026-12-15
 
 ### Added
@@ -537,7 +550,8 @@ First release.
 - `--once` and `--json` snapshots, and a `--demo` mode with made-up sessions.
 - Keyboard navigation, a details view, and opening a session's folder.
 
-[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.15.1...HEAD
+[0.15.1]: https://github.com/perpetual-software/caseback/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/perpetual-software/caseback/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/perpetual-software/caseback/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/perpetual-software/caseback/compare/v0.12.0...v0.13.0

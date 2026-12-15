@@ -607,11 +607,13 @@ any reason delivery is blocked. Type your message, then press `Enter` to send or
 again just before sending. Keep caseback open until you see confirmation.
 
 **Local history.** Press `M` to read recent messages, `↑↓` to scroll, `r` to refresh
-and `Esc` to close. With `history = true`, caseback keeps the last 50 confirmed
-messages, including sender, recipient, time and up to 500 characters each of the
-message and observed reply. Dashboard sends watch for a reply for up to 20 minutes
-while caseback stays open. CLI sends track replies only with `--wait`. A timeout
-or interruption can leave a confirmed message without a recorded reply.
+and `Esc` to close. With `history = true`, caseback keeps the last 50 entries.
+Queued sends show sender, recipient, time and status. Only confirmed deliveries
+include previews of the message and observed reply (up to 500 characters each).
+History distinguishes queueing, delivery, waiting for a reply, completion, timeouts
+and interruption. If a send was interrupted during delivery, check the recipient
+before retrying. Dashboard sends watch for a reply for up to 20 minutes while
+caseback stays open. CLI sends track replies only with `--wait`.
 The private file `~/.cache/caseback/send/history.json` honours `$XDG_CACHE_HOME`.
 Previews may contain sensitive information. Turning history off stops new records.
 Delete that file to remove stored previews. `--dry-run` never adds an entry.
@@ -661,10 +663,18 @@ show the message's tag. If they don't, `send` says so and exits 1, without press
 again. The timeout covers queueing, delivery confirmation and waiting for a reply.
 If it expires after Enter, check the session before retrying as the message may have arrived.
 
-**`--wait`** prints the session's reply to this message, not an earlier one, once its turn
-is over (a plan it stops to have approved counts). It says on stderr if the session stops
-to wait on you. If another prompt replaces the message or the session exits before
-caseback can verify a finished turn, it exits 1. It never closes the session.
+**`--wait`** tells the recipient to answer in its final response. Caseback prints that
+answer for the caller. Sending a separate message back can leave both sessions waiting.
+When Caseback can identify the senders and they share a cache, it rejects circular
+waits before typing. Active sends use temporary empty lock files named with a random
+message ID and hashes of the session keys. This works with history disabled too.
+
+A plan awaiting approval counts as a reply. Claude Code may keep watching background
+commands after answering. In that state, Caseback requires both a final answer and a
+recorded turn end for the tagged prompt. It still only types into idle sessions.
+If the session needs you, Caseback reports that on stderr. A replacement prompt or
+process, or a session ending before verification, causes exit 1. Caseback leaves the
+session open.
 
 **Exit codes.** 0 once the session has taken the message (with `--wait`, once it has
 replied); 1 when it can't be sent, or no reply came; 2 for a request that can't be right

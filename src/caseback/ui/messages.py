@@ -68,6 +68,7 @@ class Messages:
                     cfg=cfg,
                     terminal=True,
                     wait=cfg.send_history,
+                    announce_wait=False,
                     timeout=send.DEFAULT_TIMEOUT,
                     on_status=self.notices.put,
                 )
@@ -100,7 +101,7 @@ class Messages:
         for row in self.history or []:
             for text, style in (
                 (messaging.summary(row), t.ACCENT),
-                ("› " + row["message"], t.TEXT),
+                ("› " + row["message"] if row["message"] else "", t.TEXT),
                 ("↳ " + row["response"] if row["response"] else "", t.OK),
             ):
                 if text:
