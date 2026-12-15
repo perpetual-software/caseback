@@ -64,6 +64,22 @@ def test_concurrent_checkouts_pin_head_and_preserve_the_source(repo: Path) -> No
     assert git(repo, "show", ":src/a.txt") == "staged"
 
 
+def test_linked_checkout_waits_for_the_same_registration_lock(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = worktrees.plan(str(repo))
+    first.create()
+    second = worktrees.plan(str(first.path))
+    with worktrees._registration_lock(repo), monkeypatch.context() as patch:
+        times = iter((0.0, 61.0))
+        patch.setattr(worktrees, "monotonic", lambda: next(times))
+        with pytest.raises(worktrees.WorktreeError, match="timed out waiting"):
+            second.create()
+    assert not second.path.exists()
+    second.create()
+    assert git(second.path, "rev-parse", "HEAD") == first.commit
+
+
 def test_worktree_creation_skips_hooks_filters_and_inherited_git_paths(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

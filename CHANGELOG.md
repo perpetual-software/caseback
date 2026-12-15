@@ -29,6 +29,11 @@ All notable changes to caseback are listed here. The format follows
   Usage history links records by opaque team ID. A separate private team cache can
   contain prompts, notes and replies even when learning is off.
 
+### Fixed
+
+- Concurrent Caseback launches in the same repository now register Git worktrees
+  one at a time, preventing intermittent checkout failures.
+
 ## [0.14.0] - 2026-12-14
 
 ### Added

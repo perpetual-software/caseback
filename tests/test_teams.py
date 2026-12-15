@@ -2184,8 +2184,9 @@ def test_team_delegate_tags_and_blocks_teammate_in_real_tmux(
         cfg=cfg,
         tmux=tmux,
         now=NOW,
+        which=str,  # The fixture launches sleep, so no provider CLI is needed.
     )
-    assert res.ok
+    assert res.ok, res
     assert res.status == "launched"
     assert res.member_id == "explorer-1"
     mate_pane = res.pane_id
