@@ -40,6 +40,10 @@ barrier.
   In `a`, `Ctrl-G` switches between the current folder and a
   new Git worktree. The prompt names the selected mode.
 
+- **Teams** labels the Lead and teammates with text. `Ctrl-E` toggles Team mode in
+  Auto or `a`. Press `A` to read a pending request, then `y` to approve or `n` to deny.
+  `caseback team status` and `caseback team result` also support `--json`.
+
 ## Known limitations
 
 - **The live view redraws the screen** when animations are on (up to four times a second while

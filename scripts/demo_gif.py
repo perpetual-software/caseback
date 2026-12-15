@@ -31,7 +31,7 @@ from rich.text import Text
 
 from caseback.agents.claude.agent import MODEL_ALIASES
 from caseback.collect import gather
-from caseback.config import ProviderConfig, RoutingConfig
+from caseback.config import ProviderConfig, RoutingConfig, TeamsConfig
 from caseback.demo import (
     AGENT_ID,
     AGENT_NAME,
@@ -50,7 +50,7 @@ from caseback.ui.text import Painter, width
 from caseback.ui.tmux import Pane, Tmux
 
 sys.path.insert(0, str(Path(__file__).parent))
-from screenshot import THEME  # same colours as the static screenshot
+from screenshot import THEME, team_screen  # same colours as the static screenshot
 
 COLS, ROWS = 160, 40  # the whole terminal; tmux's status bar takes the last row
 BILLING_PID = 41750  # the session the demo starts
@@ -243,6 +243,7 @@ SCRIPT: list[tuple[str | Action, str | None, int]] = [
     ("\r", "Auto · compare plans, preferred models and usage before starting", 17),
     ("\t", "Tab · change the role, or use ↑↓ to override the pick", 12),
     ("\x14", "Ctrl-T · switch strategy to prioritise your preferred provider", 12),
+    ("\x05", "Ctrl-E · preview the Lead and available teammates", 18),
     ("\x1b", "Esc · back to manual selection", 4),
     ("down", "↓ · choose Claude Code", 5),
     ("\r", "⏎ · then pick a model, or keep the agent's default", 8),
@@ -432,7 +433,9 @@ def frames(tree: Path) -> list[str]:
     now = time.time()
     clock = _Clock(now)
     live.time = clock  # type: ignore[assignment,attr-defined]  # the view reads this clock
-    home = os.environ["HOME"]
+    original = os.environ.copy()
+    os.environ["XDG_CACHE_HOME"] = str(tree / ".cache")
+    os.environ["XDG_CONFIG_HOME"] = str(tree / ".config")
     os.environ["HOME"] = str(tree)  # the demo's folders exist here, for H; shown as ~/src/...
     agents = demo_agents(home=str(Path.home()), started=now - 1)
     scene = Scene()
@@ -456,6 +459,7 @@ def frames(tree: Path) -> list[str]:
         usage_report=usage_report,
         routing_config=RoutingConfig(
             send_enabled=True,
+            teams=TeamsConfig(enabled=True),
             providers={
                 AGENT_ID: ProviderConfig(model="sonnet"),
                 PEER_ID: ProviderConfig(model="gemini-3.1-pro"),
@@ -495,7 +499,16 @@ def frames(tree: Path) -> list[str]:
             size[0] = LEFT - 1 if scene.beside else COLS
             out.append(compose(draw(), scene, tick))
             tick += 1
-    os.environ["HOME"] = home  # for Chrome
+    out.extend([compose(team_screen(COLS), Scene(), tick)] * 24)
+    for key in ("HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"):
+        if key in original:
+            os.environ[key] = original[key]
+        else:
+            os.environ.pop(key, None)
+    for frame in out:
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", frame)
+        if any(path in plain for path in (str(tree), original["HOME"], "/Users/", "/private/var/")):
+            raise ValueError("Local path in demo frame")
     return out
 
 

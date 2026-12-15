@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from caseback.model import Conversation, ModelOption, Session, Status, UsageLimits
@@ -103,6 +103,10 @@ class Agent(ABC):
     def subscription_plan(self, *, background: bool) -> str:
         """Optional plan lookup when usage reports omit it. Never block a live refresh."""
         return ""
+
+    def session_certainty(self) -> Mapping[str, str]:
+        """Optional map of session key -> certainty ('held', 'fresh', 'guessed', 'unknown')."""
+        return {}
 
     def recent(self, limit: int) -> list[Conversation]:
         """Past conversations, most recent first, for picking one up again.

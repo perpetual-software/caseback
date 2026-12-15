@@ -28,6 +28,9 @@ preferences and available usage. Any session can get a second opinion from anoth
   ([route tasks across providers](#route-tasks-across-providers)).
 - **Work in parallel.** `caseback ask --worktree` gives a task its own branch and checkout
   from the current commit. In the live view, press `Ctrl-G` in the `a` box.
+- **[Coordinate a team](#coordinate-a-team-caseback-team).** Start with one Lead and
+  let it bring in another provider to investigate, implement or review. Press `A` to
+  inspect and approve a write request before a teammate starts.
 - **Let sessions talk.** `caseback send` types a message into a session that's already
   running, once it's free, and can wait for its reply. An agent can hand a fix to the
   session working on that pull request rather than ask you to pass it on. It's off until you
@@ -41,7 +44,7 @@ It supports Claude Code, Codex CLI and Antigravity CLI out of the box. Each agen
 adapter, so others can be added without changing the rest of caseback
 ([supported agents](#supported-agents)).
 
-![caseback in tmux with six sessions from Claude Code, Codex CLI and Antigravity CLI, and each one's usage limits; two need you, a Claude Code plan to approve and a Codex command to allow, the longest wait first. Enter opens the one with a plan to approve beside caseback, where the plan is approved and it gets back to work. Ctrl-\\ returns to caseback, with that session still selected. U shows example usage trends and estimated turns left. In the a prompt, Ctrl-G previews a new Git worktree for a separate task. Esc cancels the preview. n browses folders and previews Auto’s recommendation by role, plan and usage. Ctrl-T changes the strategy. Esc returns to the manual provider, model and name pickers. m opens a message for the selected session and Esc cancels it. H on a finished Claude Code session asks another provider for a second opinion: caseback picks Codex CLI, which has more of its usage left than Antigravity CLI, starts it read-only beside caseback, and the reviewer's card says which session it's reviewing.][demo]
+![caseback in tmux with six sessions from Claude Code, Codex CLI and Antigravity CLI, and each one's usage limits; two need you, a Claude Code plan to approve and a Codex command to allow, the longest wait first. Enter opens the one with a plan to approve beside caseback, where the plan is approved and it gets back to work. Ctrl-\\ returns to caseback, with that session still selected. U shows example usage trends and estimated turns left. In the a prompt, Ctrl-G previews a new Git worktree for a separate task. Esc cancels the preview. n browses folders and previews Auto’s recommendation by role, plan and usage. Ctrl-T changes the strategy. Ctrl-E previews a Lead and eligible teammates. Esc returns to the manual provider, model and name pickers. m opens a message for the selected session and Esc cancels it. H on a finished Claude Code session asks another provider for a second opinion: caseback picks Codex CLI, which has more of its usage left than Antigravity CLI, starts it read-only beside caseback, and the reviewer's card says which session it's reviewing. The final screen groups a Lead, a developer and a read-only reviewer working on a refund fix.][demo]
 
 <sub>The caseback pane is the real live view on `caseback --demo`'s made-up sessions; the
 sessions beside it and the tmux window around it are mocked up for the recording. See
@@ -235,8 +238,10 @@ window of its own and takes your terminal there ([why](#work-from-one-screen-tmu
 | `a`             | Ask with the best provider and model right now, routed by usage and role (tmux) |
 | `U`             | [Usage history](#local-usage-history), estimated turns and Auto choices |
 | `Ctrl-T`        | Cycle strategies in Auto, `a` or `H` |
+| `Ctrl-E`        | Toggle Team mode in Auto or `a` (when `[teams] enabled = true`) |
 | `Ctrl-Y`        | Try or undo a suggested provider and model for this launch |
 | `Ctrl-G` in `a` | Toggle a new Git worktree for this task |
+| `A`             | Review and approve or deny pending team delegations |
 | `H`             | Second opinion / handoff on the selected session, routed to a different provider (tmux) |
 | `m` / `M`       | Message the selected session / view local message history |
 | `r`             | Pick up a past conversation (tmux)                          |
@@ -684,6 +689,72 @@ without tmux) can't be reached. Text left unsent in a session's prompt box is on
 on the line the cursor is on, and a message would be added to it, so caseback can't rule
 that out. Senders sharing a cache use a per-session lock during delivery.
 
+## Coordinate a team (`caseback team`)
+
+Caseback Teams builds on routing and messaging with **Lead-first delegation**: you start one
+routed Lead session, and the Lead decides whether delegating a focused task or independent
+review to another provider would help. Caseback runs no planning model of its own and leaves
+each provider's native subagents untouched.
+
+Teams are off until you turn them on in `~/.config/caseback/config.toml`:
+
+```toml
+[teams]
+enabled = true
+max_agents = 4            # Lead + live teammates + reserved launches (2–16)
+max_depth = 1             # hard limit: teammates cannot delegate further
+cross_provider = true     # exclude the Lead's provider from delegation
+approve_read_only = false # prompt in the dashboard before read-only teammates
+approve_writes = true     # prompt in the dashboard before write-capable teammates
+require_worktrees = true  # create a worktree for writes (requires a Git commit)
+```
+
+**Start a Lead.** Press `Ctrl-E` in `n` → **Auto** or `a` to toggle Team mode for that launch.
+Before you press Enter, Caseback previews the Lead, strategy, agent cap and eligible teammates
+with remaining plan headroom. Only the Lead starts; its brief explains your local roles,
+project rules and `caseback team` commands.
+
+**Check the setup.** In the provider's shell, run `command -v caseback` and
+`caseback team --help`. If the shell finds a different installation, use the full path
+to the current executable. The Lead needs access to local process information and tmux
+to verify its identity. Check the new pane for a folder trust prompt, including when a
+teammate starts in a fresh worktree.
+
+**Delegation, results and independent review.** From the verified Lead session:
+
+```sh
+caseback team install-skill                                    # optional, once per user
+caseback team delegate --role explore "Investigate billing"    # read-only peer
+caseback team delegate --role code --worktree "Add webhooks"   # write peer in a new worktree
+caseback team status                                           # roles, providers, needs & pending
+caseback team result developer-1                               # state, diff summary & verified reply
+caseback team result --wait --timeout 600 developer-1          # bounded wait (exits 124 on timeout)
+caseback team review developer-1                               # independent read-only review
+caseback team note "Webhooks verify HMAC-SHA256 signatures"    # private shared note
+```
+
+The IDs in these examples assume the first developer is `developer-1`. Use the ID
+returned by `delegate`. An idle teammate still counts towards the cap after you collect
+its result. With the defaults, independent review needs a third eligible provider.
+
+- **Dashboard grouping and approvals.** Teammates appear grouped under their Lead with role,
+  provider, status, branch and aggregate output tokens, while keeping individual navigation,
+  details (`Space`), messaging (`m`) and confirmation to close (`X`). When a delegation needs
+  approval, the team header and footer notify you; press `A` to inspect the role, provider,
+  permissions, checkout/worktree and full scrollable prompt, then press `y` or `n`. No
+  worktree or pane is created before approval, and approvals fail immediately when no
+  dashboard is attached.
+- **Orphan indicators.** If the Lead finishes its turn or exits while teammates are still
+  alive, the team header distinguishes an idle Lead from a missing one and leaves surviving
+  teammates visible until you close them.
+- **Worktree handback and accounting.** `review` runs read-only in the teammate's exact
+  checkout, excluding the authoring provider (and the Lead's provider in cross-provider mode),
+  with a diff summary relative to the base commit. Caseback never merges, commits or deletes
+  worktrees automatically. Operational team state and notes stay private under
+  `~/.cache/caseback/teams/<id>/`; when `[routing] learn = true` is enabled, `U` and
+  `caseback usage` also show **Teams** delegation accounting by provider using only the opaque
+  team ID.
+
 ## Plan usage limits
 
 Percentages show usage **consumed**. The header includes plan names when space permits.
@@ -799,7 +870,11 @@ background server), then read the conversation's own files: Codex's rollout file
   per-session lock files in `~/.cache/caseback/send/` and, with history enabled,
   a private `history.json` and its lock there. Opt-in [usage history](#local-usage-history)
   uses `~/.cache/caseback/usage/history.sqlite3` and a random ID on each new
-  tmux pane to associate it with the launch. All of these honour
+  tmux pane to associate it with the launch. Teams keeps separate state under
+  `~/.cache/caseback/teams/<id>/`. This can include project and worktree paths, session
+  identifiers, full approval prompts after a decision, notes, errors and collected replies.
+  This cache is independent of learning and its 30-day retention period.
+  `caseback usage --clear` leaves team state intact. All of these honour
   `$XDG_CACHE_HOME`. `config.toml` is read, never written.
 - **No credentials.** Claude Code keeps credentials in `*.key` files next to the session
   files. caseback never opens them.
@@ -813,21 +888,23 @@ background server), then read the conversation's own files: Codex's rollout file
   `agy models` once (in the background, kept for 15 minutes) to list the models you can
   start on. Codex's list is read from its own
   `models_cache.json`.
-- **Installs a messaging skill only on explicit request** with `caseback send --install-skill`
+- **Installs skills only on explicit request** with `caseback send --install-skill`
+  or `caseback team install-skill`
   in the two personal skill folders [described above](#message-a-running-session).
 - **Types into a session only for `caseback send` or `m`**, both off until `config.toml` has
   `[send] enabled = true`, and only into a session waiting for its next prompt, in a tmux
   pane where it is the foreground program, with no key pressed there in the last 5 seconds
   and only the prompt mark to the left of the cursor
   ([message a running session](#message-a-running-session)).
-- **Creates a Git worktree only when you opt in.** `ask --worktree` and `Ctrl-G` in
-  `a` use `git rev-parse` and `git cat-file` to check the commit and folder. On launch,
+- **Creates a Git worktree only when you opt in.** `ask --worktree`, `Ctrl-G` in
+  `a` and team launches requiring a worktree use `git rev-parse` and `git cat-file` to check the commit and folder. On launch,
   `git worktree add` creates a branch, a sibling folder and Git metadata. `git config`
   lists filters to disable before `git read-tree` populates the new checkout. Hooks,
   external filters and fetching are disabled during setup, so Git LFS files may be
   pointers and submodules are left uninitialized.
-- **Starts sessions only when you ask.** caseback starts a session only when you press `n`, `r`,
-  `R`, `u`, `a` or `H`, or run `caseback ask`, by running the agent's own command (such as
+- **Starts sessions from the dashboard or CLI.** A Team Lead can launch teammates under
+  your configured rules. The selected provider receives the task. You can also press `n`, `r`,
+  `R`, `u`, `a` or `H`, or run `caseback ask`. Caseback runs the agent's own command (such as
   `claude --model=opus`, `claude --resume <id>` or `claude -- "<your prompt>"`) in a tmux
   pane. A prompt goes to the agent on its command line, so, like any program's arguments,
   other users of the machine can see it with `ps`. A model name read from an agent's files

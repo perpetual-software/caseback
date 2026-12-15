@@ -39,7 +39,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from caseback import __version__, learning
@@ -61,8 +61,10 @@ CAME_FROM_OUTSIDE = "@caseback-outside"  # set when caseback took your terminal 
 PARENT_OPTION = "@caseback-parent"  # set on a pane delegated by another session
 LAUNCH_OPTION = "@caseback-launch"
 ROLE_OPTION = "@caseback-role"  # set on a pane started for a routing role
+TEAM_OPTION = "@caseback-team"  # opaque team id on Lead and teammate panes
 SESSION_KEY = re.compile(r"^[a-z][a-z0-9-]{1,30}:[A-Za-z0-9._-]{1,128}$")
 ROLE_TAG = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+TEAM_ID = re.compile(r"^[a-f0-9]{32}$")
 INLINE_CMD_LIMIT = (
     4096  # stage larger args via private cache files to stay well below tmux ~16 KB IPC limit
 )
@@ -155,11 +157,23 @@ class Start:
     env: tuple[str, ...] = ()  # names of variables to copy into it
     parent: str = ""  # validated parent session key, for @caseback-parent
     role: str = ""  # validated routing role, for @caseback-role
+    team: str = ""  # validated opaque team id, for @caseback-team
     launch: learning.Launch | None = None
+    on_pane: Callable[[str, Runner], None] | None = field(default=None, compare=False, repr=False)
 
     def record(self, run: Runner, pane: str) -> None:
         if self.launch and (key := self.launch.record()):
             run(["set-option", "-p", "-t", pane, LAUNCH_OPTION, key])
+
+
+@dataclass(frozen=True)
+class PaneTags:
+    """Raw Caseback pane options, preserved so malformed tags are rejected, not ignored."""
+
+    team: str = ""
+    parent: str = ""
+    role: str = ""
+    launch: str = ""
 
 
 @dataclass(frozen=True)
@@ -204,6 +218,8 @@ class Tmux:
         self.own_window: set[str] = set()  # windows named "caseback"
         self.panes: dict[str, Pane] = {}  # session key -> its pane
         self.launches: dict[str, str] = {}
+        self.teams: dict[str, str] = {}  # session key -> validated opaque team id
+        self.pane_tags: dict[str, PaneTags] = {}  # pane id -> raw Caseback options
         self.links: dict[str, tuple[str, str]] = {}  # child session key -> (parent key, role)
         self.viewed: set[str] = set()  # session keys on your screen in tmux
         self.own: Pane | None = None  # caseback's own pane, when it runs inside tmux
@@ -232,12 +248,15 @@ class Tmux:
     def refresh(self, sessions: Iterable[Session]) -> None:
         fields = (
             "#{pane_id}\t#{session_id}\t#{window_id}\t#{pane_tty}\t#{window_zoomed_flag}"
-            f"\t#{{window_name}}\t#{{{PARENT_OPTION}}}\t#{{{ROLE_OPTION}}}\t#{{{LAUNCH_OPTION}}}"
+            f"\t#{{window_name}}\t#{{{PARENT_OPTION}}}\t#{{{ROLE_OPTION}}}"
+            f"\t#{{{LAUNCH_OPTION}}}\t#{{{TEAM_OPTION}}}"
         )
         listing = self.run(["list-panes", "-a", "-F", fields])
         self.running = listing is not None
         self.layout, self.zoomed, self.own_window = {}, set(), set()
         launches = {}
+        teams = {}
+        self.pane_tags = {}
         pane_links: dict[str, tuple[str, str]] = {}
         by_tty: dict[str, Pane] = {}
         for line in (listing or "").splitlines():
@@ -253,10 +272,20 @@ class Tmux:
                 self.zoomed.add(pane.window)
             if parts[5] == WINDOW_NAME:
                 self.own_window.add(pane.window)
-            parent = parts[6] if len(parts) > 6 and SESSION_KEY.fullmatch(parts[6]) else ""
-            role = parts[7] if len(parts) > 7 and ROLE_TAG.fullmatch(parts[7]) else ""
-            if len(parts) > 8 and re.fullmatch(r"[a-f0-9]{32}", parts[8]):
-                launches[pane.id] = parts[8]
+            raw_parent = parts[6] if len(parts) > 6 else ""
+            raw_role = parts[7] if len(parts) > 7 else ""
+            raw_launch = parts[8] if len(parts) > 8 else ""
+            raw_team = parts[9] if len(parts) > 9 else ""
+            if raw_parent or raw_role or raw_launch or raw_team:
+                self.pane_tags[pane.id] = PaneTags(
+                    team=raw_team, parent=raw_parent, role=raw_role, launch=raw_launch
+                )
+            parent = raw_parent if SESSION_KEY.fullmatch(raw_parent) else ""
+            role = raw_role if ROLE_TAG.fullmatch(raw_role) else ""
+            if TEAM_ID.fullmatch(raw_launch):
+                launches[pane.id] = raw_launch
+            if TEAM_ID.fullmatch(raw_team):
+                teams[pane.id] = raw_team
             if parent or role:
                 pane_links[pane.id] = (parent, role)
         self.own = by_tty.get(self.tty or "")
@@ -269,6 +298,7 @@ class Tmux:
         self.launches = {
             key: launches[pane.id] for key, pane in self.panes.items() if pane.id in launches
         }
+        self.teams = {key: teams[pane.id] for key, pane in self.panes.items() if pane.id in teams}
         self.links = {
             key: pane_links[pane.id] for key, pane in self.panes.items() if pane.id in pane_links
         }
@@ -358,14 +388,56 @@ class Tmux:
         self.run(["select-pane", "-t", target.id])
         return client
 
-    def tag_pane(self, pane: str, *, parent: str = "", role: str = "") -> None:
-        """Mark `pane` with validated parent session key and/or routing role."""
+    def tag_pane(self, pane: str, *, parent: str = "", role: str = "", team: str = "") -> None:
+        """Mark `pane` with validated parent session key, routing role and/or team id."""
         if not PANE_ID.fullmatch(pane):
             return
         if parent and SESSION_KEY.fullmatch(parent):
             self.run(["set-option", "-p", "-t", pane, PARENT_OPTION, parent])
         if role and ROLE_TAG.fullmatch(role):
             self.run(["set-option", "-p", "-t", pane, ROLE_OPTION, role])
+        if team and TEAM_ID.fullmatch(team):
+            self.run(["set-option", "-p", "-t", pane, TEAM_OPTION, team])
+
+    def server_id(self) -> str:
+        """Identity of this tmux server (socket path and server pid), or '' if unreachable."""
+        out = self.run(["display-message", "-p", "#{socket_path}\t#{pid}"])
+        if not out:
+            return ""
+        socket_path, _, pid = out.strip().partition("\t")
+        return f"{socket_path}:{pid}" if socket_path and pid.isdigit() else ""
+
+    def has_attached_dashboard(self) -> bool:
+        """True only when a live caseback dashboard pane is in a session with an attached client."""
+        panes = self.run(
+            [
+                "list-panes",
+                "-a",
+                "-F",
+                f"#{{pane_id}}\t#{{session_id}}\t#{{pane_dead}}\t#{{{MARK}}}",
+            ]
+        )
+        if not panes:
+            return False
+        dashboard_sessions: set[str] = set()
+        for line in panes.splitlines():
+            parts = line.split("\t")
+            if (
+                len(parts) >= 4
+                and PANE_ID.fullmatch(parts[0])
+                and SESSION_ID.fullmatch(parts[1])
+                and parts[2] != "1"
+                and parts[3]
+            ):
+                dashboard_sessions.add(parts[1])
+        if not dashboard_sessions:
+            return False
+        clients = self.run(["list-clients", "-F", "#{client_tty}\t#{session_id}"])
+        for line in (clients or "").splitlines():
+            client, _, session_id = line.partition("\t")
+            if TTY.fullmatch(client) and session_id in dashboard_sessions:
+                return True
+        return False
 
     def pane_pid(self, pane: str) -> int:
         """`pane`'s root process id if it exists and is not dead; else 0."""
@@ -458,13 +530,15 @@ class Tmux:
         return self.run(["send-keys", "-t", pane, "Enter"]) is not None
 
     def pane_alive(self, pane: str) -> bool:
-        """True if `pane` still exists and has not exited (`pane_dead != 1`)."""
+        """True if `pane` still exists and has not exited (`pane_dead == 0`)."""
         if not PANE_ID.fullmatch(pane):
             return False
         state = self.run(["display-message", "-p", "-t", pane, "#{pane_dead}"])
-        return state is not None and state.strip() != "1"
+        return state is not None and state.strip() == "0"
 
-    def start_beside(self, start: Start, *, parent: str = "", role: str = "") -> str | None:
+    def start_beside(
+        self, start: Start, *, parent: str = "", role: str = "", team: str = ""
+    ) -> str | None:
         """From inside tmux, start a session in a new pane on caseback's right.
 
         The session already there moves to a window of its own, so nothing is
@@ -486,11 +560,18 @@ class Tmux:
         if not PANE_ID.fullmatch(pane):
             return None
         start.record(self.run, pane)
-        self.tag_pane(pane, parent=parent, role=role)
+        self.tag_pane(
+            pane,
+            parent=parent or start.parent,
+            role=role or start.role,
+            team=team or start.team,
+        )
         self.staged = pane
         return client
 
-    def start_window(self, start: Start, *, parent: str = "", role: str = "") -> Pane | None:
+    def start_window(
+        self, start: Start, *, parent: str = "", role: str = "", team: str = ""
+    ) -> Pane | None:
         """From outside tmux, start a session in a new tmux window, ready to attach to.
 
         It goes in the tmux session you used last, or a new one if none is running.
@@ -506,7 +587,12 @@ class Tmux:
         if len(parts) != 3 or not PANE_ID.fullmatch(parts[0]) or not SESSION_ID.fullmatch(parts[1]):
             return None
         start.record(self.run, parts[0])
-        self.tag_pane(parts[0], parent=parent, role=role)
+        self.tag_pane(
+            parts[0],
+            parent=parent or start.parent,
+            role=role or start.role,
+            team=team or start.team,
+        )
         return Pane(parts[0], parts[1], parts[2], "")
 
     def server_started(self) -> float | None:
@@ -553,7 +639,7 @@ class Tmux:
         return made is not None
 
     def start_hidden_pane(
-        self, start: Start, near: str = "", *, parent: str = "", role: str = ""
+        self, start: Start, near: str = "", *, parent: str = "", role: str = "", team: str = ""
     ) -> Pane | None:
         """Start a session in a hidden tmux window and return its `Pane` (with tty & pid)."""
         session = self.layout[near].session if near in self.layout else latest_session(self.run)
@@ -573,7 +659,12 @@ class Tmux:
             return None
         pid = int(parts[4]) if len(parts) > 4 and parts[4].isdigit() else 0
         start.record(self.run, parts[0])
-        self.tag_pane(parts[0], parent=parent or start.parent, role=role or start.role)
+        self.tag_pane(
+            parts[0],
+            parent=parent or start.parent,
+            role=role or start.role,
+            team=team or start.team,
+        )
         return Pane(parts[0], parts[1], parts[2], parts[3], pid)
 
     def start_hidden(self, start: Start, near: str) -> bool:
@@ -835,7 +926,9 @@ def move_into_tmux(
     run(["set-option", "-p", "-t", own, CAME_FROM_OUTSIDE, "1"])  # q takes you back out
     if beside is not None:
         tag_flags = (
-            ["-P", "-F", "#{pane_id}"] if (beside.parent or beside.role or beside.launch) else []
+            ["-P", "-F", "#{pane_id}"]
+            if (beside.parent or beside.role or beside.team or beside.launch or beside.on_pane)
+            else []
         )
         pane = (
             run(
@@ -850,5 +943,9 @@ def move_into_tmux(
                 run(["set-option", "-p", "-t", pane, PARENT_OPTION, beside.parent])
             if beside.role and ROLE_TAG.fullmatch(beside.role):
                 run(["set-option", "-p", "-t", pane, ROLE_OPTION, beside.role])
+            if beside.team and TEAM_ID.fullmatch(beside.team):
+                run(["set-option", "-p", "-t", pane, TEAM_OPTION, beside.team])
+            if beside.on_pane is not None:
+                beside.on_pane(pane, run)
     exec_("tmux", ["tmux", "attach-session", "-t", session])
     return True

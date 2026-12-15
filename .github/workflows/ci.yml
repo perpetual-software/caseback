@@ -78,6 +78,8 @@ jobs:
           /tmp/smoke/bin/caseback usage --days 7
           /tmp/smoke/bin/caseback route --help > /dev/null
           /tmp/smoke/bin/caseback ask --help > /dev/null
+          /tmp/smoke/bin/caseback team --help > /dev/null
+          HOME="$(mktemp -d)" CLAUDE_CONFIG_DIR="" /tmp/smoke/bin/caseback team install-skill --json
           /tmp/smoke/bin/caseback wait --timeout 0 --for ended || [ $? = 124 ]
           echo '{"model": {"display_name": "Opus"}}' | /tmp/smoke/bin/caseback claude statusline
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

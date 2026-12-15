@@ -24,6 +24,20 @@ MAX_NAME = 80  # characters in a session's name
 
 
 @dataclass(frozen=True)
+class TeamLaunchSpec:
+    """Metadata recorded under `~/.cache/caseback/teams/<id>/` once a Team Lead starts."""
+
+    team_id: str
+    project_cwd: str
+    strategy: str
+    agent: str
+    model: str
+    effort: str
+    read_only: bool
+    cwd: str = ""  # Lead's actual working directory (e.g. its worktree when started with Ctrl-G)
+
+
+@dataclass(frozen=True)
 class Choice:
     label: str  # what you pick by: a folder, or a conversation's title
     detail: str  # muted, after it
@@ -36,6 +50,8 @@ class Choice:
     name: str | None = None  # likewise its name
     parent: str = ""  # parent session key, for cross-provider handoffs (H)
     role: str = ""  # routing role tag, for tmux pane metadata
+    team: str = ""  # opaque 32-hex Caseback team id, for tmux pane metadata
+    team_lead: TeamLaunchSpec | None = None
     worktree: Worktree | None = None
     launch: learning.Launch | None = None
     auto: bool = False  # open the routing preview in this folder

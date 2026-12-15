@@ -14,11 +14,14 @@ off, a filtered file's lines are counted as they are on disk.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import threading
 import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+
+COMMIT_REF = re.compile(r"^[0-9a-f]{7,64}$")
 
 FRESH_SECONDS = 15.0
 TIMEOUT = 3.0
@@ -86,12 +89,13 @@ def parse_numstat(text: str) -> dict[str, tuple[int, int]]:
     return out
 
 
-def read(folder: str, now: float | None = None) -> Changes | None:
-    """The folder's uncommitted changes; None if it isn't in a git repository with a
-    commit, or git isn't there."""
+def read(folder: str, now: float | None = None, *, base: str = "HEAD") -> Changes | None:
+    """The folder's changes relative to `base` (default: uncommitted changes against HEAD);
+    None if it isn't in a git repository with that commit, or git isn't there."""
+    ref = base if base == "HEAD" or COMMIT_REF.fullmatch(base) else "HEAD"
     off = filters_off(folder)
     stat = _git(folder, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
-                "--numstat", "-z", "--relative", "HEAD", settings=off)  # fmt: skip
+                "--numstat", "-z", "--relative", ref, settings=off)  # fmt: skip
     if stat is None:
         return None
     others = _git(folder, "ls-files", "-z", "--others", "--exclude-standard", settings=off)

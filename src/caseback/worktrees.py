@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import os
 import secrets
 import shlex
 import subprocess
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic, sleep
 
 from caseback.gitdiff import SAFE, filter_settings
 
@@ -56,6 +59,30 @@ def _git(folder: Path, *args: str, settings: tuple[str, ...] = ()) -> str:
     return os.fsdecode(result.stdout).removesuffix("\n")
 
 
+@contextlib.contextmanager
+def _registration_lock(source: Path) -> Iterator[None]:
+    """Keep concurrent Git adds from reading each other's half-written commondir."""
+    # All linked checkouts share this directory. Lock its descriptor so separate
+    # Caseback processes coordinate without leaving lock files in the repository.
+    common = source / _git(source, "rev-parse", "--git-common-dir")
+    fd = os.open(common, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        deadline = monotonic() + 60
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if monotonic() >= deadline:
+                    raise WorktreeError(
+                        "timed out waiting for another worktree registration"
+                    ) from None
+                sleep(0.05)
+        yield
+    finally:
+        os.close(fd)
+
+
 @dataclass(frozen=True)
 class Worktree:
     source: Path
@@ -75,17 +102,18 @@ class Worktree:
         except OSError as exc:
             raise WorktreeError(f"cannot create worktree: {exc}") from exc
         try:
-            _git(
-                self.source,
-                "worktree",
-                "add",
-                "--no-checkout",
-                "--no-track",
-                "-b",
-                self.branch,
-                str(self.path),
-                self.commit,
-            )
+            with _registration_lock(self.source):
+                _git(
+                    self.source,
+                    "worktree",
+                    "add",
+                    "--no-checkout",
+                    "--no-track",
+                    "-b",
+                    self.branch,
+                    str(self.path),
+                    self.commit,
+                )
             # Only populate the checkout Git just registered for this task.
             if (
                 _git(self.path, "rev-parse", "--show-toplevel", "HEAD")

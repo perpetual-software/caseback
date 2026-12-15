@@ -454,7 +454,8 @@ def test_existing_database_upgrades_and_prunes_only_on_periodic_writes() -> None
             for table, columns in learning.SCHEMA.items():
                 db.execute(f"CREATE TABLE {table} ({columns})")
             db.execute(
-                "INSERT INTO launches VALUES (?,?,?,?,?,?,?,?)",
+                "INSERT INTO launches (at,id,project,role,agent,model,effort,kind) "
+                "VALUES (?,?,?,?,?,?,?,?)",
                 (
                     NOW - learning.RETENTION + 10,
                     "old",
@@ -518,7 +519,8 @@ def test_daily_bucket_clamps_rounding_at_left_edge() -> None:
     now = 7.0 * learning.DAY
     with learning.database(now) as db:
         db.execute(
-            "INSERT INTO activity VALUES (?,?,?,?,?,?)", (1e-15, "sid", "codex", "gpt", 42, 42)
+            "INSERT INTO activity (at,session,agent,model,total,delta) VALUES (?,?,?,?,?,?)",
+            (1e-15, "sid", "codex", "gpt", 42, 42),
         )
     assert usage.report(now, 7).daily == [42, 0, 0, 0, 0, 0, 0]
 

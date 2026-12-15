@@ -6,7 +6,7 @@ import json
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from caseback.agents import process
@@ -118,6 +118,9 @@ class CodexCLI(Agent):
             version = installed_version(self._program(COMMAND))
             self._installed = (version, time.monotonic())
         return version
+
+    def session_certainty(self) -> Mapping[str, str]:
+        return {key: str(val) for key, val in self._reader.known.items()}
 
     def usage_limits(self, now: float) -> UsageLimits | None:
         """The plan's limits, as Codex last heard them with a reply."""

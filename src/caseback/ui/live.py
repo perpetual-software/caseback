@@ -19,12 +19,14 @@ from __future__ import annotations
 import contextlib
 import copy
 import os
+import secrets
 import select
 import shutil
 import signal
 import subprocess
 import sys
 import termios
+import textwrap
 import threading
 import time
 import tty
@@ -35,17 +37,17 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
-from caseback import config, gitdiff, learning, restore, route, usage, worktrees
+from caseback import config, gitdiff, learning, restore, route, teams, usage, worktrees
 from caseback.agents.base import MAX_PROMPT_BYTES, clean_prompt, prompt_too_large
 from caseback.agents.io import lock_file, read_json, write_json_atomic
 from caseback.agents.process import memory, pid_alive
-from caseback.launch import Choice, Launcher
+from caseback.launch import Choice, Launcher, TeamLaunchSpec
 from caseback.model import LimitWindow, Session, Snapshot, Status, WaitReason, matches
 from caseback.ui import theme as t
 from caseback.ui.messages import Messages
 from caseback.ui.text import Painter, Seg, clean, duration, short_home, size, width
 from caseback.ui.tmux import BACK_KEY_NAME, Pane, Start, Tmux, shell_line
-from caseback.ui.view import WAIT_LABELS, Context, Frame, build
+from caseback.ui.view import WAIT_LABELS, Context, Frame, TeamGroup, build
 
 HELP_WIDE = (
     "↑↓ jk select   ⏎ details   c compact   / filter   o open   x clear done   ? help   q quit"
@@ -101,7 +103,9 @@ HELP_ROWS: tuple[tuple[str, str], ...] = (
     ("m / M", "message the selected session / recent messages and replies"),
     ("U", "usage trends, estimates and Auto choices"),
     ("Ctrl-T", "cycle strategy in Auto, a or H"),
+    ("Ctrl-E", "toggle Team mode in Auto or a (when [teams] enabled)"),
     ("Ctrl-G in a", "switch between this folder and a new Git worktree"),
+    ("A", "review and approve or deny pending team delegations"),
     ("→ ← in n", "open a folder, or go up; Ctrl-R for recent folders"),
     ("c", "toggle compact 3-line cards"),
     ("/", "filter by title, folder, branch, agent, model, status or action"),
@@ -251,6 +255,7 @@ class AskBox:
     suggested: tuple[str, str] | None = None
     project: str = ""
     preview: tuple[str, str] | None = None  # provider and model last shown
+    team_mode: bool = False  # Ctrl-E in Auto or a: start a Caseback Team Lead
 
     def choice_index(self, options: list[route.RouteCandidate]) -> int:
         if self.override is None:
@@ -382,6 +387,12 @@ class LiveView:
         self.picker: Picker | None = None
         self.ask_box: AskBox | None = None
         self.messages = Messages()
+        self._pending_approvals: list[teams.ApprovalRequest] = []
+        self.approval: teams.ApprovalRequest | None = None
+        self.approval_scroll = 0
+        self._approval_shown = False
+        self._approval_prompt_visible = False
+        self._consumer_id = secrets.token_hex(8)
         self.start_with: Choice | None = None  # set by the picker, carried out by the main loop
         self.order: list[str] = []  # the order the cards were last drawn in
         self.hold_until = 0.0  # keep that order until then, so cards don't move as you browse
@@ -484,11 +495,17 @@ class LiveView:
         if self.tmux:
             self.tmux.refresh(self.sessions)
             viewed = self.tmux.viewed
+            self._sync_team_leads()
+        self._refresh_approvals(time.time())
         if self.observer:
             tags = dict(self.tmux.launches) if self.tmux else {}
+            team_tags = dict(self.tmux.teams) if self.tmux else {}
+            args: tuple[object, ...] = (snap, tags, team_tags) if team_tags else (snap, tags)
             if self._usage_worker:
                 # Keep snapshots ordered and SQLite commits off the keyboard loop.
-                self._usage_worker.submit(self.observer.observe, snap, tags)
+                self._usage_worker.submit(self.observer.observe, *args)  # type: ignore[arg-type]
+            elif team_tags:
+                self.observer.observe(snap, tags, team_tags)
             else:
                 self.observer.observe(snap, tags)
         status = {s.key: s.status for s in self.sessions}
@@ -1002,10 +1019,20 @@ class LiveView:
             self._append_pasted(keys)
             return True
         for k in keys:
-            had_overlay = self.ask_box is not None or self.picker is not None or self.filtering
+            had_overlay = (
+                self.ask_box is not None
+                or self.picker is not None
+                or self.filtering
+                or self.approval is not None
+            )
             if not self.handle(k, frame, page):
                 return False
-            has_overlay = self.ask_box is not None or self.picker is not None or self.filtering
+            has_overlay = (
+                self.ask_box is not None
+                or self.picker is not None
+                or self.filtering
+                or self.approval is not None
+            )
             if had_overlay and not has_overlay and not self._pasting:
                 break  # drop leftover burst chars so they can't trigger dashboard keys like q
         return True
@@ -1070,6 +1097,8 @@ class LiveView:
         """A key for whatever is open over the cards; False if nothing is."""
         if self.confirming is not None:  # first: any key answers it
             self._answer(key)
+        elif self.approval is not None:
+            self._handle_approval(key, page)
         elif self.show_help:
             if key in ("?", "\x1b", "q", "Q", "\n", "\r", " ", "\x03"):
                 self.show_help = False
@@ -1124,6 +1153,8 @@ class LiveView:
             self.open_message()
         elif key == "a":
             self.open_ask()
+        elif key == "A":
+            self.open_approval()
         elif key == "u":
             self.reopen_lost()
         elif key == "\x1b" and self.filter_text and self.selected not in self.expanded:
@@ -1368,7 +1399,26 @@ class LiveView:
             self.say(f"cannot plan worktree: {exc}")
             return
         cwd = str(tree.cwd) if tree else box.cwd
-        ready = self._route_for(box, prompt=box.prompt, cwd=cwd)
+        team_id = ""
+        team_spec: TeamLaunchSpec | None = None
+        launch_prompt = box.prompt
+        if box.team_mode:
+            team_id = teams.new_team_id()
+            agents = self.launcher.agents if self.launcher is not None else ()
+            preview_dec = self._route_for(box, prompt=box.prompt or "x", cwd=cwd)
+            launch_prompt = teams.lead_brief(
+                team_id=team_id,
+                lead_agent=picked.agent,
+                project_cwd=box.cwd,
+                strategy=preview_dec.strategy,
+                read_only=preview_dec.read_only,
+                cfg=self.routing_config,
+                agents=agents,
+                snap=self.snapshot,
+                task=box.prompt,
+                now=time.time(),
+            )
+        ready = self._route_for(box, prompt=launch_prompt, cwd=cwd)
         all_ready = ([ready.selected] if ready.selected else []) + list(ready.alternatives)
         chosen = next(
             (c for c in all_ready if c.agent == picked.agent and c.model == picked.model), None
@@ -1376,6 +1426,17 @@ class LiveView:
         if chosen is None:  # `picked` was routed with a stand-in prompt: never start that
             self.say(f"{picked.label} can't take that prompt now: pick again")
             return
+        if box.team_mode and team_id:
+            team_spec = TeamLaunchSpec(
+                team_id=team_id,
+                project_cwd=box.cwd,
+                strategy=ready.strategy,
+                agent=chosen.agent,
+                model=chosen.model,
+                effort=chosen.effort,
+                read_only=ready.read_only,
+                cwd=cwd,
+            )
         self.ask_box = None
         self.start_with = Choice(
             label=chosen.label,
@@ -1387,17 +1448,44 @@ class LiveView:
             agent=chosen.agent,
             launch=learning.Launch(
                 learning.project_id(box.cwd),
-                box.role,
+                "lead" if team_spec else box.role,
                 chosen.agent,
                 chosen.model,
                 chosen.effort,
                 "override" if index or box.suggested else "auto",
+                team=team_id,
             )
             if self.observer
             else None,
-            parent=box.parent,
-            role=box.role,
+            parent="" if team_spec else box.parent,
+            role="lead" if team_spec else box.role,
+            team=team_id,
+            team_lead=team_spec,
         )
+
+    def _handle_ask_controls(self, box: AskBox, key: str) -> bool:
+        if key == "\x05" and not box.parent:  # Ctrl-E: Team mode in Auto or a, never in H/m
+            if not self.routing_config.teams.enabled:
+                self.say("teams off · set [teams] enabled = true in config.toml")
+            else:
+                box.team_mode = not box.team_mode
+            return True
+        if key == "\x07" and not box.parent:  # Ctrl-G in a, never in H
+            box.worktree = not box.worktree
+            return True
+        if key == "\x14":  # Ctrl-T
+            modes = config.STRATEGIES
+            current = self._route_for(box).strategy
+            box.strategy = modes[(modes.index(current) + 1) % len(modes)]
+            box.suggested = box.override = box.preview = None
+            return True
+        if key == "\t":
+            box.suggested = None
+            box.role_index = (box.role_index + 1) % max(len(box.roles), 1)
+            box.override = None
+            box.preview = None
+            return True
+        return False
 
     def _handle_ask(self, key: str) -> None:
         box = self.ask_box
@@ -1413,20 +1501,7 @@ class LiveView:
             else:
                 self._edit_prompt(box, key)
             return
-        if key == "\x07" and not box.parent:  # Ctrl-G in a, never in H
-            box.worktree = not box.worktree
-            return
-        if key == "\x14":  # Ctrl-T
-            modes = config.STRATEGIES
-            current = self._route_for(box).strategy
-            box.strategy = modes[(modes.index(current) + 1) % len(modes)]
-            box.suggested = box.override = box.preview = None
-            return
-        if key == "\t":
-            box.suggested = None
-            box.role_index = (box.role_index + 1) % max(len(box.roles), 1)
-            box.override = None
-            box.preview = None
+        if self._handle_ask_controls(box, key):
             return
         decision = self._route_for(box)
         options = ([decision.selected] if decision.selected else []) + list(decision.alternatives)
@@ -1616,6 +1691,7 @@ class LiveView:
         cols, rows = shutil.get_terminal_size((120, 40))
         now = time.time()
         held = self.order if now < self.hold_until else ()
+        session_teams, team_groups = self._team_context()
         ctx = Context(
             now=now,
             width=cols - 1,
@@ -1634,6 +1710,8 @@ class LiveView:
             order_held=bool(held and len(self.snapshot.sessions) > 1),
             changes=self._changes(now),
             links=self.tmux.links if self.tmux is not None else {},
+            session_teams=session_teams,
+            team_groups=team_groups,
         )
         frame = build(self._display_snapshot(), ctx, unfiltered=self.snapshot)
         self.order = frame.order
@@ -1652,6 +1730,8 @@ class LiveView:
         visible = frame.body[self.scroll : self.scroll + view]
         if self.show_help:
             visible = self.help_lines(cols, view)
+        elif self.approval is not None:
+            visible = self.approval_lines(self.approval, cols, view)
         elif self.usage is not None:
             report = self.usage.lines(self.snapshot)
             if self.observer and self.observer.history.error:
@@ -1715,6 +1795,224 @@ class LiveView:
             return set()
         return {s.key for s in self.sessions if s.alive and s.pid > 0 and s.key not in tmux.panes}
 
+    def _sync_team_leads(self) -> None:
+        """Bind a newly started Team Lead's permanent session key once its conversation appears."""
+        if not self.tmux or not self.tmux.teams or self.close is None:
+            return
+        by_key = {s.key: s for s in self.sessions if s.alive}
+        for session_key, team_id in self.tmux.teams.items():
+            pane = self.tmux.panes.get(session_key)
+            if pane is None:
+                continue
+            tags = self.tmux.pane_tags.get(pane.id)
+            if tags is None or tags.parent or tags.role != "lead":
+                continue
+            session = by_key.get(session_key)
+            if session is None or not teams.has_permanent_session_key(session):
+                continue
+            record = teams.load_team(team_id)
+            if record is not None and not record.lead.session_key:
+                teams.bind_lead_session(team_id, session, pane)
+
+    def _refresh_approvals(self, now: float) -> None:
+        if not self.routing_config.teams.enabled or self.close is None:
+            self._pending_approvals = []
+            self.approval = None
+            return
+        self._pending_approvals = teams.pending_approvals(now=now)
+        if self.approval is not None:
+            fresh = teams.load_approval(self.approval.team_id, self.approval.request_id)
+            if fresh is None or fresh.status != "pending" or fresh.expires_at <= now:
+                self.approval = self._pending_approvals[0] if self._pending_approvals else None
+                self.approval_scroll = 0
+                self._approval_shown = False
+
+    def _register_team_lead(self, spec: TeamLaunchSpec, pane_id: str, tmux: Tmux) -> None:
+        state = tmux.pane_state(pane_id)
+        lead = teams.LeadRecord(
+            server=tmux.server_id(),
+            pane=pane_id,
+            tty=state.tty if state else "",
+            root_pid=state.pid if state else 0,
+            started_at=time.time(),
+            session_key="",
+            agent=spec.agent,
+            model=spec.model,
+            effort=spec.effort,
+            read_only=spec.read_only,
+            cwd=spec.cwd or spec.project_cwd,
+        )
+        with contextlib.suppress(OSError):
+            teams.create_team(
+                project_cwd=spec.project_cwd,
+                strategy=spec.strategy,
+                lead=lead,
+                team_id=spec.team_id,
+            )
+
+    def _team_context(self) -> tuple[dict[str, str], dict[str, TeamGroup]]:
+        if self.tmux is None or not self.tmux.teams:
+            return {}, {}
+        session_teams = dict(self.tmux.teams)
+        pending_counts: dict[str, int] = {}
+        for req in self._pending_approvals:
+            pending_counts[req.team_id] = pending_counts.get(req.team_id, 0) + 1
+        groups: dict[str, TeamGroup] = {}
+        for team_id in set(session_teams.values()):
+            record = teams.load_team(team_id)
+            label = Path(record.project_cwd).name if record and record.project_cwd else team_id[:8]
+            lead_key = record.lead.session_key if record else ""
+            roles: dict[str, str] = {}
+            if record is not None:
+                if lead_key:
+                    roles[lead_key] = "lead"
+                for m in record.members:
+                    if m.session_key:
+                        roles[m.session_key] = m.member_id
+            groups[team_id] = TeamGroup(
+                team_id=team_id,
+                label=label,
+                lead_key=lead_key,
+                pending_approvals=pending_counts.get(team_id, 0),
+                roles=roles,
+            )
+        return session_teams, groups
+
+    def open_approval(self) -> None:
+        self._refresh_approvals(time.time())
+        if not self._pending_approvals:
+            self.say("no pending team approvals")
+            return
+        self.approval = self._pending_approvals[0]
+        self.approval_scroll = 0
+        self._approval_shown = False
+        self._approval_prompt_visible = False
+
+    def _handle_approval(self, key: str, page: int) -> None:
+        req = self.approval
+        if req is None:
+            return
+        if key in ("\x1b", "\x03", "q", "Q"):
+            self.approval = None
+            self._approval_shown = False
+            self._approval_prompt_visible = False
+            return
+        step = {"up": -1, "down": 1, "k": -1, "j": 1, "pgup": -page, "pgdn": page}.get(key, 0)
+        if step:
+            self.approval_scroll = max(0, self.approval_scroll + step)
+            return
+        if key == "y" and self._approval_shown and not self._approval_prompt_visible:
+            self.say("terminal too small to view prompt — resize taller to approve")
+            return
+        if (
+            key in ("y", "n")
+            and self._approval_shown
+            and (key == "n" or self._approval_prompt_visible)
+        ):
+            decision = "approved" if key == "y" else "denied"
+            decided, err = teams.decide_approval(
+                req.team_id,
+                req.request_id,
+                decision=decision,
+                consumer_id=self._consumer_id,
+            )
+            self._refresh_approvals(time.time())
+            self.approval = self._pending_approvals[0] if self._pending_approvals else None
+            self.approval_scroll = 0
+            self._approval_shown = False
+            self._approval_prompt_visible = False
+            if decided is None:
+                self.say(f"approval not recorded: {err}")
+            else:
+                self.say(f"{decision} {clean(req.member_id)} ({clean(req.agent_name)})")
+
+    def approval_lines(self, req: teams.ApprovalRequest, cols: int, view: int) -> list[str]:
+        p = self.painter
+        perm = "read-only" if req.read_only else "write"
+        model = f" · {clean(req.model)}" if req.model else ""
+        effort = f" · {clean(req.effort)}" if req.effort else ""
+        where = short_home(clean(req.worktree_path or req.cwd), str(Path.home()))
+        full_head = [
+            "",
+            " "
+            + p.fit(
+                [
+                    ("◆ Team delegation approval   ", t.bold(t.WARN)),
+                    (f"team {req.team_id[:8]} · {clean(req.member_id)}", t.MUTED),
+                ],
+                cols - 2,
+            ),
+            "",
+            " "
+            + p.fit(
+                [
+                    ("Role         ", t.MUTED),
+                    (clean(req.role), t.bold(t.TEXT)),
+                    ("   ·   Permissions  ", t.MUTED),
+                    (perm, t.bold(t.OK if req.read_only else t.WARN)),
+                ],
+                cols - 2,
+            ),
+            " "
+            + p.fit(
+                [
+                    ("Provider     ", t.MUTED),
+                    (clean(req.agent_name) + model + effort, t.bold(t.TEXT)),
+                ],
+                cols - 2,
+            ),
+            " " + p.fit([("Checkout     ", t.MUTED), (where, t.TEXT)], cols - 2),
+        ]
+        if req.branch:
+            full_head.append(
+                " " + p.fit([("Worktree     ", t.MUTED), (clean(req.branch), t.ACCENT)], cols - 2)
+            )
+        full_head += [
+            " " + p.fit([("Reason       ", t.MUTED), (clean(req.reason), t.TEXT)], cols - 2),
+            "",
+            " " + p.fit([("Prompt (↑↓ / PgUp / PgDn to scroll):", t.bold(t.TEXT))], cols - 2),
+        ]
+        if view > len(full_head):
+            head = full_head
+        else:
+            branch_note = f" ({clean(req.branch)})" if req.branch else ""
+            head = [
+                " "
+                + p.fit(
+                    [
+                        ("◆ Approve ", t.bold(t.WARN)),
+                        (f"{clean(req.member_id)} · {clean(req.role)} · ", t.TEXT),
+                        (perm, t.bold(t.OK if req.read_only else t.WARN)),
+                        (f" · {clean(req.agent_name)}{model}", t.MUTED),
+                    ],
+                    cols - 2,
+                ),
+                " " + p.fit([("Checkout  ", t.MUTED), (where + branch_note, t.TEXT)], cols - 2),
+                " " + p.fit([("Prompt (↑↓ scroll):", t.bold(t.TEXT))], cols - 2),
+            ]
+        wrap_w = max(cols - 6, 20)
+        prompt_rows: list[str] = []
+        for raw_line in (req.prompt or "(empty prompt)").splitlines() or [""]:
+            wrapped = textwrap.wrap(clean(raw_line), width=wrap_w) or [""]
+            prompt_rows.extend(wrapped)
+        room = view - len(head)
+        if room < 1:
+            self._approval_shown = True
+            self._approval_prompt_visible = False
+            warn = " " + p.fit(
+                [("Terminal too small to show prompt — resize taller to approve", t.bold(t.WARN))],
+                cols - 2,
+            )
+            return [*head[: max(view - 1, 0)], warn][:view]
+        self.approval_scroll = max(0, min(self.approval_scroll, max(len(prompt_rows) - room, 0)))
+        shown_prompt = [
+            "   " + p.fit([(line, t.TEXT)], cols - 4)
+            for line in prompt_rows[self.approval_scroll : self.approval_scroll + room]
+        ]
+        self._approval_shown = True
+        self._approval_prompt_visible = bool(shown_prompt)
+        return (head + shown_prompt)[:view]
+
     def help_lines(self, cols: int, view: int) -> list[str]:
         p = self.painter
         title = [
@@ -1763,8 +2061,18 @@ class LiveView:
                 else "current folder"
             )
             toggle = "Ctrl-G  use current folder" if box.worktree else "Ctrl-G  new Git worktree"
+            team_seg: list[Seg] = []
+            if box.team_mode:
+                team_seg = [
+                    ("   ·   ", t.MUTED),
+                    (f"Team (up to {self.routing_config.teams.max_agents})", t.bold(t.ACCENT)),
+                    ("   Ctrl-E single", t.MUTED),
+                ]
+            elif self.routing_config.teams.enabled:
+                team_seg = [("   Ctrl-E  team", t.MUTED)]
             lines[2] = " " + p.fit(
-                [(note, t.WARN if box.worktree else t.TEXT), ("   " + toggle, t.MUTED)], cols - 2
+                [(note, t.WARN if box.worktree else t.TEXT), ("   " + toggle, t.MUTED), *team_seg],
+                cols - 2,
             )
         if options:
             reason = decision.reason
@@ -1806,6 +2114,42 @@ class LiveView:
                     cols - 2,
                 )
             )
+        if box.team_mode and options and idx >= 0 and self.launcher is not None:
+            lead_cand = options[idx]
+            lines += ["", " " + p.fit([("Available teammates", t.bold(t.TEXT))], cols - 2)]
+            peers = teams.available_teammates(
+                lead_cand.agent,
+                box.cwd,
+                self.launcher.agents,
+                self.snapshot,
+                self.routing_config,
+            )
+            if not peers:
+                lines.append(
+                    " " + p.fit([("   none eligible for this project", t.MUTED)], cols - 2)
+                )
+            for peer in peers:
+                detail = (
+                    peer.blocked_reason
+                    if peer.blocked_reason
+                    else (
+                        f"{peer.remaining_percent:.0f}% remaining"
+                        if peer.remaining_percent is not None
+                        else "available"
+                    )
+                )
+                model_part = f" · {peer.model}" if peer.model else ""
+                style = t.WARN if peer.blocked_reason else t.OK
+                lines.append(
+                    " "
+                    + p.fit(
+                        [
+                            ("   " + peer.agent_name + model_part + "   ", t.TEXT),
+                            (detail, style),
+                        ],
+                        cols - 2,
+                    )
+                )
         warm = None if box.worktree else decision.warm_session
         if warm is not None and warm.activity is not None:
             left = duration(max(warm.activity.cache_expires_at - time.time(), 0))
@@ -1914,7 +2258,9 @@ class LiveView:
                 help_line = f"m message {state}"
         if self.away and self.back_key and self.tmux and self.tmux.inside:
             help_line = f"you're in a session beside caseback: {self.back_key} comes back"
-        if self.ask_box is not None:
+        if self.approval is not None:
+            help_line, where = "y approve   n deny   ↑↓/PgUp/PgDn scroll prompt   Esc dismiss", ""
+        elif self.ask_box is not None:
             help_line, where = HELP_ASK, ""
             if self.ask_box.recipient:
                 help_line = "⏎ send   Ctrl-U clear   esc cancel"
@@ -1929,6 +2275,11 @@ class LiveView:
             asking = HELP_NAME if self.picker.typed_first else HELP_MODEL
             plain = asking if self.picker.typed_choice else HELP_PICK
             help_line, where = (folders if self.picker.browse else plain), ""
+        if self._pending_approvals and not (
+            self.approval or self.ask_box or self.usage or self.messages.history or self.picker
+        ):
+            n = len(self._pending_approvals)
+            help_line = f"◆ {n} team approval{'s' if n != 1 else ''} pending · press A to review"
         message = (self.flash, t.fg(222)) if flashing else (help_line, t.MUTED)
         text = " " + p.fit([message], room)  # cut to fit, never wrapped
         if where:
@@ -1975,19 +2326,31 @@ class LiveView:
             line = choice.worktree.guard(line)
             self.say(f"created {choice.worktree.description}")
             retained = f", kept {choice.worktree.branch} (git worktree list)"
+        spec = choice.team_lead
+        on_pane = (
+            (lambda pane_id, run: self._register_team_lead(spec, pane_id, Tmux(run=run)))
+            if spec is not None
+            else None
+        )
         start = Start(
             line,
             choice.cwd,
             choice.env,
             parent=choice.parent,
             role=choice.role,
+            team=choice.team,
             launch=choice.launch,
+            on_pane=on_pane,
         )
         if tmux.inside:
-            client = tmux.start_beside(start, parent=choice.parent, role=choice.role)
+            client = tmux.start_beside(
+                start, parent=choice.parent, role=choice.role, team=choice.team
+            )
             if client is None:
                 self.say("couldn't start it beside caseback" + retained)
                 return
+            if choice.team_lead is not None and tmux.staged:
+                self._register_team_lead(choice.team_lead, tmux.staged, tmux)
             self.went_beside(tmux, client)
         elif self.move is not None:
             # caseback reopens in tmux, with the session beside it; this one ends
@@ -2006,10 +2369,14 @@ class LiveView:
             self.screen(on=True, fd=fd, saved=saved)
             self.say("couldn't move into tmux" + retained)
         else:
-            pane = tmux.start_window(start, parent=choice.parent, role=choice.role)
+            pane = tmux.start_window(
+                start, parent=choice.parent, role=choice.role, team=choice.team
+            )
             if pane is None:
                 self.say("couldn't start it in tmux" + retained)
                 return
+            if choice.team_lead is not None:
+                self._register_team_lead(choice.team_lead, pane.id, tmux)
             self.attach(tmux, pane, None, fd, saved)
 
     def went_beside(self, tmux: Tmux, client: str) -> None:
