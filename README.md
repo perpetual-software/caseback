@@ -142,13 +142,13 @@ The Codex CLI and Antigravity CLI adapters are new, built against Codex 0.175 an
 Both keep their state in undocumented formats, so a new release can break them: sessions
 might then show as *new* or *busy* when they aren't. Please [report it][support] if they do.
 
-Codex doesn't write down that it's waiting for your approval, so for Codex *needs
-permission* is a guess. caseback shows it when Codex's last step was a command asking to run
-outside its sandbox and nothing has been written since: Codex asks you before running such a
-command, and writes nothing more until you answer. A command you've already approved that
-Codex waits on quietly can look the same for a while, and approvals Codex asks for in other
-ways (an MCP tool, say) show as *busy*. A question Codex asks you in its reply shows as
-*idle*, as it does for other agents.
+Codex doesn't explicitly record an open approval prompt, so *needs permission* is
+an estimate. caseback tracks each request to run outside the sandbox, including
+requests through saved shell helpers it recognises. Other commands can finish
+without clearing that request. A command you've approved can still look like
+it's waiting until the command or its enclosing call returns. Approvals through
+other tools, such as MCP, can still show as *busy*. A question Codex asks you in
+its reply shows as *idle*, as it does for other agents.
 
 Each running Codex conversation is held open (locked) either by the `codex` you run or by
 Codex's background server (`codex app-server`). caseback is sure which conversation a
@@ -233,6 +233,7 @@ window of its own and takes your terminal there ([why](#work-from-one-screen-tmu
 | `Ctrl-\`        | Come back to caseback; on caseback, widen the list or split it again |
 | `Space`         | Show details: what's uncommitted, edited files, recent activity |
 | `c`             | Toggle compact 3-line cards                                 |
+| `Ctrl-L`        | Redraw the whole screen                                      |
 | `/`             | Filter sessions by title, folder, branch, agent, model, status, or what it's doing |
 | `Esc`           | Close details, filter or help; in `n` and `r`, go back a step or cancel; in `a` and `H`, cancel |
 | `n`             | Start a new session with Auto or choose manually (tmux)      |
@@ -269,6 +270,10 @@ is the folder you're in. Then `n` asks which agent (if you use more than one), w
 and, for Claude Code, a name; `Enter` on the first choice keeps the agent's defaults. Typing narrows the folders shown, and a path such as
 `~/Code/` jumps there. Folders you've used say when. `Ctrl-R` switches to just the folders
 you've used recently, and back.
+
+The live view shows status changes immediately. At the default refresh rate it
+waits for the next poll to confirm a switch between *busy* and *waiting* before
+moving the card.
 
 Cards stay in place while you move between them. caseback re-sorts them 20 seconds after
 your last key press, or when you come back from a session, so whoever needs you most is on

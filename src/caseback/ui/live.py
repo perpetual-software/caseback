@@ -43,7 +43,15 @@ from caseback.agents.base import MAX_PROMPT_BYTES, clean_prompt, prompt_too_larg
 from caseback.agents.io import lock_file, read_json, write_json_atomic
 from caseback.agents.process import memory, pid_alive
 from caseback.launch import Choice, Launcher, TeamLaunchSpec
-from caseback.model import LimitWindow, Session, Snapshot, Status, WaitReason, matches
+from caseback.model import (
+    LimitWindow,
+    Session,
+    Snapshot,
+    Status,
+    WaitReason,
+    matches,
+    sort_sessions,
+)
 from caseback.ui import theme as t
 from caseback.ui.messages import Messages
 from caseback.ui.text import Painter, Seg, clean, duration, short_home, size, width
@@ -67,6 +75,7 @@ HELP_RECENT = "⏎ start in it   → open   type to filter   ^R browse folders  
 HELP_FILTER = "type to filter sessions   ⏎ keep   esc clear"
 HELP_ASK = "⏎ start   Tab role   Ctrl-T strategy   ↑↓/^N^P provider   esc cancel"
 FRAME_SECONDS = 0.25  # spinner rate; also poll granularity
+SORT_DELAY = 2.0  # confirm brief busy/waiting flips before moving cards
 HOLD_SECONDS = 20  # after a key press, the cards keep their order this long
 KEYS = {
     "A": "up", "B": "down", "C": "right", "D": "left",
@@ -98,6 +107,7 @@ HELP_ROWS: tuple[tuple[str, str], ...] = (
     ("Tab", "go to the next session that needs you (waiting or done)"),
     ("Enter", "jump into session (tmux), or toggle details"),
     ("Space", "toggle session details (uncommitted, edited files, recent)"),
+    ("Ctrl-L", "redraw the whole screen"),
     ("Ctrl-\\", "return from a session; on caseback, widen or split again"),
     ("n / r", "new session (folder, agent, model, name), or resume one (tmux)"),
     ("a / H", "ask with best provider, or second opinion on selected (tmux)"),
@@ -380,6 +390,9 @@ class LiveView:
         self.blurred = False  # the terminal says you've looked elsewhere
         self.news: dict[str, str] = {}  # what happened while you weren't looking: key -> what
         self._last_status: dict[str, Status] = {}
+        self._pending_order: dict[str, tuple[Status, float, float]] = {}
+        self._screen_size = (0, 0)
+        self._screen_lines: list[str] = []
         self.tmux = tmux
         self.jump_to: str | None = None  # set by a key, carried out by the main loop
         self.away: str | None = None  # the tmux client you went to a session with
@@ -494,7 +507,37 @@ class LiveView:
                     resets.append(f"{clean(limits.agent_name)} {clean(window.label)} limit reset")
         return resets
 
+    def _update_order(self, snap: Snapshot) -> None:
+        """Delay only a card's rank. Actions, alerts and text use the current status.
+
+        Require another observation so the timer can't move a card just
+        before a refresh reverses the change. Slow polling already filters
+        brief flips, so don't make those users wait another interval.
+        """
+        if self.interval > SORT_DELAY:
+            return
+        before = {s.key: s for s in self.sessions}
+        pending = {}
+        for s in snap.sessions:
+            old = before.get(s.key)
+            if not old or old.pid != s.pid or old.started_at != s.started_at:
+                continue
+            if s.status != old.status:
+                if s.key not in self._pending_order and {s.status, old.status} == {
+                    Status.BUSY,
+                    Status.WAITING,
+                }:
+                    pending[s.key] = (old.status, old.status_since, snap.taken_at)
+            elif s.key in self._pending_order:
+                prior = self._pending_order[s.key]
+                if snap.taken_at - prior[2] < SORT_DELAY:
+                    pending[s.key] = prior
+        if self._pending_order != pending:
+            self._pending_order = pending
+            self._dirty = True
+
     def _apply_snapshot(self, snap: Snapshot) -> None:
+        self._update_order(snap)
         self.snapshot = snap
         viewed: set[str] = set()
         if self.tmux:
@@ -599,6 +642,7 @@ class LiveView:
         self.away = None
         self.selected, self.scroll = key or self.beside(), 0  # gone: the top one
         self.hold_until = 0.0
+        self._pending_order.clear()
         self._dirty = True
         self.tell_news()
 
@@ -1080,6 +1124,9 @@ class LiveView:
         """Apply one key press. Returns False to quit."""
         self._dirty = True
         if self._handle_paste(key):
+            return True
+        if key == "\x0c":  # Ctrl-L: repaint after external terminal output
+            self._screen_lines = []
             return True
         if key in ("focus", "blur"):  # not keys: whatever is open, coming back counts
             self.cancel_question()  # you looked away: a question left open isn't answered
@@ -1712,7 +1759,16 @@ class LiveView:
     def draw(self, tick: int) -> tuple[Frame, int]:
         cols, rows = shutil.get_terminal_size((120, 40))
         now = time.time()
-        held = self.order if now < self.hold_until else ()
+        browsing = now < self.hold_until
+        held: Sequence[str] = self.order if browsing else ()
+        if self._pending_order and not browsing:
+            ranked = [
+                replace(s, status=prior[0], status_since=prior[1])
+                if (prior := self._pending_order.get(s.key))
+                else s
+                for s in self.sessions
+            ]
+            held = [s.key for s in sort_sessions(ranked, self.done)]
         session_teams, team_groups = self._team_context()
         ctx = Context(
             now=now,
@@ -1729,7 +1785,7 @@ class LiveView:
             compact=self.compact,
             animate=self.animate,
             filter_text=self.filter_text,
-            order_held=bool(held and len(self.snapshot.sessions) > 1),
+            order_held=bool(browsing and held and len(self.snapshot.sessions) > 1),
             changes=self._changes(now),
             links=self.tmux.links if self.tmux is not None else {},
             session_teams=session_teams,
@@ -1807,10 +1863,26 @@ class LiveView:
         visible += [""] * (view - len(visible))
 
         lines = frame.header + visible + [self.footer(cols, len(frame.body), view, frame.order)]
-        sys.stdout.write("\x1b[H" + "\x1b[K\n".join(lines) + "\x1b[K\x1b[J")
-        sys.stdout.flush()
+        self._paint(lines, cols, rows)
         self._dirty = False
         return frame, view
+
+    def _paint(self, lines: list[str], cols: int, rows: int) -> None:
+        """A spinner tick should only repaint the rows that changed."""
+        previous = self._screen_lines
+        if self._screen_size != (cols, rows) or len(previous) != len(lines) or len(lines) > rows:
+            update = "\x1b[H" + "\x1b[K\n".join(lines) + "\x1b[K\x1b[J"
+        else:
+            update = "".join(
+                f"\x1b[{row};1H{line}\x1b[K"
+                for row, (old, line) in enumerate(zip(previous, lines, strict=True), 1)
+                if line != old
+            )
+        if update:
+            sys.stdout.write(update)
+            sys.stdout.flush()
+        self._screen_size = (cols, rows)
+        self._screen_lines = lines
 
     def untracked(self) -> set[str]:
         """Running sessions Enter can't jump to, when tmux is running to jump with."""
@@ -2502,6 +2574,7 @@ class LiveView:
 
     def screen(self, *, on: bool, fd: int, saved: list[Any] | None) -> None:
         """Take over the terminal for the live view, or give it back."""
+        self._screen_lines = []
         if on:
             if saved is not None:
                 tty.setcbreak(fd)
@@ -2579,7 +2652,9 @@ class LiveView:
                     or (self.animate and second != last_second)
                 )
                 if need_draw:
-                    self._resized = False
+                    if self._resized:
+                        self._screen_lines = []
+                        self._resized = False
                     last_second = second
                     frame, view = self.draw(tick)
                     if self._has_busy_spinner():

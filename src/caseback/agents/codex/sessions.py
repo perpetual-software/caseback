@@ -12,10 +12,9 @@
   parent; the process running a session holds their locks too.
 - `session_index.jsonl` has the names Codex gives conversations.
 
-A call waiting for your approval isn't written down until you answer. A call asking to
-leave the sandbox, with nothing written after it but token counts, is taken to be
-waiting for you (`Rollout.asking`): a guess, which an approved call Codex waits on
-quietly can look like too.
+Codex does not explicitly log an open permission prompt. Rollout.asking tracks
+unanswered sandbox requests. A command that was already approved can look
+the same until it returns.
 """
 
 from __future__ import annotations

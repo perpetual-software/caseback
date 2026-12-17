@@ -14,7 +14,8 @@ record per line, each `{"timestamp", "type", "payload"}`:
 - `response_item`: what went to and came from the model, including tool calls
   (`function_call`, `custom_tool_call`, `local_shell_call`) and their outputs.
 
-A call waiting for your approval isn't written until it is answered. The format is
+Approval prompts aren't explicit. Track shell requests until the corresponding
+command finishes, its enclosing call returns, or the turn ends. The format is
 Codex's own and undocumented (seen in Codex CLI 0.175); fields that aren't there are
 skipped, and odd lines are ignored.
 """
@@ -52,7 +53,9 @@ _STRING = r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'|`(?:[^`\\]|\\.)*`'
 _JS_FIELD = re.compile(
     rf'(?P<key>[A-Za-z_$][\w$]*|"[A-Za-z_]\w*")\s*:\s*(?P<value>{_STRING}|true|false)'
     rf"|//[^\n]*|/\*.*?\*/|{_STRING}"  # comments and strings are skipped whole
-    r"|\btools\.(?P<tool>[\w$]+)\s*\(",  # which tool the fields after it are for
+    r"|\btools\.(?P<tool>[\w$]+)\s*\("
+    rf"|(?<![\w.])store\s*\(\s*(?P<store>{_STRING})\s*,\s*(?P<body>{_STRING})?"
+    rf"|(?<![\w.])eval\s*\(\s*load\s*\(\s*(?P<load>{_STRING})\s*\)\s*\)\s*\(",
     re.S,
 )
 _ESCALATING = frozenset(
@@ -75,21 +78,37 @@ class Meta:
     started_at: float = 0.0
 
 
-def script_fields(script: str) -> list[tuple[str, str, object]]:
-    """The `key: value` pairs an `exec` script writes, with string and boolean values, in
-    order, each with the tool it was last seen calling (`tools.exec_command(`); anything
-    inside a string is part of that string."""
-    out: list[tuple[str, str, object]] = []
-    tool = ""
+def _script_calls(script: str, helpers: set[str] | None = None) -> list[tuple[str, Record]]:
+    """Group literal fields by tool invocation. Never run code from a rollout.
+
+    Codex sometimes saves a shell wrapper as source text, then invokes it by
+    name in later scripts. Only remember whether that wrapper asks permission.
+    """
+    out: list[tuple[str, Record]] = []
+    fields: Record = {}
     for m in _JS_FIELD.finditer(script):
-        if m.group("tool") is not None:
-            tool = m.group("tool")
+        if m["tool"]:
+            fields = {}
+            out.append((m["tool"], fields))
+        elif m["store"] and helpers is not None:
+            fields = {}
+            key = _js_string(m["store"])
+            body = _js_string(m["body"]) if m["body"] else None
+            if key:
+                helpers.discard(key)
+                if body and "=>" in body and escalation("exec", body) is not None:
+                    helpers.add(key)
+        elif m["load"]:
+            fields = {}
+            if helpers and _js_string(m["load"]) in helpers:
+                # No reliable way to resolve arbitrary JS arguments to a command.
+                out.append(("exec_command", {"sandbox_permissions": "require_escalated"}))
         if m.group("key") is None:
             continue  # a string, comment or call on its own
         key, raw = m.group("key").strip('"'), m.group("value")
         value: object = raw == "true" if raw in ("true", "false") else _js_string(raw)
         if value is not None:
-            out.append((tool, key, value))
+            fields[key] = value
     return out
 
 
@@ -107,8 +126,8 @@ def scripted_commands(script: str) -> list[str]:
     """The shell commands an `exec` script runs, as far as can be read from it."""
     return [
         " ".join(value.split())
-        for _, key, value in script_fields(script)
-        if key == "cmd" and isinstance(value, str) and value.strip()
+        for _, fields in _script_calls(script)
+        if isinstance(value := fields.get("cmd"), str) and value.strip()
     ]
 
 
@@ -116,14 +135,15 @@ def escalation(name: str, args: object) -> str | None:
     """Why a shell call asks to run outside the sandbox ("" if it doesn't say), or None if
     it doesn't ask: Codex asks you before running such a command. Other tools' arguments,
     even ones named the same, aren't Codex's to ask about."""
-    if isinstance(args, dict) and name in _SHELL_TOOLS:
-        fields = list(args.items())
-    elif isinstance(args, str) and name == "exec":
-        fields = [(k, v) for tool, k, v in script_fields(args) if tool in _SHELL_TOOLS]
-    else:
+    if isinstance(args, str) and name == "exec":
+        for tool, fields in _script_calls(args):
+            if tool in _SHELL_TOOLS and (why := escalation(tool, fields)) is not None:
+                return why
+        return None
+    if not isinstance(args, dict) or name not in _SHELL_TOOLS:
         return None
     asks, why = False, ""
-    for key, value in fields:
+    for key, value in args.items():
         if isinstance(value, str | bool) and (key, value) in _ESCALATING:
             asks = asks or value is True or value == "require_escalated"
         elif key == "justification" and isinstance(value, str):
@@ -184,6 +204,13 @@ def limit_window(raw: object) -> LimitWindow | None:
     return LimitWindow(label, float(used), _num(raw.get("resets_at")))
 
 
+@dataclass(frozen=True)
+class _Shell:
+    command: str
+    asks: bool
+    direct: bool
+
+
 class Rollout:
     """Parser state for one rollout file, and the `Activity` it has built."""
 
@@ -206,8 +233,8 @@ class Rollout:
         self.limits_at = 0.0
         self.plan = ""
         self._pending: dict[str, str] = {}  # call id -> the call in one line
-        self._asks: dict[str, str] = {}  # call id -> why, for calls that need your approval
-        self._direct: list[str] = []  # shell calls made directly, oldest first, not yet run
+        self._commands: dict[str, list[_Shell]] = {}  # one exec can run several commands
+        self._helpers: set[str] = set()  # names of stored wrappers in this rollout
         self._reported: set[str] = set()  # those whose command has been reported as run
 
     @property
@@ -217,16 +244,18 @@ class Rollout:
 
     @property
     def asking(self) -> str:
-        """The call that asked to run outside the sandbox, if nothing has been written since
-        but its token counts, in one line. Codex asks you before running such a call
-        (unless told never to ask) and writes nothing more until you answer; once you
-        have, the file moves on. A guess: a command you've approved that Codex waits on
-        quietly looks the same, and an approval asked for another way isn't seen.
-        "" if there is none."""
-        if not self.turn_open or self.approval_policy == "never":
-            return ""
-        open_asks = [c for c in self._pending if c in self._asks]
-        return self._pending[open_asks[-1]] if open_asks else ""
+        """The newest call with a pending sandbox request, if any.
+
+        An already approved command may look the same until it returns.
+        """
+        if self.turn_open and self.approval_policy != "never":
+            for call_id in reversed(self._commands):
+                for shell in self._commands[call_id]:
+                    if shell.asks:
+                        if shell.direct:
+                            return self._pending[call_id]
+                        return f"exec: {shell.command or 'shell command'}"
+        return ""
 
     def update(self, now: float) -> None:
         self.feed(self._tail.read_lines())
@@ -249,8 +278,6 @@ class Rollout:
         kind, p = d.get("type"), d["payload"]
         ts = parse_timestamp(d.get("timestamp")) if d.get("timestamp") else 0.0
         self.activity.last_written = max(self.activity.last_written, ts)
-        if self._asks and not _bookkeeping(kind, p):
-            self._asks = {}  # written on: whatever it asked has been answered
         if kind == "session_meta":
             self._meta(p)
         elif kind == "turn_context":
@@ -310,16 +337,16 @@ class Rollout:
             if child:
                 self.spawned[child] = (_str(p.get("new_agent_role")), _str(p.get("prompt")))
         elif kind == "task_started":
-            self.turn_open, self._pending, self._asks = True, {}, {}
-            self._direct, self._reported = [], set()
+            self.turn_open, self._pending, self._commands = True, {}, {}
+            self._reported.clear()
             self.turn_started = _num(p.get("started_at")) or ts
             a.last_error = ""
             window = p.get("model_context_window")
             if isinstance(window, int) and window > 0:
                 a.context_window = window
         elif kind in _TURN_ENDS:
-            self.turn_open, self._pending, self._asks = False, {}, {}
-            self._direct, self._reported = [], set()
+            self.turn_open, self._pending, self._commands = False, {}, {}
+            self._reported.clear()
             end = _num(p.get("completed_at")) or ts
             took = p.get("duration_ms")
             if isinstance(took, int) and took >= 0:
@@ -362,10 +389,8 @@ class Rollout:
             self._call(_str(p.get("call_id")) or _str(p.get("id")), name, args, ts)
         elif kind in ("function_call_output", "custom_tool_call_output"):
             call_id = _str(p.get("call_id"))
-            self._asks.pop(call_id, None)
+            self._commands.pop(call_id, None)
             summary = self._pending.pop(call_id, "")
-            if call_id in self._direct:
-                self._direct.remove(call_id)
             if call_id in self._reported:  # its command's own record counted it
                 self._reported.discard(call_id)
                 return
@@ -390,11 +415,18 @@ class Rollout:
         text = args if isinstance(args, str) else json.dumps(args)
         if call_id:
             self._pending[call_id] = summary
-            why = escalation(name, args)
-            if why is not None:
-                self._asks[call_id] = " ".join(why.split())
-            if name in _SHELL_TOOLS:
-                self._direct.append(call_id)
+            calls = (
+                _script_calls(args, self._helpers)
+                if name == "exec" and isinstance(args, str)
+                else [(name, args)]
+            )
+            commands = [
+                _Shell(_detail(tool, fields), escalation(tool, fields) is not None, name != "exec")
+                for tool, fields in calls
+                if tool in _SHELL_TOOLS and isinstance(fields, dict)
+            ]
+            if commands:
+                self._commands[call_id] = commands
         if "*** Begin Patch" in text and name != "apply_patch":
             args = text  # a patch applied from a script: its files were edited too
             name = "apply_patch"
@@ -404,13 +436,44 @@ class Rollout:
                 self.activity.files.pop(path.strip(), None)  # newest last
                 self.activity.files[path.strip()] = ts
 
+    def _finished_command(self, item: Record, command: object) -> str:
+        """Return a direct call id for accounting, or "" for a script command.
+
+        CommandExecution ids usually differ from the enclosing call id. Without
+        an explicit link, only retire an unambiguous command. The call output
+        will resolve duplicate or dynamically constructed commands.
+        """
+        linked = _str(item.get("call_id"))
+        if not linked and _str(item.get("id")) in self._commands:
+            linked = item["id"]
+        text = " ".join(command.split()) if isinstance(command, str) else ""
+        matches = [
+            (cid, shell)
+            for cid, commands in self._commands.items()
+            if not linked or linked == cid
+            for shell in commands
+            if (text and shell.command == text)
+            or (linked and len(commands) == 1 and not (text and shell.command))
+        ]
+        if len(matches) != 1:
+            # Identical direct calls were counted at submission. Attribute
+            # their results in order for accounting only, never for approval.
+            if matches and all(shell.direct for _, shell in matches):
+                return next((cid for cid, _ in matches if cid not in self._reported), "")
+            return ""
+        cid, shell = matches[0]
+        self._commands[cid].remove(shell)
+        if not self._commands[cid]:
+            del self._commands[cid]
+        return cid if shell.direct else ""
+
     def _ran(self, item: Record, ts: float) -> None:
         """A shell command that has finished, run directly or from an `exec` script."""
         command = item.get("command")
         if isinstance(command, list) and command and all(isinstance(c, str) for c in command):
             command = _detail("shell", {"command": command})
-        if self._direct:  # a direct shell call's, counted when it was made
-            self._reported.add(self._direct.pop(0))
+        if direct := self._finished_command(item, command):
+            self._reported.add(direct)  # counted when the call was made
         else:
             self._count("shell", f"shell: {command}" if isinstance(command, str) else "shell", ts)
         code = item.get("exit_code")
@@ -527,11 +590,6 @@ def read_meta(path: Path) -> Meta:
     if isinstance(payload, dict):
         reader._meta(payload)  # the same parsing, without reading on
     return reader.meta
-
-
-def _bookkeeping(kind: object, p: Record) -> bool:
-    """Records Codex writes as a call is made, before any approval: token counts."""
-    return kind == "token_usage_record" or (kind == "event_msg" and p.get("type") == "token_count")
 
 
 def _text(content: object) -> str:

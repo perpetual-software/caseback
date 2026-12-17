@@ -20,7 +20,7 @@ from caseback.agents.claude.agent import ClaudeCode
 from caseback.collect import gather
 from caseback.demo import DemoAgent
 from caseback.launch import Choice, Launcher
-from caseback.model import LimitWindow, Session, Snapshot, Status, UsageLimits
+from caseback.model import LimitWindow, Session, Snapshot, Status, UsageLimits, WaitReason
 from caseback.ui import live
 from caseback.ui import tmux as tmux_module
 from caseback.ui.live import LiveView, Picker, _cut_short, read_keys
@@ -760,6 +760,57 @@ def test_unknown_keys_are_never_typed_into_the_picker() -> None:
         press(view, key)
     assert view.picker is not None
     assert view.picker.typed == ""
+
+
+@pytest.mark.parametrize("animate", [True, False])
+def test_short_permission_waits_show_immediately_without_reordering(
+    terminal: None, animate: bool
+) -> None:
+    view = make_view()
+    view.animate = animate
+    view.refresh(NOW)
+    first, second = [
+        replace(s, status=Status.BUSY, started_at=NOW - i, waiting_for=None)
+        for i, s in enumerate(view.sessions[:2], 1)
+    ]
+    view._apply_snapshot(Snapshot(NOW, [first, second]))
+    order = [first.key, second.key]
+    assert view.draw(0)[0].order == order
+    waiting = replace(second, status=Status.WAITING, waiting_for=WaitReason.PERMISSION)
+    view._apply_snapshot(Snapshot(NOW + 2, [waiting, first]))
+    frame, _ = view.draw(1)
+    assert frame.order == order
+    assert "needs permission" in "".join(frame.body)
+    assert view.sessions[0].status is Status.WAITING
+    view._apply_snapshot(Snapshot(NOW + 4, [first, second]))
+    assert view.draw(2)[0].order == order
+    view._apply_snapshot(Snapshot(NOW + 6, [waiting, first]))
+    assert view.draw(3)[0].order == order
+    view._apply_snapshot(Snapshot(NOW + 8, [waiting, first]))
+    assert view._dirty
+    assert view.draw(4)[0].order == order[::-1]
+    assert view.selected == first.key
+    view._apply_snapshot(Snapshot(NOW + 10, [first, second]))
+    assert view.draw(5)[0].order == order[::-1]
+    view.back()
+    assert view.draw(6)[0].order == order
+
+
+def test_only_changed_rows_are_repainted_until_resize_or_screen_reentry(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    view = make_view()
+    view._paint(["header", "busy", "footer"], 80, 3)
+    assert capsys.readouterr().out.startswith("\x1b[Hheader")
+    view._paint(["header", "busy", "footer"], 80, 3)
+    assert not capsys.readouterr().out
+    view._paint(["header", "", "footer"], 80, 3)
+    assert capsys.readouterr().out == "\x1b[2;1H\x1b[K"
+    view._paint(["header", "", "footer"], 90, 3)
+    assert capsys.readouterr().out.startswith("\x1b[Hheader")
+    view.screen(on=True, fd=-1, saved=None)
+    view._paint(["header", "", "footer"], 90, 3)
+    assert "\x1b[Hheader" in capsys.readouterr().out
 
 
 def test_cards_keep_their_order_while_you_move_around(
