@@ -25,7 +25,11 @@ of the machine can see it with `ps`. Each provider receives its own task.
 Teams stores operational state in `~/.cache/caseback/teams/<id>/`, even with learning off.
 This can include checkout paths, session identifiers, approval prompts after a decision,
 shared notes, errors and collected replies. The usage database's 30-day retention limit
-and `caseback usage --clear` do not apply to these files. Keep them out of bug reports.
+and `caseback usage --clear` do not apply to these files. Project boards also retain task
+prompts, permissions, dependencies, team and member IDs and failure reasons in
+`${XDG_STATE_HOME:-~/.local/state}/caseback/boards/<folder-hash>/tasks.sqlite3`. A new
+Lead launched in the same project folder can read this board. Keep both stores out of
+bug reports.
 
 We treat these as security bugs:
 
@@ -49,6 +53,8 @@ We treat these as security bugs:
   delegation accounting),
   team state, pending approvals and shared notes writing outside
   `~/.cache/caseback/teams/<id>/` (private `0700` dirs and `0600` files),
+  persistent task boards writing outside the state directory described above, or
+  a task launch bypassing Lead verification, dependencies or current team policy,
   messaging writing anything except empty locks and opt-in private history in
   `~/.cache/caseback/send/` (the dashboard uses the same files),
   or anything writing `~/.config/caseback/config.toml`;

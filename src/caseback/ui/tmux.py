@@ -72,7 +72,8 @@ LARGE_ARG_BYTES = 2048
 STAGED_MAX_AGE = 3600.0  # seconds before an unread staged argument is swept
 FAILED_TEXT = "caseback: that ended with an error. Press Enter to close."
 FAILED = shlex.quote(FAILED_TEXT)
-BASE_ENV = ("NO_COLOR", "FORCE_COLOR", "COLORTERM", "XDG_CACHE_HOME", "REDUCED_MOTION")
+TEAM_ENV = ("XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME")
+BASE_ENV = ("NO_COLOR", "FORCE_COLOR", "COLORTERM", *TEAM_ENV, "REDUCED_MOTION")
 SESSION_ID = re.compile(r"\$\d+")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 # How long a message stays on tmux's status line. tmux doesn't draw that terminal's
@@ -783,7 +784,9 @@ def start_env(start: Start) -> list[str]:
     A tmux server started elsewhere has its own PATH, where an agent installed with a
     version manager (nvm, say) may not find the `node` its script starts with.
     """
-    return passed_env(("PATH", *start.env))
+    # A pre-existing server may have different locations for boards, team records and policy.
+    team_env = TEAM_ENV if start.team else ()
+    return passed_env(("PATH", *start.env, *team_env))
 
 
 def passed_env(names: Iterable[str] = BASE_ENV) -> list[str]:

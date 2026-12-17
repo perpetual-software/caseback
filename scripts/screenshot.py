@@ -43,7 +43,7 @@ THEME = TerminalTheme(
 )  # fmt: skip
 
 
-def team_screen(width: int) -> list[str]:
+def team_screen(width: int, board: list[str] | None = None) -> list[str]:
     """Render a fictional team through the same dashboard as live sessions."""
     now = time.mktime((2026, 12, 8, 14, 32, 9, 0, 0, -1))
     home = "/home/dev"
@@ -121,6 +121,8 @@ def team_screen(width: int) -> list[str]:
         selected=snap.sessions[1].key,
     )
     frame = build(snap, ctx)
+    if board is not None:
+        return [*frame.header, *board]
     caption = (
         " Teams · one Lead, a developer in a Git worktree and an independent read-only reviewer"
     )

@@ -137,8 +137,17 @@ to connect usage records. Keep prompts, replies, notes, paths and raw
 session IDs out of that database. Show token counts even when parallel
 activity makes per-turn allowance estimates unreliable.
 
-## Scope
+## Project boards in 0.16
 
-A team belongs to a live Lead. Team state supports approvals, notes and
-result collection. Persistent task boards, dependencies and resumable
-projects are outside the scope of this release.
+A team still belongs to a live Lead. Its project board outlives that Lead and is keyed
+by the resolved project folder. Each task stores its prompt, role and minimum permission
+restrictions. Dependencies point only to earlier IDs, so a cycle cannot be created.
+A verified reply satisfies a prerequisite. The Lead decides whether to proceed after
+inspecting the result. No dependency automatically launches another teammate.
+
+A launch reserves a team slot, then claims the task in a short SQLite transaction.
+The claim checks the task and previous attempts against the snapshot used for planning.
+A competing launch releases its reservation before requesting approval. Each attempt
+points to a specific team and member. No board transaction spans approval or a wait.
+A fresh Lead can reconcile previous attempts from their recorded teams without
+inheriting approval. Retries go through the normal delegation checks again.

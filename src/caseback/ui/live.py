@@ -23,6 +23,7 @@ import secrets
 import select
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import termios
@@ -37,7 +38,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
-from caseback import config, gitdiff, learning, restore, route, teams, usage, worktrees
+from caseback import config, gitdiff, learning, restore, route, tasks, teams, usage, worktrees
 from caseback.agents.base import MAX_PROMPT_BYTES, clean_prompt, prompt_too_large
 from caseback.agents.io import lock_file, read_json, write_json_atomic
 from caseback.agents.process import memory, pid_alive
@@ -106,6 +107,7 @@ HELP_ROWS: tuple[tuple[str, str], ...] = (
     ("Ctrl-E", "toggle Team mode in Auto or a (when [teams] enabled)"),
     ("Ctrl-G in a", "switch between this folder and a new Git worktree"),
     ("A", "review and approve or deny pending team delegations"),
+    ("B", "show the selected team's project task board"),
     ("→ ← in n", "open a folder, or go up; Ctrl-R for recent folders"),
     ("c", "toggle compact 3-line cards"),
     ("/", "filter by title, folder, branch, agent, model, status or action"),
@@ -387,6 +389,9 @@ class LiveView:
         self.picker: Picker | None = None
         self.ask_box: AskBox | None = None
         self.messages = Messages()
+        self.board_folder = ""
+        self.board_rows: list[tasks.Task] = []
+        self.board_scroll = 0
         self._pending_approvals: list[teams.ApprovalRequest] = []
         self.approval: teams.ApprovalRequest | None = None
         self.approval_scroll = 0
@@ -1102,6 +1107,15 @@ class LiveView:
         elif self.show_help:
             if key in ("?", "\x1b", "q", "Q", "\n", "\r", " ", "\x03"):
                 self.show_help = False
+        elif self.board_folder:
+            if key in ("B", "q", "Q", "\x03", "\x1b"):
+                self.board_folder = ""
+                self.board_rows = []
+            elif key == "r":
+                self._read_board(self.board_folder)
+            else:
+                steps = {"up": -1, "down": 1, "j": 1, "k": -1, "pgdn": page, "pgup": -page}
+                self.board_scroll = max(0, self.board_scroll + steps.get(key, 0))
         elif self.usage is not None:
             if key in ("U", "q", "Q", "\x03", "\x1b"):
                 self.usage = None
@@ -1153,6 +1167,14 @@ class LiveView:
             self.open_message()
         elif key == "a":
             self.open_ask()
+        elif key == "B":
+            team_id = self.tmux.teams.get(self.selected or "", "") if self.tmux else ""
+            team = teams.load_team(team_id)
+            if team and self.routing_config.teams.enabled:
+                self.board_scroll = 0
+                self._read_board(team.project_cwd)
+            else:
+                self.say("select a Caseback team to see its task board")
         elif key == "A":
             self.open_approval()
         elif key == "u":
@@ -1732,6 +1754,8 @@ class LiveView:
             visible = self.help_lines(cols, view)
         elif self.approval is not None:
             visible = self.approval_lines(self.approval, cols, view)
+        elif self.board_folder:
+            visible = self.board_lines(cols, view)
         elif self.usage is not None:
             report = self.usage.lines(self.snapshot)
             if self.observer and self.observer.history.error:
@@ -1877,6 +1901,48 @@ class LiveView:
                 roles=roles,
             )
         return session_teams, groups
+
+    def _read_board(self, folder: str) -> None:
+        if self.tmux is None:
+            return
+        try:
+            board = tasks.refresh(tasks.board_path(folder), self.snapshot, self.tmux)
+        except (OSError, sqlite3.Error, tasks.BoardError) as exc:
+            self.say(f"cannot read task board · {clean(exc)}")
+            return
+        self.board_folder = folder
+        self.board_rows = list(board.values())
+
+    def board_lines(self, cols: int, view: int) -> list[str]:
+        rows = self.board_rows
+        done = sum(row.state == "done" for row in rows)
+        ready = sum(row.state == "ready" for row in rows)
+        title = [
+            ("TASKS  ", t.bold(t.ACCENT)),
+            (clean(Path(self.board_folder).name), t.bold(t.TEXT)),
+            (f"  ·  {done}/{len(rows)} done  ·  {ready} ready", t.MUTED),
+        ]
+        lines = [" " + self.painter.fit(title, cols - 2, flex=1)]
+        if not rows:
+            hint = "No tasks yet. From the Lead, use caseback team task add."
+            return [*lines, " " + self.painter.fit([(hint, t.MUTED)], cols - 2)]
+        count = max(view - 1, 1)
+        self.board_scroll = min(self.board_scroll, max(len(rows) - count, 0))
+        colors = {"done": t.OK, "running": t.ACCENT, "failed": t.WARN, "ready": t.TEXT}
+        for row in rows[self.board_scroll : self.board_scroll + count]:
+            context = row.role
+            if row.blocked_by:
+                context = "needs " + ", ".join(f"#{n}" for n in row.blocked_by)
+            elif row.attempts:
+                context = f"{row.attempts[-1].member_id} · try {len(row.attempts)}"
+            segs = [
+                (f"#{row.id:<3} ", t.MUTED),
+                (f"{row.state:<10}", t.bold(colors.get(row.state, t.MUTED))),
+                (f"{context:<22}  " if cols >= 70 else f"{context}  ", t.MUTED),
+                (clean(row.prompt), t.TEXT),
+            ]
+            lines.append(" " + self.painter.fit(segs, cols - 2))
+        return lines
 
     def open_approval(self) -> None:
         self._refresh_approvals(time.time())
@@ -2268,7 +2334,7 @@ class LiveView:
                 help_line = HELP_ASK.replace("esc cancel", "esc back")
         elif self.usage is not None:
             help_line, where = "Tab 7/30 days   ↑↓ scroll   r refresh   Esc back", ""
-        elif self.messages.history is not None:
+        elif self.board_folder or self.messages.history is not None:
             help_line, where = "↑↓ scroll   r refresh   Esc back", ""
         elif self.picker is not None:
             folders = HELP_FOLDERS if self.picker.browsing else HELP_RECENT
@@ -2276,7 +2342,12 @@ class LiveView:
             plain = asking if self.picker.typed_choice else HELP_PICK
             help_line, where = (folders if self.picker.browse else plain), ""
         if self._pending_approvals and not (
-            self.approval or self.ask_box or self.usage or self.messages.history or self.picker
+            self.approval
+            or self.ask_box
+            or self.usage
+            or self.messages.history
+            or self.picker
+            or self.board_folder
         ):
             n = len(self._pending_approvals)
             help_line = f"◆ {n} team approval{'s' if n != 1 else ''} pending · press A to review"

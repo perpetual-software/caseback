@@ -5,4 +5,4 @@ from. Jump into a session or start a new one. Route tasks by usage and preferenc
 get a second opinion from another provider, and let sessions message each other.
 """
 
-__version__ = "0.15.1"
+__version__ = "0.16.0"

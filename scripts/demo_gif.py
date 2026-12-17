@@ -44,6 +44,7 @@ from caseback.demo import (
 )
 from caseback.launch import Launcher
 from caseback.model import Activity, ModelOption, Session, Snapshot, Status
+from caseback.tasks import Attempt, Task
 from caseback.ui import live
 from caseback.ui.live import LiveView
 from caseback.ui.text import Painter, width
@@ -499,7 +500,57 @@ def frames(tree: Path) -> list[str]:
             size[0] = LEFT - 1 if scene.beside else COLS
             out.append(compose(draw(), scene, tick))
             tick += 1
-    out.extend([compose(team_screen(COLS), Scene(), tick)] * 24)
+    out.extend([compose(team_screen(COLS), Scene(), tick)] * 20)
+    # The same fictional ledger project, with one retry in progress and a dependency.
+    view.board_folder = "/home/dev/src/ledger"
+    view.board_rows = [
+        Task(
+            1,
+            "Trace the duplicate refund",
+            "explore",
+            True,
+            False,
+            False,
+            attempts=[Attempt("a" * 32, "explorer-1", "done", now)],
+        ),
+        Task(
+            2,
+            "Make refund retries safe",
+            "code",
+            False,
+            True,
+            False,
+            after=[1],
+            attempts=[Attempt("a" * 32, "developer-1", "done", now)],
+        ),
+        Task(
+            3,
+            "Check concurrent refund requests",
+            "review",
+            True,
+            False,
+            False,
+            after=[2],
+            attempts=[
+                Attempt("a" * 32, "reviewer-1", "failed", now),
+                Attempt("a" * 32, "reviewer-2", "running", now),
+            ],
+        ),
+        Task(4, "Document the retry policy", "code", False, True, False, after=[2]),
+        Task(
+            5,
+            "Check the release notes",
+            "review",
+            True,
+            False,
+            False,
+            after=[3, 4],
+            blocked_by=[3, 4],
+        ),
+    ]
+    board = view.board_lines(COLS, ROWS - 2)
+    board += ["", CYAN + " B · see progress, retries and dependencies across sessions" + RESET]
+    out.extend([compose(team_screen(COLS, board), Scene(), tick)] * 18)
     for key in ("HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"):
         if key in original:
             os.environ[key] = original[key]

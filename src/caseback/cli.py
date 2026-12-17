@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import math
 import os
 import re
 import shlex
 import shutil
+import sqlite3
 import sys
 import time
 from collections.abc import Sequence
@@ -29,6 +31,7 @@ from caseback import (
     restore,
     route,
     send,
+    tasks,
     teams,
     usage,
 )
@@ -621,6 +624,211 @@ def _team_error(prog: str, code: str, reason: str, *, as_json: bool) -> int:
     return 1
 
 
+def _task_parser(ap: argparse.ArgumentParser) -> None:
+    sub = ap.add_subparsers(dest="operation", required=True)
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--json", action="store_true", help="print versioned JSON")
+    common.add_argument("--no-usage-commands", action="store_true", help="skip plan commands")
+    for op, desc in (("list", "resume the project board"), ("show", "show prompt and attempts")):
+        view = sub.add_parser(op, parents=[common], help=desc)
+        view.add_argument("--folder", help="read the saved board offline for this project folder")
+        if op == "show":
+            view.add_argument("id", type=int)
+    add = sub.add_parser("add", parents=[common], help="save a task without launching it")
+    add.add_argument("--role", default="code", help=ROLE_HELP)
+    add.add_argument("--read-only", action="store_true", help="always require read-only mode")
+    add.add_argument("--worktree", action="store_true", help="isolate writes in a worktree")
+    add.add_argument(
+        "--after",
+        type=int,
+        action="append",
+        default=[],
+        metavar="ID",
+        help="require this task to finish first (repeat for multiple tasks)",
+    )
+    add.add_argument("prompt", nargs="+", help="task prompt, or - for stdin")
+    cancel = sub.add_parser("cancel", parents=[common], help="retire an unstarted or failed task")
+    cancel.add_argument("id", type=int)
+    for op, desc in (("run", "launch a ready task"), ("retry", "relaunch a failed task")):
+        launch = sub.add_parser(op, parents=[common], help=desc)
+        launch.add_argument("id", type=int)
+        launch.add_argument("--dry-run", action="store_true", help="preview without claiming")
+        launch.add_argument("--wait", action="store_true", help="wait for a verified reply")
+        launch.add_argument(
+            "--timeout", type=float, help="seconds to wait per attempt (default 600)"
+        )
+        launch.add_argument(
+            "--retries",
+            type=int,
+            choices=range(4),
+            default=0,
+            help="extra attempts on a provider error with --wait (default 0)",
+        )
+
+
+def _print_tasks(args: argparse.Namespace, folder: str, rows: list[tasks.Task]) -> int:
+    result = tasks.handback(tasks.board_path(folder), rows[0]) if args.operation == "show" else None
+    if args.json:
+        print(
+            dumps(
+                {
+                    "schema_version": teams.SCHEMA_VERSION,
+                    "ok": True,
+                    "project_cwd": folder,
+                    "tasks": [t.to_dict() for t in rows],
+                    **({"handback": result} if args.operation == "show" else {}),
+                },
+                indent=2,
+            )
+        )
+        return 0
+    if not rows:
+        print("No saved tasks. Use caseback team task add to create one.")
+    for task in rows:
+        blocked = f" waiting for {task.blocked_by}" if task.blocked_by else ""
+        prompt = " ".join(task.prompt.split())
+        if len(prompt) > 92:
+            prompt = prompt[:91] + "…"
+        last = f" · {task.attempts[-1].member_id}" if task.attempts else ""
+        if args.operation == "show":
+            prompt = ""
+        print(_safe(f"#{task.id}  {task.state:<9} {task.role}{blocked}{last}  {prompt}".rstrip()))
+        if args.operation == "show":
+            mode = "read-only" if task.read_only else ("worktree" if task.worktree else "default")
+            print(f"Mode {mode} · prerequisites {task.after or 'none'}")
+            print(_safe(task.prompt))
+            for a in task.attempts:
+                print(_safe(f"  {a.state} · {a.team_id} · {a.member_id}  {a.reason}"))
+            if result and result["worktree_path"]:
+                print(_safe(f"{result['worktree_path']} · {result['branch']}"))
+            if result and result["response"]:
+                print(_safe(result["response"]))
+    return 0
+
+
+def _run_task(
+    args: argparse.Namespace,
+    *,
+    team: teams.TeamRecord,
+    caller: teams.CallerIdentity,
+    agents: Sequence[Agent],
+    snap: Snapshot,
+    tmux: Tmux,
+    cfg: config.RoutingConfig,
+    load: ask.LoadSnapshot,
+) -> int:
+    folder = team.project_cwd
+    path = tasks.board_path(folder)
+    board = tasks.refresh(path, snap, tmux)
+    op = args.operation
+    if op == "add":
+        role = cfg.roles.get(args.role)
+        if not role:
+            raise tasks.BoardError("unknown_role", f"unknown role {args.role!r}")
+        task = tasks.add(
+            path,
+            _read_prompt(args.prompt),
+            role=args.role,
+            read_only=team.read_only or role.read_only or args.read_only,
+            worktree=args.worktree or cfg.teams.require_worktrees,
+            after=args.after,
+        )
+        return _print_tasks(args, folder, [task])
+    if op == "list":
+        return _print_tasks(args, folder, list(board.values()))
+    task = tasks.get(board, args.id)
+    if op == "show":
+        return _print_tasks(args, folder, [task])
+    if op == "cancel":
+        return _print_tasks(args, folder, [tasks.cancel(path, task.id)])
+
+    def notice(message: str) -> None:
+        print(f"caseback team task: {_safe(message)}", file=sys.stderr)
+
+    def reserve(member: str) -> None:
+        tasks.claim(path, task, team.team_id, member)
+
+    outcome: teams.DelegateResult | teams.MemberResult
+    for n in range(args.retries + 1):
+        if n:
+            cfg = config.load_config()
+            snap = load(time.time())
+            tmux.refresh(snap.sessions)
+            check = teams.verify_lead(caller, snap, tmux, cfg)
+            if not check.ok or not check.team or check.team.team_id != team.team_id:
+                raise tasks.BoardError("lead_changed", "Lead changed before retry")
+            team = check.team
+            notice(f"retrying task {task.id} ({n}/{args.retries})")
+        task.check_launch(retry=op == "retry" or n > 0)
+        launch = teams.delegate(
+            team,
+            agents,
+            snap,
+            task.prompt,
+            role=task.role,
+            cfg=cfg,
+            tmux=tmux,
+            worktree=task.worktree,
+            read_only=task.read_only,
+            dry_run=args.dry_run,
+            approval_ui_ready=True,
+            on_status=notice,
+            load_snap=load,
+            load_cfg=config.load_config,
+            on_reserved=reserve,
+        )
+        outcome = launch
+        if not launch.ok:
+            if launch.member_id:
+                tasks.finish(path, team.team_id, launch.member_id, done=False, reason=launch.reason)
+            break
+        if args.dry_run or not args.wait:
+            break
+        outcome = teams.member_result(
+            team.team_id,
+            launch.member_id,
+            load=load,
+            tmux=tmux,
+            wait=True,
+            timeout=args.timeout,
+            on_status=notice,
+        )
+        if outcome.status not in ("done", "failed", "cancelled"):
+            break
+        tasks.finish(
+            path,
+            team.team_id,
+            launch.member_id,
+            done=outcome.status == "done",
+            reason=outcome.reason,
+        )
+        if outcome.status != "failed" or n == args.retries:
+            break
+        recorded = teams.load_team(team.team_id)
+        member = recorded.member(launch.member_id) if recorded else None
+        if not member or not member.provider_error:
+            break
+        task = tasks.get(tasks.read(path), task.id)
+        if (
+            task.attempts[-1].team_id != team.team_id
+            or task.attempts[-1].member_id != launch.member_id
+        ):
+            break
+    if args.json:
+        data = outcome.to_dict()
+        data["task"] = tasks.get(tasks.read(path), task.id).to_dict()
+        print(dumps(data, indent=2))
+    elif isinstance(outcome, teams.MemberResult):
+        return _print_member_result("caseback team task", outcome, as_json=False)
+    elif not outcome.ok:
+        notice(outcome.reason)
+    elif args.dry_run:
+        print(_safe(f"{outcome.agent_name} — {outcome.reason}"))
+    else:
+        print(_safe(f"task {task.id} launched as {outcome.member_id} ({outcome.agent_name})"))
+    return outcome.exit_code
+
+
 def _team_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="caseback team",
@@ -629,6 +837,7 @@ def _team_parser() -> argparse.ArgumentParser:
     )
     sub = ap.add_subparsers(dest="action", required=True)
 
+    _task_parser(sub.add_parser("task", help="manage persistent tasks for this project"))
     dp = sub.add_parser("delegate", help="plan or asynchronously launch a teammate for a role")
     dp.add_argument("--role", default="code", help=ROLE_HELP)
     dp.add_argument(
@@ -836,6 +1045,10 @@ def _run_team_launch(
     def status_note(msg: str) -> None:
         print(f"{prog}: {_safe(msg)}", file=sys.stderr)
 
+    if args.action == "task":
+        return _run_task(
+            args, team=team, caller=caller, agents=agents, snap=snap, tmux=tmux, cfg=cfg, load=load
+        )
     if args.action == "delegate":
         res = teams.delegate(
             team,
@@ -907,6 +1120,23 @@ def team_command(argv: Sequence[str]) -> int:
             for path in installed:
                 print(_safe(path))
         return 0
+    if args.action != "task":
+        return _team_session(ap, args)
+    return _task_session(ap, args)
+
+
+def _task_session(ap: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    try:
+        return _team_session(ap, args)
+    except tasks.BoardError as exc:
+        return _team_error(ap.prog, exc.code, str(exc), as_json=args.json)
+    except (OSError, sqlite3.Error) as exc:
+        return _team_error(ap.prog, "board_error", str(exc), as_json=args.json)
+    except KeyboardInterrupt:
+        return 130
+
+
+def _team_session(ap: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     if args.action == "result" and args.timeout is not None and not args.wait:
         ap.error("--timeout only applies with --wait")
     if args.action == "note" and args.list and args.text:
@@ -914,13 +1144,26 @@ def team_command(argv: Sequence[str]) -> int:
     cfg = config.load_config()
     for warning in cfg.warnings:
         print(f"{ap.prog}: {config.config_path()}: {warning}", file=sys.stderr)
-    if args.action in ("delegate", "review") and not cfg.teams.enabled:
+    if args.action in ("delegate", "review", "task") and not cfg.teams.enabled:
         return _team_error(
             ap.prog,
             "teams_disabled",
             f"teams are off until {config.config_path()} has [teams] enabled = true",
             as_json=args.json,
         )
+    if args.action == "task":
+        if args.operation in ("run", "retry"):
+            if (args.retries or args.timeout is not None) and not args.wait:
+                ap.error("--retries and --timeout require --wait")
+            if args.wait and args.dry_run:
+                ap.error("--wait cannot be used with --dry-run")
+            if args.timeout is not None and (args.timeout < 0 or not math.isfinite(args.timeout)):
+                ap.error("--timeout must be finite and non-negative")
+        if args.operation in ("list", "show") and args.folder is not None:
+            folder = str(Path(args.folder).resolve())
+            board = tasks.read(tasks.board_path(folder))
+            rows = list(board.values()) if args.operation == "list" else [tasks.get(board, args.id)]
+            return _print_tasks(args, folder, rows)
     if shutil.which("tmux") is None:
         return _team_error(ap.prog, "no_tmux", "caseback team needs tmux", as_json=args.json)
 
@@ -1318,7 +1561,7 @@ def dashboard(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
 
     # what this shell has that a tmux server started elsewhere may not: where the agents
     # are, and which config.toml to read
-    own_env = ("PATH", "XDG_CONFIG_HOME")
+    own_env = ("PATH",)
     extra_env = tuple(dict.fromkeys([*own_env, *(var for agent in agents for var in agent.env)]))
     if not (args.demo or args.here) and "TMUX" not in os.environ:
         move_into_tmux(argv, extra_env=extra_env)  # returns only if there is no tmux to move into
