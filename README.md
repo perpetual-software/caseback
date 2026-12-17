@@ -30,7 +30,8 @@ preferences and available usage. Any session can get a second opinion from anoth
   from the current commit. In the live view, press `Ctrl-G` in the `a` box.
 - **[Coordinate a team](#coordinate-a-team-caseback-team).** Start with one Lead and
   let it bring in another provider to investigate, implement or review. Press `A` to
-  inspect and approve a write request before a teammate starts.
+  inspect and approve a write request before a teammate starts. Press `B` to see
+  the [project task board](#project-task-boards), including what can start next.
 - **Let sessions talk.** `caseback send` types a message into a session that's already
   running, once it's free, and can wait for its reply. An agent can hand a fix to the
   session working on that pull request rather than ask you to pass it on. It's off until you
@@ -44,7 +45,7 @@ It supports Claude Code, Codex CLI and Antigravity CLI out of the box. Each agen
 adapter, so others can be added without changing the rest of caseback
 ([supported agents](#supported-agents)).
 
-![caseback in tmux with six sessions from Claude Code, Codex CLI and Antigravity CLI, and each one's usage limits; two need you, a Claude Code plan to approve and a Codex command to allow, the longest wait first. Enter opens the one with a plan to approve beside caseback, where the plan is approved and it gets back to work. Ctrl-\\ returns to caseback, with that session still selected. U shows example usage trends and estimated turns left. In the a prompt, Ctrl-G previews a new Git worktree for a separate task. Esc cancels the preview. n browses folders and previews Auto’s recommendation by role, plan and usage. Ctrl-T changes the strategy. Ctrl-E previews a Lead and eligible teammates. Esc returns to the manual provider, model and name pickers. m opens a message for the selected session and Esc cancels it. H on a finished Claude Code session asks another provider for a second opinion: caseback picks Codex CLI, which has more of its usage left than Antigravity CLI, starts it read-only beside caseback, and the reviewer's card says which session it's reviewing. The final screen groups a Lead, a developer and a read-only reviewer working on a refund fix.][demo]
+![caseback in tmux with six sessions from Claude Code, Codex CLI and Antigravity CLI, and each one's usage limits; two need you, a Claude Code plan to approve and a Codex command to allow, the longest wait first. Enter opens the one with a plan to approve beside caseback, where the plan is approved and it gets back to work. Ctrl-\\ returns to caseback, with that session still selected. U shows example usage trends and estimated turns left. In the a prompt, Ctrl-G previews a new Git worktree for a separate task. Esc cancels the preview. n browses folders and previews Auto’s recommendation by role, plan and usage. Ctrl-T changes the strategy. Ctrl-E previews a Lead and eligible teammates. Esc returns to the manual provider, model and name pickers. m opens a message for the selected session and Esc cancels it. H on a finished Claude Code session asks another provider for a second opinion: caseback picks Codex CLI, which has more of its usage left than Antigravity CLI, starts it read-only beside caseback, and the reviewer's card says which session it's reviewing. The last two screens show a team working on a refund fix and its project board with completed, running, ready and blocked tasks.][demo]
 
 <sub>The caseback pane is the real live view on `caseback --demo`'s made-up sessions; the
 sessions beside it and the tmux window around it are mocked up for the recording. See
@@ -242,6 +243,7 @@ window of its own and takes your terminal there ([why](#work-from-one-screen-tmu
 | `Ctrl-Y`        | Try or undo a suggested provider and model for this launch |
 | `Ctrl-G` in `a` | Toggle a new Git worktree for this task |
 | `A`             | Review and approve or deny pending team delegations |
+| `B`             | Show the selected team's [project task board](#project-task-boards) |
 | `H`             | Second opinion / handoff on the selected session, routed to a different provider (tmux) |
 | `m` / `M`       | Message the selected session / view local message history |
 | `r`             | Pick up a past conversation (tmux)                          |
@@ -764,6 +766,58 @@ its result. With the defaults, independent review needs a third eligible provide
   `~/.cache/caseback/teams/<id>/`; when `[routing] learn = true` is enabled, `U` and
   `caseback usage` also show **Teams** delegation accounting by provider using only the opaque
   team ID.
+
+### Project task boards
+
+Use a board when work spans several sessions or one task needs another to finish.
+From a verified Lead, save the tasks first. Each command returns an ID. This example
+assumes an empty board.
+
+```sh
+caseback team task add --role explore "Find out why refunds can run twice"
+caseback team task add --role explore "List missing refund test cases"
+caseback team task add --after 1 --after 2 --worktree "Make refund retries safe"
+caseback team task run 1
+caseback team task run 2 --wait --retries 1
+caseback team task list
+caseback team task show 1
+caseback team task run 3 --dry-run
+caseback team task run 3 --wait
+```
+
+Tasks 1 and 2 can run in parallel. Task 3 stays blocked until both have verified
+final replies. `done` means the teammate answered. Check its answer and changes
+before starting dependent work. Caseback leaves that decision to the Lead. It
+doesn't forward earlier replies or move changes between worktrees. Use
+`caseback team review MEMBER_ID` for an independent review in the exact checkout.
+
+**Resume a project.** Start a new Lead in the same project folder and run
+`caseback team task list`. The board follows that folder across Leads. Each
+worktree selected as a separate project has its own board. `show ID` gives the
+full prompt and attempt history, plus the last attempt's verified reply and
+worktree details when the original team cache still has them.
+In the dashboard, select a team member and
+press `B`, then `r` to refresh, ↑/↓ to scroll or Esc to return. With no Lead
+running, `caseback team task list --folder .` and `show ID --folder .` read the
+last saved state without querying tmux. All task commands support `--json`.
+
+**Retry a failure.** Check the previous attempt and any changes it left behind.
+Use `caseback team task retry ID --wait` for a new attempt. With `--wait`, you
+can opt into up to three extra attempts using `--retries N`. Only a provider
+error on the delegated turn triggers an automatic retry. Approval denials,
+missing sessions and timeouts never trigger one. The default wait is 600 seconds
+per attempt. `--timeout SECONDS` changes it. Exit 124 leaves the task running.
+
+Every launch uses current routing, capacity, approval and worktree rules. A
+task saved as read-only stays read-only. Earlier panes and worktrees remain
+intact, so an idle teammate may still occupy a slot. Use `task cancel ID` for
+unstarted or failed tasks, cancelling dependents first. This never stops a process.
+
+**Storage.** Adding a task saves prompts, dependencies, permissions, attempt
+IDs and failure reasons in a private SQLite file under
+`${XDG_STATE_HOME:-~/.local/state}/caseback/boards/<folder-hash>/`. This is
+separate from the team cache and usage history. Clearing usage leaves boards
+intact. Keep task prompts free of secrets.
 
 ## Plan usage limits
 

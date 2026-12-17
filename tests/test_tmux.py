@@ -18,6 +18,19 @@ from caseback.ui.tmux import BACK_KEY, Tmux, ttys_of
 from conftest import NOW, Run, children, pane_format, wait_for
 
 
+def test_dashboard_and_team_panes_use_the_same_project_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in ("XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
+        monkeypatch.setenv(name, f"/tmp/test paths/{name}")
+    dashboard = tmux_module.passed_env()
+    team = tmux_module.start_env(tmux_module.Start("agent", "/", team="a" * 32))
+    for name in ("XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
+        setting = f"{name}={os.environ[name]}"
+        assert setting in dashboard
+        assert setting in team
+
+
 class FakeServer:
     """Answers tmux commands from a fixed layout and records every call."""
 

@@ -137,6 +137,7 @@ class MemberRecord:
     turn_prompt_at: float = 0.0
     final_reply: str = ""
     final_reply_at: float = 0.0
+    provider_error: bool = False
     error: str = ""
 
 
@@ -208,6 +209,7 @@ class TeamRecord:
                         turn_prompt_at=float(item.get("turn_prompt_at", 0.0)),
                         final_reply=str(item.get("final_reply", "")),
                         final_reply_at=float(item.get("final_reply_at", 0.0)),
+                        provider_error=bool(item.get("provider_error", False)),
                         error=str(item.get("error", "")),
                     )
                 )
@@ -1653,6 +1655,7 @@ def _persist_member(team_id: str, updated: MemberRecord) -> None:
             "cancelled",
         ):
             stored.status = updated.status
+            stored.provider_error = updated.provider_error
         if updated.error and not stored.error:
             stored.error = updated.error
         _write_private_json(path, team.to_dict())
@@ -2153,6 +2156,7 @@ def _launch_planned(
     load_snap: LoadSnapshot | None = None,
     load_cfg: LoadConfig | None = None,
     review_target: MemberRecord | None = None,
+    on_reserved: Callable[[str], None] | None = None,
 ) -> DelegateResult:
     # Both delegate and review must be able to tag the child with a stable parent.
     parent = team.lead.session_key
@@ -2216,6 +2220,13 @@ def _launch_planned(
             error_code="capacity_reached",
             reason=reserve_err,
         )
+
+    if on_reserved is not None:
+        try:
+            on_reserved(member.member_id)
+        except (Exception, KeyboardInterrupt):
+            release_slot(team.team_id, member.member_id)
+            raise
 
     if plan.needs_approval:
         err_code, err_reason = _await_approval(
@@ -2328,6 +2339,7 @@ def delegate(
     is_alive: AliveFn = pid_alive,
     load_snap: LoadSnapshot | None = None,
     load_cfg: LoadConfig | None = None,
+    on_reserved: Callable[[str], None] | None = None,
 ) -> DelegateResult:
     """Plan, reserve capacity, and asynchronously launch a teammate in a hidden tmux pane."""
     at = snap.taken_at if now is None else now
@@ -2366,6 +2378,7 @@ def delegate(
         on_status=on_status,
         load_snap=load_snap,
         load_cfg=load_cfg,
+        on_reserved=on_reserved,
     )
 
 
@@ -2520,6 +2533,7 @@ def _evaluate_delegated_turn(member: MemberRecord, session: Session) -> str | No
     if a.last_error:
         member.status = "failed"
         member.error = a.last_error
+        member.provider_error = True
         return "failed"
     if a.last_response and a.last_response_at >= a.last_prompt_at:
         member.final_reply = a.last_response
@@ -3228,6 +3242,11 @@ def lead_brief(
         '  caseback team delegate --role explore "question"',
         '  caseback team delegate --role code --worktree "focused task"',
         "  caseback team status",
+        "  caseback team task list  (resume this project's saved board)",
+        '  caseback team task add --role explore "question"',
+        '  caseback team task add --after 1 --worktree "implementation task"',
+        "  caseback team task run ID --wait  (retry ID for a failed task)",
+        "Read saved tasks as context. Check the user's intent before running or retrying them.",
         "  caseback team result --wait <member-id>",
         "  caseback team review <member-id>",
         '  caseback team note "shared finding"',

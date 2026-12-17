@@ -6,6 +6,20 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-17
+
+### Added
+
+- Save a project task board with `caseback team task`. Add dependencies with
+  `--after`, inspect attempts with `show`, and resume with a new Lead in the same
+  folder. Press `B` on a team member to see progress and blockers.
+- Retry failed tasks explicitly, or use `--wait --retries N` for up to three
+  extra attempts on provider errors. Every attempt follows current team rules.
+
+### Changed
+
+- Caseback moves from Alpha to Beta on PyPI.
+
 ## [0.15.1] - 2026-12-15
 
 ### Fixed
@@ -550,7 +564,8 @@ First release.
 - `--once` and `--json` snapshots, and a `--demo` mode with made-up sessions.
 - Keyboard navigation, a details view, and opening a session's folder.
 
-[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.15.1...HEAD
+[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/perpetual-software/caseback/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/perpetual-software/caseback/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/perpetual-software/caseback/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/perpetual-software/caseback/compare/v0.13.0...v0.14.0
