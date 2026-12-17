@@ -6,6 +6,21 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-17
+
+### Added
+
+- Press `Ctrl-L` to redraw the dashboard if other terminal output obscures it.
+
+### Fixed
+
+- Caseback tracks each Codex sandbox request separately, so an unrelated
+  command finishing no longer changes a waiting session to busy. It also
+  recognises requests made through saved shell helpers.
+- The dashboard shows status changes immediately. At the default refresh
+  rate, it checks again before moving a card between busy and waiting.
+- Spinner updates repaint only the rows that changed, reducing flicker.
+
 ## [0.16.0] - 2026-12-17
 
 ### Added
@@ -564,7 +579,8 @@ First release.
 - `--once` and `--json` snapshots, and a `--demo` mode with made-up sessions.
 - Keyboard navigation, a details view, and opening a session's folder.
 
-[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.16.1...HEAD
+[0.16.1]: https://github.com/perpetual-software/caseback/compare/v0.16.0...v0.16.1
 [0.16.0]: https://github.com/perpetual-software/caseback/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/perpetual-software/caseback/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/perpetual-software/caseback/compare/v0.14.0...v0.15.0

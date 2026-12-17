@@ -46,9 +46,10 @@ barrier.
 
 ## Known limitations
 
-- **The live view redraws the screen** when animations are on (up to four times a second while
-  a session is busy). Screen readers don't follow full-screen redraws well; use `--no-animation`,
-  `--once`, or `--json` instead.
+- **The live view updates frequently.** With animations on, a busy session's spinner
+  can update up to four times a second. Only changed rows are repainted during
+  normal refreshes. If your screen reader struggles to follow these updates,
+  try `--no-animation`, `--once` or `--json`. Press `Ctrl-L` for a full redraw.
 - **Line-drawing and block characters** draw the gauges, the activity graph and the card
   borders. Screen readers may read them out as symbol names. The activity graph has no text
   version yet.

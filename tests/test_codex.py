@@ -227,6 +227,114 @@ def test_a_call_asking_to_leave_the_sandbox_waits_for_your_approval(codex: FakeC
     assert s.status is Status.BUSY
 
 
+def exec_script(call_id: str, source: str) -> dict[str, Any]:
+    call = script(call_id)
+    call["payload"]["input"] = source
+    return call
+
+
+def test_unrelated_progress_does_not_answer_a_sandbox_request(codex: FakeCodex) -> None:
+    batch = exec_script(
+        "batch",
+        'tools.exec_command({cmd:"make test"});'
+        'tools.exec_command({cmd:"make deploy",sandbox_permissions:"require_escalated"})',
+    )
+    codex.rollout(A, [
+        meta(A), turn_started(), turn_context(), batch, script("other", "pwd"),
+        ran("make test"), ran("pwd"), output("other"), said("Still working", phase="commentary"),
+    ])  # fmt: skip
+    codex.run(41, A)
+    s = one(codex)
+    assert s.status is Status.WAITING
+    assert s.activity is not None
+    assert s.activity.waiting_on == "exec: make deploy"
+
+
+def test_concurrent_requests_are_retired_individually(tmp_path: Path) -> None:
+    reader = Rollout(tmp_path / "turn.jsonl")
+
+    def feed(*records: dict[str, Any]) -> str:
+        reader.feed(json.dumps(row).encode() for row in records)
+        return reader.asking
+
+    assert feed(turn_started(), script("one", "a", "b", escalate="check")) == "exec: a"
+    assert feed(script("two", "c", escalate="check")) == "exec: c"
+    assert feed(ran("a"), tokens()) == "exec: c"
+    assert feed(output("two")) == "exec: b"
+    assert feed(ran("b")) == ""
+    assert feed(script("three", "d", escalate="check")) == "exec: d"
+    assert feed(line("event_msg", {"type": "turn_aborted"}), turn_started()) == ""
+
+
+def test_identical_commands_need_a_matching_call_id(tmp_path: Path) -> None:
+    reader = Rollout(tmp_path / "turn.jsonl")
+    finished = ran("make")
+    records = [turn_started(), script("one", "make", escalate="check"),
+               script("two", "make"), finished]  # fmt: skip
+    reader.feed(json.dumps(row).encode() for row in records)
+    assert reader.asking == "exec: make"
+    finished["payload"]["item"]["call_id"] = "two"
+    reader.feed([json.dumps(finished).encode()])
+    assert reader.asking == "exec: make"
+    finished["payload"]["item"]["call_id"] = "one"
+    reader.feed([json.dumps(finished).encode()])
+    assert not reader.asking
+
+
+def test_a_script_id_alone_cannot_answer_a_different_command(tmp_path: Path) -> None:
+    reader = Rollout(tmp_path / "turn.jsonl")
+    finished = ran("make test")
+    finished["payload"]["item"]["call_id"] = "batch"
+    records = [turn_started(), script("batch", "publish", escalate="check"), finished]
+    reader.feed(json.dumps(row).encode() for row in records)
+    assert reader.asking == "exec: publish"
+
+
+def test_matching_direct_calls_are_counted_once_without_guessing_approval(tmp_path: Path) -> None:
+    reader = Rollout(tmp_path / "turn.jsonl")
+    call = {
+        "type": "function_call",
+        "name": "shell",
+        "arguments": json.dumps({"command": ["make"], "with_escalated_permissions": True}),
+    }
+    records = [
+        turn_started(),
+        line("response_item", dict(call, call_id="one")),
+        line("response_item", dict(call, call_id="two")),
+        ran("make"),
+        ran("make"),
+    ]
+    reader.feed(json.dumps(row).encode() for row in records)
+    assert reader.asking == "shell: make"
+    assert reader.activity.tools["shell"] == 2
+    reader.feed(json.dumps(output(cid)).encode() for cid in ("one", "two"))
+    assert not reader.asking
+
+
+def test_saved_shell_wrapper_is_only_a_request_when_invoked(tmp_path: Path) -> None:
+    reader = Rollout(tmp_path / "turn.jsonl")
+    save = (
+        "store('run',`async (cmd) => tools.exec_command({cmd,"
+        'sandbox_permissions:"require_escalated"})`)'
+    )
+    invoke = 'await eval(load("run"))("make publish")'
+
+    def feed(*records: dict[str, Any]) -> str:
+        reader.feed(json.dumps(row).encode() for row in records)
+        return reader.asking
+
+    assert not feed(turn_started(), exec_script("one", save))
+    assert not feed(output("one"), exec_script("two", "// " + invoke))
+    assert not feed(output("two"), exec_script("three", "text(" + json.dumps(invoke) + ")"))
+    assert feed(exec_script("four", invoke), ran("other")) == "exec: shell command"
+    assert not feed(output("four"))
+    assert not feed(exec_script("five", "store('run',`async () => 1`);" + invoke))
+    assert feed(exec_script("six", save + ";" + invoke))
+    assert not feed(
+        turn_done(), turn_started(), turn_context("never"), exec_script("seven", invoke)
+    )
+
+
 def test_when_codex_never_asks_an_escalating_call_is_just_running(codex: FakeCodex) -> None:
     codex.rollout(A, [meta(A), turn_started(), turn_context("never"),
                       script("c1", "make deploy", escalate="deploy")])  # fmt: skip
@@ -547,8 +655,7 @@ def test_rollouts_reset_when_rewritten(tmp_path: Path) -> None:
 
 # ── found in review ─────────────────────────────────────────────────────────
 def test_an_approved_command_stops_looking_like_it_waits(codex: FakeCodex) -> None:
-    """Codex writes nothing more until you answer; once you have, the file moves on, even
-    if the script that ran the command hasn't returned yet."""
+    """The command may finish before its enclosing script returns."""
     path = codex.rollout(A, [meta(A), turn_started(), turn_context(),
                              script("c1", "make deploy", escalate="deploy")])  # fmt: skip
     usage = line("token_usage_record", {"thread_id": A})
