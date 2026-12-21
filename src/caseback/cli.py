@@ -57,6 +57,8 @@ other commands:
   caseback doctor                 check configuration, tools and local session readers
   caseback remote                 start a read-only browser dashboard on this computer
   caseback remote --phone         show a QR code for your existing tunnel (--help)
+  caseback remote --pair          pair an installed phone/browser app (devices, revoke)
+  caseback remote --control       opt-in interactive mode for paired devices (replies + send)
   caseback agents                 list installed agent adapters and their commands
   caseback route [PROMPT]         recommend the best provider and model right now (--help)
   caseback ask [PROMPT]           route a task, start a session in tmux, optionally wait (--help)

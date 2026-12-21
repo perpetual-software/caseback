@@ -3264,6 +3264,7 @@ def wait_for_team(
     deadline = time.time() + limit
     step = max(interval, 0.05)
     tracked: list[str] | None = None
+    last_notice = ""
     while True:
         now = time.time()
         snap = load(now)
@@ -3313,7 +3314,10 @@ def wait_for_team(
                 reason=f"timed out after {limit:.0f}s waiting for {', '.join(active)}",
             )
         if on_status is not None:
-            on_status(f"waiting for {', '.join(active)}")
+            msg = f"waiting for {', '.join(active)}"
+            if msg != last_notice:
+                on_status(msg)
+                last_notice = msg
         time.sleep(min(step, max(0.01, deadline - time.time())))
 
 

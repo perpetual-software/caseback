@@ -49,6 +49,39 @@ backend for that run. Caseback checks the address format but cannot verify its
 ownership, routing or access rules. Forwarded identity headers never grant
 access. Stop forwarding separately when you stop Remote.
 
+`caseback remote --pair` adds an opt-in, single-use pairing code (40 bits, 2-minute
+TTL, 5-attempt lockout) exchanged over `POST /api/pair` (strictly same-origin JSON)
+for an `HttpOnly; SameSite=Strict` cookie (`__Host-caseback_remote` with `Secure; Path=/`
+over HTTPS Tailscale Serve, or `caseback_remote` with `Path=/api/` on loopback HTTP).
+Because browser cookies are scoped to a hostname rather than a port, loopback HTTP
+pairing shares the cookie with other local servers on `127.0.0.1`; prefer `--tailscale`
+for stronger HTTPS origin isolation. `/api/*` endpoints reject `Sec-Fetch-Site: same-site`
+and `cross-site`. Caseback stores only per-device salted `blake2s` hashes under
+`~/.local/state/caseback/remote-devices.json` (`0o700` dir, `0o600` file, opened with
+`O_NOFOLLOW`, owner/mode verified, 30-day fixed expiry, capped at 32 devices) — never
+the raw cookie secret. Run `caseback remote revoke <id | --all>` to invalidate
+paired devices immediately, even while Remote is running. The Remote Service Worker
+caches only static shell assets (never `/api/*` responses).
+
+`caseback remote --control` is off by default and requires both `[send] enabled = true`
+in `config.toml` and an authenticated paired device cookie (ephemeral `#token` links
+remain read-only and `--demo` rejects `--control`). Enabling `--control` grants
+interactive access to every currently paired device in `remote-devices.json`, so audit
+paired devices with `caseback remote devices` and revoke unused ones with
+`caseback remote revoke`. Disabling `[send] enabled` in `config.toml` downgrades live
+snapshots back to read-only immediately. Only when `--control` and `[send] enabled` are
+active for a paired device does Remote include session titles, models, git branches,
+context usage, `waiting_on` text, last prompts, last actions, formatted latest replies,
+recent tool-call event summaries (which may include commands or paths), relative/basename
+edited file paths, stuck-loop warnings, and pending team approval details (cwd, worktree,
+branch, and full untruncated prompt — truncated prompts disable remote approval) in
+`/api/snapshot`, or accept `POST /api/send` (strictly same-origin JSON, pinned by per-run
+session alias and process instance ID, delivered through `caseback send`'s tmux safety
+checks without echoing unsent terminal prompt text) and `POST /api/approval` (strictly
+same-origin JSON, requiring `[send] enabled`, `[teams] enabled`, a visible team, an
+attached terminal dashboard for approvals, and a constant-time match against the reviewed
+SHA-256 request fingerprint, recorded with `remote:<device-id>`).
+
 We treat these as security bugs:
 
 - caseback opening, copying or sending anything it shouldn't, for example the `*.key`
@@ -56,9 +89,11 @@ We treat these as security bugs:
 - caseback changing anything in an agent's folder, including by opening its SQLite
   databases in place (it reads Antigravity CLI's from a private copy), or leaving such a
   copy behind;
-- Remote listening outside loopback, disclosing snapshots without the run token,
-  sending prompts, replies, commands, full paths or raw session IDs to the browser,
-  or accepting any action that modifies a session, approval or task;
+- Remote listening outside loopback, disclosing snapshots without the run token or
+  a valid paired device cookie, disclosing replies/questions/prompts or accepting
+  `POST /api/send` or `POST /api/approval` without explicit `--control` plus a paired
+  device and `[send] enabled = true` (and `[teams] enabled = true` for approvals),
+  or accepting any action that modifies a task board;
 - caseback making any outbound network request (agents' own commands, such as `agy usage` and
   `claude auth status`, which
   caseback runs unless you pass `--no-usage-commands`, and `agy models` when you start an

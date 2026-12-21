@@ -39,7 +39,9 @@ preferences and available usage. Any session can get a second opinion from anoth
 - **[Check in from a browser or phone](#caseback-remote).** `caseback remote` serves a
   read-only dashboard on `127.0.0.1` for sessions, team boards and cached usage, with a
   terminal QR code for your own SSH local forward (`--phone`) or private Tailscale Serve
-  HTTPS address (`--tailscale`).
+  HTTPS address (`--tailscale`). Add `--pair` to install it as a phone/browser app that
+  stays signed in, and opt in to `--control` to read formatted replies, send messages,
+  and approve or deny pending team delegations from paired devices.
 
 > **Why "caseback"?** It's a watchmaking term. Most watches have a solid metal back, but
 > some have an *exhibition caseback*: a glass window that lets you watch the movement work.
@@ -207,6 +209,8 @@ caseback -a claude    # only Claude Code (repeat -a to pick several agents)
 caseback doctor       # check configuration, optional tools and local session readers
 caseback remote --demo  # try the read-only browser view with fictional data
 caseback remote --phone # show a QR code for an existing SSH tunnel
+caseback remote --tailscale https://mac.example.ts.net:8443 --pair    # pair & install as a phone app
+caseback remote --tailscale https://mac.example.ts.net:8443 --control # interactive mode for paired devices
 caseback agents       # which agents caseback can read, and which it found here
 caseback --bell       # also ring the terminal bell when a session finishes, needs you, or an exhausted usage limit resets
 caseback --all        # include sessions that have exited
@@ -977,6 +981,65 @@ so open it in a private tab if you prefer. Scan again if you reload. The
 terminal draws the QR locally in 45 columns and 23 rows; if your terminal's
 line spacing prevents scanning, or colour is disabled, output is redirected or
 the link exceeds 106 characters, open the printed link instead.
+
+### Install Remote as a phone app (opt-in pairing)
+
+If you want to install Caseback Remote to your phone's home screen and reopen it
+whenever Tailscale and `caseback remote` are running (without re-scanning after
+every restart or pull-to-refresh), start Remote once with `--pair`:
+
+```bash
+caseback remote --tailscale https://mac.example.ts.net:8443 --pair
+```
+
+Caseback prints a single-use 8-character pairing code (valid for 2 minutes,
+locked after 5 wrong attempts) and a QR link:
+
+- **Android Chrome:** scan the QR to pair immediately, then tap **Install app**
+  (or Chrome's menu → **Install app**). The installed app shares Chrome's paired
+  cookie and stays signed in across restarts.
+- **iOS Safari:** open or scan the link (Safari leaves the code unconsumed so you
+  don't burn it), tap Share → **Add to Home Screen**, open the installed
+  **Caseback** icon, and enter the 8-character pairing code shown in your terminal.
+
+Paired devices receive an `HttpOnly; SameSite=Strict` cookie (`__Host-caseback_remote`
+with `Secure` over Tailscale Serve HTTPS; on loopback HTTP, cookies are shared across
+ports on `127.0.0.1`). Only salted token hashes are stored locally under
+`~/.local/state/caseback/remote-devices.json` (30-day fixed expiry, up to 32 devices).
+The Service Worker caches only the static app shell so the installed app shows a clean
+reconnect screen when Remote is stopped; `/api/snapshot` is never cached.
+
+Manage paired devices anytime (revocation takes effect immediately on a running
+server):
+
+```bash
+caseback remote devices
+caseback remote revoke <device-id>
+caseback remote revoke --all
+```
+
+### Interactive sessions (opt-in `--control`)
+
+By default, `caseback remote` is strictly read-only and never exposes replies,
+waiting questions or sending controls. To see what a session is asking, read its
+latest reply, and send messages from a paired phone or browser, opt in explicitly
+with `--control` (requires `[send] enabled = true` in `~/.config/caseback/config.toml`
+and a paired device):
+
+```bash
+caseback remote --tailscale https://mac.example.ts.net:8443 --control
+```
+
+- Only **paired devices** get interactive session details (session title, model,
+  git branch, context percentage, `waiting_on` prompt/question, last prompt,
+  Markdown-formatted latest reply with one-tap copy, collapsible recent activity
+  and edited files, and stuck-loop warnings), the message composer (`POST /api/send`),
+  and pending Team delegation approve/deny review (`POST /api/approval`). Ephemeral
+  `#token` links remain read-only even when `--control` is active.
+- Messages go through Caseback's normal `caseback send` safety checks (tmux pane
+  reachability, idle prompt check, copy-mode/typing guards, and session identity
+  pinning). Your draft and session search/filter state stay intact across 3-second
+  refreshes.
 
 ## How it works
 
