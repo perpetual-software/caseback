@@ -547,3 +547,45 @@ def test_provider_plans_align_and_give_way_to_usage_on_narrow_screens() -> None:
     narrow = render(snapshot, context(68))
     assert "subscription" not in narrow
     assert all("week" in row for row in narrow.splitlines() if "◷" in row)
+
+
+def test_team_header_shows_slots_done_and_ignores_collected_plan_wait() -> None:
+    from caseback.model import WaitReason
+    from caseback.ui.view import TeamGroup
+
+    lead = Session(
+        "antigravity", "Antigravity CLI", "l1", 10, "/repo", Status.IDLE, "idle", True, NOW, NOW
+    )
+    mate = Session(
+        "claude",
+        "Claude Code",
+        "c1",
+        11,
+        "/repo",
+        Status.WAITING,
+        "waiting",
+        True,
+        NOW,
+        NOW,
+        waiting_for=WaitReason.PLAN,
+    )
+    tid = "a" * 32
+    ctx = context(
+        140,
+        session_teams={lead.key: tid, mate.key: tid},
+        team_groups={
+            tid: TeamGroup(
+                team_id=tid,
+                label="caseback",
+                lead_key=lead.key,
+                slots_used=2,
+                max_agents=4,
+                done_occupying=1,
+                done_keys=frozenset({mate.key}),
+            )
+        },
+    )
+    rendered = render(snap([lead, mate]), ctx)
+    assert "2/4 slots" in rendered
+    assert "1 done" in rendered
+    assert "active teammate" not in rendered

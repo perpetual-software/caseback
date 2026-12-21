@@ -6,6 +6,24 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-21
+
+### Added
+
+- `caseback remote` serves a read-only browser dashboard on loopback. Check
+  sessions, saved team tasks, pending delegations and cached usage. Use
+  `caseback remote --demo` to explore the view with fictional data.
+- `caseback remote --phone` prints a QR code for an SSH local forward.
+  Use `--tailscale URL` for a private Tailscale Serve address. Both keep
+  the listener on loopback and require the private link for each run.
+  Short labels distinguish sessions sharing a provider and project name.
+- Teams coordination improvements: delegation-first Lead brief and updated
+  `caseback-team` skill, `caseback team retire <member-id>`, `caseback team wait [--any|--all]`,
+  `caseback team doctor`, slot usage and retirable counts in `caseback team status`
+  and the dashboard header, optional `[teams] worktree_root`, accurate `--dry-run`
+  capacity/readiness checks, and `--disallowedTools=ExitPlanMode` on read-only
+  Claude Code teammates so they finish cleanly without prompting to edit.
+
 ## [0.16.1] - 2026-12-17
 
 ### Added
@@ -579,7 +597,8 @@ First release.
 - `--once` and `--json` snapshots, and a `--demo` mode with made-up sessions.
 - Keyboard navigation, a details view, and opening a session's folder.
 
-[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.16.1...HEAD
+[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/perpetual-software/caseback/compare/v0.16.1...v0.17.0
 [0.16.1]: https://github.com/perpetual-software/caseback/compare/v0.16.0...v0.16.1
 [0.16.0]: https://github.com/perpetual-software/caseback/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/perpetual-software/caseback/compare/v0.15.0...v0.15.1

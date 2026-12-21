@@ -201,6 +201,8 @@ caseback              # live view of every agent found, refreshed every 2 second
 caseback --here       # stay in this terminal, even when tmux is running
 caseback -a claude    # only Claude Code (repeat -a to pick several agents)
 caseback doctor       # check configuration, optional tools and local session readers
+caseback remote --demo  # try the read-only browser view with fictional data
+caseback remote --phone # show a QR code for an existing SSH tunnel
 caseback agents       # which agents caseback can read, and which it found here
 caseback --bell       # also ring the terminal bell when a session finishes, needs you, or an exhausted usage limit resets
 caseback --all        # include sessions that have exited
@@ -708,10 +710,11 @@ that out. Senders sharing a cache use a per-session lock during delivery.
 
 ## Coordinate a team (`caseback team`)
 
-Caseback Teams builds on routing and messaging with **Lead-first delegation**: you start one
-routed Lead session, and the Lead decides whether delegating a focused task or independent
-review to another provider would help. Caseback runs no planning model of its own and leaves
-each provider's native subagents untouched.
+Caseback Teams builds on routing and messaging with **Lead-coordinated delegation**: you
+start one routed Lead session, and for non-trivial tasks the Lead decomposes independent
+workstreams and delegates exploration, implementation, or independent review across
+providers early while owning integration and verification. Caseback runs no planning model
+of its own and leaves each provider's native subagents untouched.
 
 Teams are off until you turn them on in `~/.config/caseback/config.toml`:
 
@@ -724,6 +727,7 @@ cross_provider = true     # exclude the Lead's provider from delegation
 approve_read_only = false # prompt in the dashboard before read-only teammates
 approve_writes = true     # prompt in the dashboard before write-capable teammates
 require_worktrees = true  # create a worktree for writes (requires a Git commit)
+# worktree_root = "~/Code/.worktrees"  # optional base folder for team worktrees
 ```
 
 **Start a Lead.** Press `Ctrl-E` in `n` → **Auto** or `a` to toggle Team mode for that launch.
@@ -741,18 +745,22 @@ teammate starts in a fresh worktree.
 
 ```sh
 caseback team install-skill                                    # optional, once per user
+caseback team doctor                                           # check config, tmux, slots & sandbox
 caseback team delegate --role explore "Investigate billing"    # read-only peer
 caseback team delegate --role code --worktree "Add webhooks"   # write peer in a new worktree
-caseback team status                                           # roles, providers, needs & pending
+caseback team status                                           # slots, roles, providers, needs & retirable
+caseback team wait --any                                       # wait until any teammate finishes or needs input
 caseback team result developer-1                               # state, diff summary & verified reply
 caseback team result --wait --timeout 600 developer-1          # bounded wait (exits 124 on timeout)
 caseback team review developer-1                               # independent read-only review
+caseback team retire explorer-1                                # close finished pane & free slot (keeps reply/worktree)
 caseback team note "Webhooks verify HMAC-SHA256 signatures"    # private shared note
 ```
 
 The IDs in these examples assume the first developer is `developer-1`. Use the ID
-returned by `delegate`. An idle teammate still counts towards the cap after you collect
-its result. With the defaults, independent review needs a third eligible provider.
+returned by `delegate`. An idle teammate still counts towards the cap until it exits
+or you run `caseback team retire MEMBER_ID` (which keeps its verified reply and
+worktree). With the defaults, independent review needs a third eligible provider.
 
 - **Dashboard grouping and approvals.** Teammates appear grouped under their Lead with role,
   provider, status, branch and aggregate output tokens, while keeping individual navigation,
@@ -893,6 +901,70 @@ Words narrow it to the sessions they match, as `/` does. `--for needs-you` and `
 are met by a session already so; `done` and `ended` only by a change after `wait` starts.
 Both look every 2 seconds (`-i`), so a change that comes and goes in between isn't seen.
 
+## Caseback Remote
+
+Run `caseback remote --demo` to try the browser view without reading your agents.
+For your own sessions, run `caseback remote`. Open the full link printed in the
+terminal. Keep that link private. It grants read access until the command stops.
+If you reload the page, reopen the original link. Press Ctrl-C in the terminal to stop.
+
+The Python package includes the page, styles and JavaScript. The browser polls
+every three seconds. Sessions shows waiting reasons, time in state and recent
+tool activity. Teams shows pending delegation requests and saved task statuses
+for teams visible in tmux. Use the original terminal to respond. Usage shows
+the latest locally available reports without running provider usage commands.
+Reports may be stale or missing.
+
+Sessions from the same provider with the same project name get short labels.
+These labels come from randomised IDs that change when Remote restarts.
+
+### Open Remote on a phone
+
+Caseback listens only on `127.0.0.1`. Choose an existing private connection
+below. Both options use port 8765 on the computer unless you pass `--port`.
+Add `--demo` to try either with fictional data first.
+
+**SSH local forwarding**
+
+1. Run `caseback remote --phone` on your computer.
+2. In the phone's SSH client, connect to that computer. Forward
+   `127.0.0.1:8765` on the phone to `127.0.0.1:8765` on the computer.
+   If you chose another port, use it on both ends.
+3. Keep the SSH connection open and scan the QR code. The phone's browser
+   uses the local end of the tunnel. Without the tunnel the address points
+   back to the phone itself. On iOS, switching to Safari often suspends SSH
+   apps within seconds and drops the tunnel — keep the SSH client's
+   background tunnel active or use Tailscale Serve instead.
+
+**Tailscale Serve**
+
+Connect both devices to your tailnet. Use a private [Tailscale Serve](https://tailscale.com/kb/1312/serve)
+HTTPS address dedicated to Remote. Serve requires HTTPS enabled on the tailnet.
+For example, if the default HTTPS endpoint is free, run
+`tailscale serve 8765` in a separate terminal on your computer. Check that
+Serve shows your own machine's HTTPS address and the target `http://127.0.0.1:8765`.
+Keep it running. Avoid public Funnel links.
+
+Use the exact URL printed by Serve in place of this example, then scan the QR code.
+
+```bash
+caseback remote --tailscale https://mac.example.ts.net
+```
+
+Caseback accepts a machine's `.ts.net` address with an optional HTTPS port at
+the root path. It can't verify the owner of the address or your forwarding setup.
+Check the address before opening it. Caseback never configures SSH or Tailscale.
+Stop the foreground Serve command separately with Ctrl-C when finished so it
+doesn't forward to another program that later uses the port.
+
+**Keep the QR code and link private.** Both contain the same temporary access
+token. Anyone who can reach the dashboard and has the link can view it until
+Remote stops. Browser history or sync may retain the link until Remote stops,
+so open it in a private tab if you prefer. Scan again if you reload. The
+terminal draws the QR locally in 45 columns and 23 rows; if your terminal's
+line spacing prevents scanning, or colour is disabled, output is redirected or
+the link exceeds 106 characters, open the printed link instead.
+
 ## How it works
 
 Each agent has an adapter that reads the files the agent already keeps on disk and turns
@@ -916,7 +988,8 @@ background server), then read the conversation's own files: Codex's rollout file
 
 ### What it touches
 
-- **No network.** caseback makes no network requests. `agy usage` and `agy models`, which
+- **Connections.** Only `caseback remote` starts a local HTTP listener, on loopback.
+  Caseback makes no outbound network requests. `agy usage` and `agy models`, which
   it runs for Antigravity CLI's limits and models (see below), ask Google's servers, as `agy`
   itself does.
 - **Agents' files are read, never written.** caseback reads session files and transcripts;

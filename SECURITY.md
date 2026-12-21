@@ -31,6 +31,24 @@ prompts, permissions, dependencies, team and member IDs and failure reasons in
 Lead launched in the same project folder can read this board. Keep both stores out of
 bug reports.
 
+`caseback remote` starts a read-only loopback server until stopped. Its printed
+link contains a random token for that run. The browser removes the fragment
+from the address bar and sends the token in an authorization header for
+snapshot requests, though browser history or sync may still record the initial
+URL until Remote stops (use a private tab to avoid that). Protect the link and
+terminal scrollback. Anyone with the link and access to the listener can see
+project folder names, provider and plan names, roles, session activity counts,
+waiting reasons, state and report timestamps, task states and dependencies,
+pending delegation permissions and cached usage. The demo uses fictional data.
+
+The phone QR code contains the same secret as the link. Caseback draws it locally.
+An SSH client or Tailscale Serve can forward the listener. Only use an SSH
+forward you control or a dedicated private Serve address on your own machine.
+`--tailscale` allows the single supplied HTTPS host in addition to the loopback
+backend for that run. Caseback checks the address format but cannot verify its
+ownership, routing or access rules. Forwarded identity headers never grant
+access. Stop forwarding separately when you stop Remote.
+
 We treat these as security bugs:
 
 - caseback opening, copying or sending anything it shouldn't, for example the `*.key`
@@ -38,7 +56,10 @@ We treat these as security bugs:
 - caseback changing anything in an agent's folder, including by opening its SQLite
   databases in place (it reads Antigravity CLI's from a private copy), or leaving such a
   copy behind;
-- caseback making any network request (agents' own commands, such as `agy usage` and
+- Remote listening outside loopback, disclosing snapshots without the run token,
+  sending prompts, replies, commands, full paths or raw session IDs to the browser,
+  or accepting any action that modifies a session, approval or task;
+- caseback making any outbound network request (agents' own commands, such as `agy usage` and
   `claude auth status`, which
   caseback runs unless you pass `--no-usage-commands`, and `agy models` when you start an
   agy session or give `route` or `ask` a `--model`, are the agent's own requests);

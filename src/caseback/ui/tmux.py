@@ -289,7 +289,7 @@ class Tmux:
                 teams[pane.id] = raw_team
             if parent or role:
                 pane_links[pane.id] = (parent, role)
-        self.own = by_tty.get(self.tty or "")
+        self.own = by_tty.get(self.tty) if self.tty else None
         if self.own is not None and self.marked != self.own.id:
             self.run(["set-option", "-p", "-t", self.own.id, MARK, __version__])
             self.marked = self.own.id
@@ -536,6 +536,12 @@ class Tmux:
             return False
         state = self.run(["display-message", "-p", "-t", pane, "#{pane_dead}"])
         return state is not None and state.strip() == "0"
+
+    def kill_pane(self, pane: str) -> bool:
+        """Close `pane` in tmux without touching other panes or worktrees."""
+        if not PANE_ID.fullmatch(pane):
+            return False
+        return self.run(["kill-pane", "-t", pane]) is not None
 
     def start_beside(
         self, start: Start, *, parent: str = "", role: str = "", team: str = ""

@@ -1160,6 +1160,8 @@ class LiveView:
                 self.board_rows = []
             elif key == "r":
                 self._read_board(self.board_folder)
+            elif key == "A":
+                self.open_approval()
             else:
                 steps = {"up": -1, "down": 1, "j": 1, "k": -1, "pgdn": page, "pgup": -page}
                 self.board_scroll = max(0, self.board_scroll + steps.get(key, 0))
@@ -1954,23 +1956,38 @@ class LiveView:
         for req in self._pending_approvals:
             pending_counts[req.team_id] = pending_counts.get(req.team_id, 0) + 1
         groups: dict[str, TeamGroup] = {}
+        now = time.time()
+        max_agents = self.routing_config.teams.max_agents
         for team_id in set(session_teams.values()):
             record = teams.load_team(team_id)
             label = Path(record.project_cwd).name if record and record.project_cwd else team_id[:8]
             lead_key = record.lead.session_key if record else ""
             roles: dict[str, str] = {}
+            done_keys: set[str] = set()
+            slots_used = 0
+            done_occupying = 0
             if record is not None:
                 if lead_key:
                     roles[lead_key] = "lead"
                 for m in record.members:
                     if m.session_key:
                         roles[m.session_key] = m.member_id
+                        if m.status == "done":
+                            done_keys.add(m.session_key)
+                slots_used = teams.active_slots(record, self.snapshot, self.tmux, now=now)
+                done_occupying = len(
+                    teams.retirable_members(record, self.snapshot, self.tmux, now=now)
+                )
             groups[team_id] = TeamGroup(
                 team_id=team_id,
                 label=label,
                 lead_key=lead_key,
                 pending_approvals=pending_counts.get(team_id, 0),
                 roles=roles,
+                slots_used=slots_used,
+                max_agents=max_agents if record is not None else 0,
+                done_occupying=done_occupying,
+                done_keys=frozenset(done_keys),
             )
         return session_teams, groups
 
@@ -2414,12 +2431,7 @@ class LiveView:
             plain = asking if self.picker.typed_choice else HELP_PICK
             help_line, where = (folders if self.picker.browse else plain), ""
         if self._pending_approvals and not (
-            self.approval
-            or self.ask_box
-            or self.usage
-            or self.messages.history
-            or self.picker
-            or self.board_folder
+            self.approval or self.ask_box or self.usage or self.messages.history or self.picker
         ):
             n = len(self._pending_approvals)
             help_line = f"◆ {n} team approval{'s' if n != 1 else ''} pending · press A to review"

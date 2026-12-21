@@ -96,8 +96,9 @@ class Worktree:
         return f"{self.branch} from {self.commit[:10]} in {self.path}"
 
     def create(self) -> None:
-        """Reserve a private sibling directory and check out only the pinned commit."""
+        """Reserve a private worktree directory and check out only the pinned commit."""
         try:
+            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             self.path.mkdir(mode=0o700)
         except OSError as exc:
             raise WorktreeError(f"cannot create worktree: {exc}") from exc
@@ -139,7 +140,7 @@ class Worktree:
         return f"unset {' '.join(GIT_PATHS)}; test -f {gitfile} && cd {cwd} || exit 1; {line}"
 
 
-def plan(cwd: str) -> Worktree:
+def plan(cwd: str, *, root_dir: str | Path | None = None) -> Worktree:
     """Validate without writing, including when called for --dry-run."""
     try:
         folder = Path(cwd).resolve(strict=True)
@@ -147,7 +148,7 @@ def plan(cwd: str) -> Worktree:
         relative = folder.relative_to(root)
     except (OSError, RuntimeError, ValueError) as exc:
         raise WorktreeError(f"cannot determine the Git working tree: {exc}") from exc
-    if root == root.parent:
+    if not root_dir and root == root.parent:
         raise WorktreeError("the repository has no parent for a sibling worktree")
     try:
         commit = _git(root, "rev-parse", "--verify", "HEAD^{commit}")
@@ -161,5 +162,14 @@ def plan(cwd: str) -> Worktree:
         if kind != "tree":
             raise WorktreeError(f"{relative} is not a tracked folder in HEAD")
     token = secrets.token_hex(5)
-    path = root.with_name(f"{root.name}-caseback-{token}")
+    if root_dir:
+        try:
+            base = Path(root_dir).expanduser()
+            if not base.is_absolute():
+                raise ValueError("worktree_root must be an absolute path")
+            path = base.resolve() / root.name / f"caseback-{token}"
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise WorktreeError(f"invalid worktree_root: {exc}") from exc
+    else:
+        path = root.with_name(f"{root.name}-caseback-{token}")
     return Worktree(root, path, path / relative, f"caseback/{token}", commit)
