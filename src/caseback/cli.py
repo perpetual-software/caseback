@@ -55,6 +55,8 @@ EPILOG = """\
 other commands:
   caseback usage                  show local usage statistics (--help)
   caseback doctor                 check configuration, tools and local session readers
+  caseback remote                 start a read-only browser dashboard on this computer
+  caseback remote --phone         show a QR code for your existing tunnel (--help)
   caseback agents                 list installed agent adapters and their commands
   caseback route [PROMPT]         recommend the best provider and model right now (--help)
   caseback ask [PROMPT]           route a task, start a session in tmux, optionally wait (--help)
@@ -86,7 +88,8 @@ caseback ask --wait started once it has replied (not with --keep); runs an agent
 usage or plan command (agy usage, claude auth status) unless --no-usage-commands is
 set; lists agy's models (agy models) when you pick agy in n or give route or ask a
 --model; and types into a session only for caseback send or m, which are off until
-you turn sending on in config.toml. caseback itself sends nothing over the network.
+you turn sending on in config.toml. Only caseback remote listens on loopback.
+caseback makes no outbound network requests.
 """
 
 
@@ -280,6 +283,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     if argv[:1] == ["agents"]:
         return list_agents(argv[1:])
+    if argv[:1] == ["remote"]:
+        from caseback.remote.server import command  # noqa: PLC0415
+
+        return command(argv[1:])
     subcommands = {
         "doctor": doctor_command,
         "usage": usage_command,
@@ -897,6 +904,62 @@ def _team_parser() -> argparse.ArgumentParser:
     np.add_argument("--no-usage-commands", action="store_true", help="skip usage and plan commands")
     np.add_argument("text", nargs="*", help="note text to append, or - to read from stdin")
 
+    ret = sub.add_parser(
+        "retire",
+        help="stop a finished teammate pane to free its slot while keeping its reply and worktree",
+    )
+    ret.add_argument("member", help="team member id, such as explorer-1")
+    ret.add_argument(
+        "--force", action="store_true", help="stop an active teammate before it finishes"
+    )
+    ret.add_argument("--json", action="store_true", help="print the result as JSON")
+    ret.add_argument(
+        "--no-usage-commands", action="store_true", help="skip usage and plan commands"
+    )
+
+    wp = sub.add_parser(
+        "wait", help="wait until any (or all) active teammates finish or need input"
+    )
+    group = wp.add_mutually_exclusive_group()
+    group.add_argument(
+        "--any",
+        dest="any_member",
+        action="store_true",
+        default=True,
+        help="return as soon as any teammate finishes or needs input (default)",
+    )
+    group.add_argument(
+        "--all",
+        dest="any_member",
+        action="store_false",
+        help="wait until all active teammates finish (or one needs input)",
+    )
+    wp.add_argument(
+        "--timeout",
+        type=float,
+        metavar="SECONDS",
+        help=f"give up after this long (default: {int(teams.DEFAULT_RESULT_TIMEOUT)})",
+    )
+    wp.add_argument(
+        "-i",
+        "--interval",
+        type=float,
+        default=1.0,
+        metavar="SECONDS",
+        help="how often to look (default: 1)",
+    )
+    wp.add_argument("--team", default="", metavar="ID", help="team id (when run outside a team)")
+    wp.add_argument("--json", action="store_true", help="print the result as JSON")
+    wp.add_argument("--no-usage-commands", action="store_true", help="skip usage and plan commands")
+
+    doc = sub.add_parser(
+        "doctor", help="check config, tmux, caller verification, worktrees and slot headroom"
+    )
+    doc.add_argument("--json", action="store_true", help="print the result as JSON")
+    doc.add_argument(
+        "--no-usage-commands", action="store_true", help="skip usage and plan commands"
+    )
+
     isp = sub.add_parser(
         "install-skill",
         help="install the personal caseback-team skill for Claude, Codex and Antigravity",
@@ -909,8 +972,10 @@ def _print_team_status(st: teams.TeamStatus, *, as_json: bool) -> int:
     if as_json:
         print(dumps(st.to_dict(), indent=2))
         return 0
+    slots = f"  {st.slots_used}/{st.max_agents} slots" if st.max_agents > 0 else ""
+    retire = f"  ({len(st.retirable)} retirable)" if st.retirable else ""
     notes = f"  ({st.notes_count} notes)" if st.notes_count else ""
-    print(f"team {st.team_id[:8]}  {_safe(st.project_cwd)}  [{st.strategy}]{notes}")
+    print(f"team {st.team_id[:8]}  {_safe(st.project_cwd)}  [{st.strategy}]{slots}{retire}{notes}")
     for m in (st.lead, *st.members):
         key = m.session_key or "acquiring"
         extra = f"  needs {m.waiting_for}" if m.needs_input else ""
@@ -929,6 +994,12 @@ def _print_member_result(prog: str, res: teams.MemberResult, *, as_json: bool) -
     if not res.ok:
         print(f"{prog}: {_safe(res.reason or res.status)}", file=sys.stderr)
         return res.exit_code
+    if res.worktree_path or res.branch:
+        loc = " · ".join(p for p in (res.branch, res.worktree_path) if p)
+        print(_safe(f"worktree: {loc}"))
+    if res.diff is not None and (res.diff.files or res.diff.new):
+        nfiles = len(res.diff.files) + len(res.diff.new)
+        print(f"diff: +{res.diff.added}/-{res.diff.removed} across {nfiles} files")
     if res.status == "done" and res.response:
         print(_safe(res.response))
     else:
@@ -987,6 +1058,48 @@ def _run_team_note(
     return 0
 
 
+def _run_team_wait(
+    prog: str,
+    args: argparse.Namespace,
+    *,
+    team: teams.TeamRecord,
+    load: ask.LoadSnapshot,
+    tmux: Tmux,
+    cfg: config.RoutingConfig,
+) -> int:
+    try:
+        waited = teams.wait_for_team(
+            team.team_id,
+            load=load,
+            tmux=tmux,
+            cfg=cfg,
+            any_member=args.any_member,
+            timeout=args.timeout,
+            interval=args.interval,
+            on_status=lambda msg: print(f"{prog}: {_safe(msg)}", file=sys.stderr),
+        )
+    except KeyboardInterrupt:
+        print(
+            f"\n{prog}: stopped waiting; teammates and checkouts remain intact",
+            file=sys.stderr,
+        )
+        return 130
+    if args.json:
+        print(dumps(waited.to_dict(), indent=2))
+        return waited.exit_code
+    if not waited.ok:
+        print(f"{prog}: {_safe(waited.reason)}", file=sys.stderr)
+        return waited.exit_code
+    if waited.needs_input:
+        print(f"needs input: {', '.join(waited.needs_input)}")
+    for item in waited.completed:
+        print(f"── {_safe(item.member_id)} ({item.status}) ──")
+        _print_member_result(prog, item, as_json=False)
+    if not waited.completed and not waited.needs_input:
+        print("No active teammates.")
+    return waited.exit_code
+
+
 def _run_team_read(
     prog: str,
     args: argparse.Namespace,
@@ -995,6 +1108,7 @@ def _run_team_read(
     load: ask.LoadSnapshot,
     snap: Snapshot,
     tmux: Tmux,
+    cfg: config.RoutingConfig,
 ) -> int:
     team, err = teams.resolve_team_for_read(caller, tmux, requested_team=args.team)
     if team is None:
@@ -1002,7 +1116,9 @@ def _run_team_read(
     if args.action == "note":
         return _run_team_note(prog, args, team=team, caller=caller, tmux=tmux)
     if args.action == "status":
-        return _print_team_status(teams.team_status(team, snap, tmux), as_json=args.json)
+        return _print_team_status(teams.team_status(team, snap, tmux, cfg=cfg), as_json=args.json)
+    if args.action == "wait":
+        return _run_team_wait(prog, args, team=team, load=load, tmux=tmux, cfg=cfg)
     try:
         res = teams.member_result(
             team.team_id,
@@ -1018,6 +1134,18 @@ def _run_team_read(
         print(f"\n{prog}: stopped waiting; teammate and checkout remain intact", file=sys.stderr)
         return 130
     return _print_member_result(prog, res, as_json=args.json)
+
+
+def _print_team_doctor(report: teams.TeamDoctorReport, *, as_json: bool) -> int:
+    if as_json:
+        print(dumps(report.to_dict(), indent=2))
+        return 0 if report.ok else 1
+    for check in report.checks:
+        mark = "ok  " if check.ok else "FAIL"
+        print(f"  {mark}  {check.name:<11} {_safe(check.detail)}")
+        if check.hint:
+            print(f"        {'':<11} {_safe(check.hint)}")
+    return 0 if report.ok else 1
 
 
 def _run_team_launch(
@@ -1049,6 +1177,24 @@ def _run_team_launch(
         return _run_task(
             args, team=team, caller=caller, agents=agents, snap=snap, tmux=tmux, cfg=cfg, load=load
         )
+    if args.action == "retire":
+        retired = teams.retire_member(
+            team.team_id,
+            args.member,
+            agents=agents,
+            snap=snap,
+            tmux=tmux,
+            force=args.force,
+            now=now,
+        )
+        if args.json:
+            print(dumps(retired.to_dict(), indent=2))
+        elif not retired.ok:
+            print(f"{prog}: {_safe(retired.reason)}", file=sys.stderr)
+        else:
+            state_note = "slot freed" if retired.slot_freed else retired.reason
+            print(_safe(f"{retired.member_id} retired ({retired.status}; {state_note})"))
+        return retired.exit_code
     if args.action == "delegate":
         res = teams.delegate(
             team,
@@ -1144,7 +1290,7 @@ def _team_session(ap: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     cfg = config.load_config()
     for warning in cfg.warnings:
         print(f"{ap.prog}: {config.config_path()}: {warning}", file=sys.stderr)
-    if args.action in ("delegate", "review", "task") and not cfg.teams.enabled:
+    if args.action in ("delegate", "review", "task", "retire") and not cfg.teams.enabled:
         return _team_error(
             ap.prog,
             "teams_disabled",
@@ -1164,7 +1310,7 @@ def _team_session(ap: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             board = tasks.read(tasks.board_path(folder))
             rows = list(board.values()) if args.operation == "list" else [tasks.get(board, args.id)]
             return _print_tasks(args, folder, rows)
-    if shutil.which("tmux") is None:
+    if args.action != "doctor" and shutil.which("tmux") is None:
         return _team_error(ap.prog, "no_tmux", "caseback team needs tmux", as_json=args.json)
 
     ns = argparse.Namespace(
@@ -1182,7 +1328,8 @@ def _team_session(ap: argparse.ArgumentParser, args: argparse.Namespace) -> int:
 
     snap = load(now)
     tmux = Tmux()
-    tmux.refresh(snap.sessions)
+    if shutil.which("tmux") is not None:
+        tmux.refresh(snap.sessions)
     known: dict[str, str] = {}
     for agent in agents:
         known.update(agent.session_certainty())
@@ -1193,8 +1340,23 @@ def _team_session(ap: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         caller_cwd=str(Path.cwd()),
         known_sessions=known,
     )
-    if args.action in ("status", "result", "note"):
-        return _run_team_read(ap.prog, args, caller=caller, load=load, snap=snap, tmux=tmux)
+    if args.action == "doctor":
+        exe = str(Path(sys.argv[0]).resolve()) if sys.argv and Path(sys.argv[0]).exists() else ""
+        report = teams.team_doctor(
+            caller,
+            agents,
+            snap,
+            tmux,
+            cfg,
+            cwd=str(Path.cwd()),
+            executable=exe,
+            now=now,
+        )
+        return _print_team_doctor(report, as_json=args.json)
+    if args.action in ("status", "result", "note", "wait"):
+        return _run_team_read(
+            ap.prog, args, caller=caller, load=load, snap=snap, tmux=tmux, cfg=cfg
+        )
     return _run_team_launch(
         ap.prog,
         args,

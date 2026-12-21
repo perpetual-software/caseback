@@ -113,6 +113,7 @@ class TeamsConfig:
     approve_read_only: bool = False
     approve_writes: bool = True
     require_worktrees: bool = True
+    worktree_root: str = ""
 
 
 @dataclass(frozen=True)
@@ -176,6 +177,7 @@ TEAMS_KEYS = frozenset(
         "approve_read_only",
         "approve_writes",
         "require_worktrees",
+        "worktree_root",
     }
 )
 
@@ -471,6 +473,20 @@ def _teams_options(raw: object, warnings: list[str]) -> TeamsConfig:
             return default
         return value
 
+    wt_raw = raw.get("worktree_root", "")
+    worktree_root = ""
+    if wt_raw:
+        if isinstance(wt_raw, str):
+            try:
+                expanded = Path(wt_raw).expanduser()
+                if not expanded.is_absolute():
+                    raise ValueError
+                worktree_root = str(expanded)
+            except (OSError, ValueError, RuntimeError):
+                warnings.append("[teams] worktree_root should be an absolute path or ~/folder")
+        else:
+            warnings.append("[teams] worktree_root should be an absolute path or ~/folder")
+
     return TeamsConfig(
         enabled=enabled,
         max_agents=max_agents,
@@ -479,4 +495,5 @@ def _teams_options(raw: object, warnings: list[str]) -> TeamsConfig:
         approve_read_only=flag("approve_read_only", False),
         approve_writes=flag("approve_writes", True),
         require_worktrees=flag("require_worktrees", True),
+        worktree_root=worktree_root,
     )

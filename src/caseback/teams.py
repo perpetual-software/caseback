@@ -139,6 +139,7 @@ class MemberRecord:
     final_reply_at: float = 0.0
     provider_error: bool = False
     error: str = ""
+    retired: bool = False
 
 
 @dataclass
@@ -211,6 +212,7 @@ class TeamRecord:
                         final_reply_at=float(item.get("final_reply_at", 0.0)),
                         provider_error=bool(item.get("provider_error", False)),
                         error=str(item.get("error", "")),
+                        retired=bool(item.get("retired", False)),
                     )
                 )
             return cls(
@@ -333,16 +335,39 @@ def _member_occupies_slot(
     """
     if member.status in ("reserved", "launching"):
         return member.expires_at <= 0 or member.expires_at > now
+    if member.retired:
+        return (member.root_pid > 0 and is_alive(member.root_pid)) or bool(
+            tmux is not None and member.pane and tmux.pane_alive(member.pane)
+        )
     if member.session_key and member.session_key in live_keys:
         return True
+    pane_live = False
     if tmux is not None and member.pane:
         pane_pid = tmux.pane_pid(member.pane)
-        if pane_pid > 0:
-            if member.root_pid <= 0 or pane_pid == member.root_pid:
-                return True
-        elif member.pane in tmux.layout or tmux.pane_alive(member.pane):
-            return True
-    return member.root_pid > 0 and is_alive(member.root_pid)
+        pane_live = (
+            (member.root_pid <= 0 or pane_pid == member.root_pid)
+            if pane_pid > 0
+            else (member.pane in tmux.layout or tmux.pane_alive(member.pane))
+        )
+    return pane_live or (member.root_pid > 0 and is_alive(member.root_pid))
+
+
+def retirable_members(
+    team: TeamRecord,
+    snap: Snapshot,
+    tmux: Tmux | None,
+    *,
+    now: float,
+    is_alive: AliveFn = pid_alive,
+) -> tuple[str, ...]:
+    """Finished teammates (`done`/`failed`/`cancelled`) that still occupy a capacity slot."""
+    live_keys = {s.key for s in snap.sessions if s.alive}
+    return tuple(
+        m.member_id
+        for m in team.members
+        if m.status in ("done", "failed", "cancelled")
+        and _member_occupies_slot(m, live_keys, tmux, now, is_alive)
+    )
 
 
 def active_slots(
@@ -1170,6 +1195,22 @@ def _agent_label(agents: Sequence[Agent], agent_id: str) -> str:
     return next((a.name for a in agents if a.id == agent_id), agent_id)
 
 
+def _teammate_command(candidate: route.RouteCandidate, *, read_only: bool) -> route.RouteCandidate:
+    """Block Claude's interactive ExitPlanMode prompt on read-only delegated teammates."""
+    if not (read_only and candidate.agent == "claude"):
+        return candidate
+    cmd = list(candidate.command)
+    if any(arg.startswith("--disallowedTools") or arg == "--disallowed-tools" for arg in cmd):
+        return candidate
+    flag = "--disallowedTools=ExitPlanMode"
+    if "--" in cmd:
+        idx = cmd.index("--")
+        cmd.insert(idx, flag)
+    else:
+        cmd.append(flag)
+    return replace(candidate, command=tuple(cmd))
+
+
 def _finalize_plan(
     *,
     role: str,
@@ -1184,6 +1225,7 @@ def _finalize_plan(
     tmux: Tmux,
     approval_ui_ready: bool,
 ) -> DelegationPlan:
+    candidate = _teammate_command(candidate, read_only=effective_read_only)
     if needs_approval and not tmux.has_attached_dashboard():
         return DelegationPlan(
             False,
@@ -1313,7 +1355,10 @@ def plan_delegation(
     tree: worktrees.Worktree | None = None
     if needs_worktree:
         try:
-            tree = plan_worktree(base_cwd)
+            if plan_worktree is worktrees.plan and cfg.teams.worktree_root:
+                tree = worktrees.plan(base_cwd, root_dir=cfg.teams.worktree_root)
+            else:
+                tree = plan_worktree(base_cwd)
         except worktrees.WorktreeError as exc:
             return DelegationPlan(
                 False,
@@ -1761,7 +1806,7 @@ def _tagged_command(
     )
     if decision.selected is None:
         return None, decision.reason
-    return decision.selected, ""
+    return _teammate_command(decision.selected, read_only=plan.effective_read_only), ""
 
 
 def _prepare_launch_line(
@@ -2137,6 +2182,62 @@ def _revalidate_approved_eligibility(
     return "", ""
 
 
+def _dry_run_result(
+    team: TeamRecord,
+    plan: DelegationPlan,
+    selected: route.RouteCandidate,
+    *,
+    snap: Snapshot,
+    cfg: config.RoutingConfig,
+    tmux: Tmux,
+    now: float,
+    is_alive: AliveFn,
+) -> DelegateResult:
+    used = active_slots(team, snap, tmux, now=now, is_alive=is_alive)
+    if used >= cfg.teams.max_agents:
+        retirable = retirable_members(team, snap, tmux, now=now, is_alive=is_alive)
+        hint = (
+            f" (retire completed teammates with: caseback team retire {retirable[0]})"
+            if retirable
+            else ""
+        )
+        return DelegateResult(
+            False,
+            "failed",
+            1,
+            team_id=team.team_id,
+            role=plan.role,
+            agent=selected.agent,
+            agent_name=selected.agent_name,
+            model=selected.model,
+            effort=selected.effort,
+            read_only=plan.effective_read_only,
+            cwd=plan.cwd,
+            worktree=plan.worktree,
+            command=selected.command,
+            exclusions=plan.exclusions,
+            error_code="capacity_reached",
+            reason=f"team at capacity ({used}/{cfg.teams.max_agents} slots){hint}",
+        )
+    return DelegateResult(
+        True,
+        "dry_run",
+        0,
+        team_id=team.team_id,
+        role=plan.role,
+        agent=selected.agent,
+        agent_name=selected.agent_name,
+        model=selected.model,
+        effort=selected.effort,
+        read_only=plan.effective_read_only,
+        cwd=plan.cwd,
+        worktree=plan.worktree,
+        command=selected.command,
+        reason=plan.reason,
+        exclusions=plan.exclusions,
+    )
+
+
 def _launch_planned(
     team: TeamRecord,
     plan: DelegationPlan,
@@ -2160,10 +2261,8 @@ def _launch_planned(
 ) -> DelegateResult:
     # Both delegate and review must be able to tag the child with a stable parent.
     parent = team.lead.session_key
-    if (
-        plan.ok
-        and not dry_run
-        and (not SESSION_KEY.fullmatch(parent) or not parent.startswith(f"{team.lead.agent}:"))
+    if plan.ok and (
+        not SESSION_KEY.fullmatch(parent) or not parent.startswith(f"{team.lead.agent}:")
     ):
         plan = replace(
             plan,
@@ -2175,22 +2274,15 @@ def _launch_planned(
         return _plan_failure(team.team_id, plan)
     selected = plan.candidate
     if dry_run:
-        return DelegateResult(
-            True,
-            "dry_run",
-            0,
-            team_id=team.team_id,
-            role=plan.role,
-            agent=selected.agent,
-            agent_name=selected.agent_name,
-            model=selected.model,
-            effort=selected.effort,
-            read_only=plan.effective_read_only,
-            cwd=plan.cwd,
-            worktree=plan.worktree,
-            command=selected.command,
-            reason=plan.reason,
-            exclusions=plan.exclusions,
+        return _dry_run_result(
+            team,
+            plan,
+            selected,
+            snap=snap,
+            cfg=cfg,
+            tmux=tmux,
+            now=now,
+            is_alive=is_alive,
         )
 
     reserve_ttl = (
@@ -2564,6 +2656,8 @@ def _sync_live_session(member: MemberRecord, session: Session) -> tuple[str, boo
     waiting_on = a.waiting_on if (needs_input and a is not None) else ""
 
     if member.status == "done":
+        if session.waiting_for is WaitReason.PLAN:
+            return "done", False, "", ""
         return "done", needs_input, waiting_for, waiting_on
     if member.status in ("failed", "cancelled"):
         return member.status, False, "", ""
@@ -2571,9 +2665,7 @@ def _sync_live_session(member: MemberRecord, session: Session) -> tuple[str, boo
         return terminal, False, "", ""
     if session.status is Status.NEW:
         return "starting", False, "", ""
-    if needs_input:
-        return "waiting", True, waiting_for, waiting_on
-    return "busy", False, "", ""
+    return ("waiting", True, waiting_for, waiting_on) if needs_input else ("busy", False, "", "")
 
 
 @dataclass(frozen=True)
@@ -2700,6 +2792,10 @@ class TeamStatus:
     needs_input: tuple[str, ...]
     waiting_for_result: tuple[str, ...]
     notes_count: int = 0
+    slots_used: int = 0
+    max_agents: int = 0
+    slots_available: int = 0
+    retirable: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -2713,6 +2809,10 @@ class TeamStatus:
             "needs_input": list(self.needs_input),
             "waiting_for_result": list(self.waiting_for_result),
             "notes_count": self.notes_count,
+            "slots_used": self.slots_used,
+            "max_agents": self.max_agents,
+            "slots_available": self.slots_available,
+            "retirable": list(self.retirable),
         }
 
 
@@ -2763,7 +2863,9 @@ def team_status(
     snap: Snapshot,
     tmux: Tmux,
     *,
+    cfg: config.RoutingConfig | None = None,
     is_descendant: DescendsFn = descends_from,
+    is_alive: AliveFn = pid_alive,
 ) -> TeamStatus:
     """Current status of the Lead and every teammate, including who needs input or is pending."""
     lead_view = _lead_snapshot(team, snap, tmux)
@@ -2774,6 +2876,10 @@ def team_status(
     pending = tuple(
         m.member_id for m in views if m.state in ("starting", "busy", "waiting", "reserved")
     )
+    used = active_slots(team, snap, tmux, now=snap.taken_at, is_alive=is_alive)
+    max_agents = cfg.teams.max_agents if cfg is not None else 0
+    available = max(0, max_agents - used) if max_agents > 0 else 0
+    retirable = retirable_members(team, snap, tmux, now=snap.taken_at, is_alive=is_alive)
     return TeamStatus(
         team_id=team.team_id,
         project_cwd=team.project_cwd,
@@ -2783,6 +2889,10 @@ def team_status(
         needs_input=needs,
         waiting_for_result=pending,
         notes_count=len(read_notes(team.team_id)),
+        slots_used=used,
+        max_agents=max_agents,
+        slots_available=available,
+        retirable=retirable,
     )
 
 
@@ -2970,6 +3080,410 @@ def member_result(
     return _build_member_result(
         cur_team, cur_member, last_view, diff_reader=diff_reader, timed_out=True
     )
+
+
+@dataclass(frozen=True)
+class RetireResult:
+    ok: bool
+    exit_code: int
+    team_id: str
+    member_id: str
+    status: str = ""
+    slot_freed: bool = False
+    worktree_path: str = ""
+    branch: str = ""
+    error_code: str = ""
+    reason: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "ok": self.ok,
+            "team_id": self.team_id,
+            "member_id": self.member_id,
+            "status": self.status or None,
+            "slot_freed": self.slot_freed,
+            "worktree": {
+                "path": self.worktree_path,
+                "branch": self.branch,
+            }
+            if self.worktree_path
+            else None,
+            "error": self.error_code or None,
+            "reason": self.reason,
+        }
+
+
+def retire_member(
+    team_id: str,
+    member_id: str,
+    *,
+    agents: Sequence[Agent],
+    snap: Snapshot,
+    tmux: Tmux,
+    force: bool = False,
+    now: float | None = None,
+    is_alive: AliveFn = pid_alive,
+    is_descendant: DescendsFn = descends_from,
+) -> RetireResult:
+    """Stop a finished (or --force active) teammate's pane/process without deleting worktrees."""
+    at = snap.taken_at if now is None else now
+    team = load_team(team_id)
+    if team is None:
+        return RetireResult(
+            False, 1, team_id, member_id, error_code="unknown_team", reason="team not found"
+        )
+    member = team.member(member_id)
+    if member is None:
+        return RetireResult(
+            False,
+            1,
+            team_id,
+            member_id,
+            error_code="unknown_member",
+            reason=f"unknown team member {member_id!r}",
+        )
+    if member.status == "running":
+        sync_member(team, member, snap, tmux, is_descendant=is_descendant)
+    if member.status in ("reserved", "launching", "running") and not force:
+        return RetireResult(
+            False,
+            1,
+            team_id,
+            member_id,
+            status=member.status,
+            worktree_path=member.worktree_path,
+            branch=member.branch,
+            error_code="member_active",
+            reason=(
+                f"{member_id} is still {member.status}; collect its result first or pass --force"
+            ),
+        )
+
+    matched, _, replaced = _match_member_session(member, snap, tmux, is_descendant=is_descendant)
+    if matched is not None and not replaced:
+        agent_obj = next((a for a in agents if a.id == member.agent), None)
+        if agent_obj is not None:
+            agent_obj.close(matched)
+
+    pane_closed = True
+    if member.pane and not replaced:
+        state = tmux.pane_state(member.pane)
+        if state is not None and not state.dead:
+            same_pane = (not member.tty or state.tty == member.tty) and (
+                member.root_pid <= 0 or state.pid == member.root_pid
+            )
+            if same_pane:
+                pane_closed = tmux.kill_pane(member.pane)
+
+    with lock_file(state_path(team_id)):
+        fresh = load_team(team_id)
+        if fresh is None:
+            return RetireResult(
+                False, 1, team_id, member_id, error_code="unknown_team", reason="team not found"
+            )
+        target = fresh.member(member_id)
+        if target is None:
+            return RetireResult(
+                False,
+                1,
+                team_id,
+                member_id,
+                error_code="unknown_member",
+                reason=f"unknown team member {member_id!r}",
+            )
+        if target.status in ("reserved", "launching", "running"):
+            target.status = "cancelled"
+            target.error = target.error or "retired by Lead"
+        if pane_closed:
+            target.pane = ""
+            target.tty = ""
+            target.root_pid = 0
+            target.expires_at = 0.0
+            target.retired = True
+        _write_private_json(state_path(team_id), fresh.to_dict())
+        updated = target
+
+    live_keys = {s.key for s in snap.sessions if s.alive}
+    freed = not _member_occupies_slot(updated, live_keys, tmux, at, is_alive)
+    return RetireResult(
+        True,
+        0,
+        team_id,
+        member_id,
+        status=updated.status,
+        slot_freed=freed,
+        worktree_path=updated.worktree_path,
+        branch=updated.branch,
+        reason="" if freed else "teammate process is still exiting",
+    )
+
+
+@dataclass(frozen=True)
+class TeamWaitResult:
+    ok: bool
+    exit_code: int
+    team_id: str
+    status: TeamStatus | None
+    completed: tuple[MemberResult, ...] = ()
+    needs_input: tuple[str, ...] = ()
+    timed_out: bool = False
+    error_code: str = ""
+    reason: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "ok": self.ok,
+            "team_id": self.team_id,
+            "timed_out": self.timed_out,
+            "needs_input": list(self.needs_input),
+            "completed": [r.to_dict() for r in self.completed],
+            "status": self.status.to_dict() if self.status else None,
+            "error": self.error_code or None,
+            "reason": self.reason,
+        }
+
+
+def wait_for_team(
+    team_id: str,
+    *,
+    load: LoadSnapshot,
+    tmux: Tmux,
+    cfg: config.RoutingConfig | None = None,
+    any_member: bool = True,
+    timeout: float | None = None,
+    interval: float = 1.0,
+    on_status: StatusCallback | None = None,
+    diff_reader: DiffReader | None = None,
+    is_descendant: DescendsFn = descends_from,
+) -> TeamWaitResult:
+    """Wait until any (or all) active teammates finish or need user input."""
+    reader = _default_diff if diff_reader is None else diff_reader
+    limit = DEFAULT_RESULT_TIMEOUT if timeout is None else max(timeout, 0.0)
+    deadline = time.time() + limit
+    step = max(interval, 0.05)
+    tracked: list[str] | None = None
+    while True:
+        now = time.time()
+        snap = load(now)
+        tmux.refresh(snap.sessions)
+        team = load_team(team_id)
+        if team is None:
+            return TeamWaitResult(
+                False, 1, team_id, None, error_code="unknown_team", reason="team not found"
+            )
+        st = team_status(team, snap, tmux, cfg=cfg, is_descendant=is_descendant)
+        by_id = {m.member_id: m for m in st.members}
+        if tracked is None:
+            tracked = list(st.waiting_for_result)
+        terminal = ("done", "failed", "cancelled")
+        active = [mid for mid in tracked if mid in by_id and by_id[mid].state not in terminal]
+        finished_ids = [mid for mid in tracked if mid in by_id and by_id[mid].state in terminal]
+        needing = tuple(m.member_id for m in st.members if m.needs_input)
+        done_condition = (
+            not tracked or bool(needing) or (bool(finished_ids) if any_member else not active)
+        )
+        if done_condition:
+            ids = finished_ids or [
+                m.member_id for m in st.members if m.state in ("done", "failed", "cancelled")
+            ]
+            results = []
+            for mid in ids:
+                rec = team.member(mid)
+                if rec is not None and mid in by_id:
+                    results.append(_build_member_result(team, rec, by_id[mid], diff_reader=reader))
+            return TeamWaitResult(
+                True,
+                0,
+                team_id,
+                st,
+                completed=tuple(results),
+                needs_input=needing,
+            )
+        if now >= deadline:
+            return TeamWaitResult(
+                False,
+                124,
+                team_id,
+                st,
+                needs_input=needing,
+                timed_out=True,
+                error_code="timeout",
+                reason=f"timed out after {limit:.0f}s waiting for {', '.join(active)}",
+            )
+        if on_status is not None:
+            on_status(f"waiting for {', '.join(active)}")
+        time.sleep(min(step, max(0.01, deadline - time.time())))
+
+
+@dataclass(frozen=True)
+class DoctorCheck:
+    name: str
+    ok: bool
+    detail: str
+    hint: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "ok": self.ok,
+            "detail": self.detail,
+            "hint": self.hint or None,
+        }
+
+
+@dataclass(frozen=True)
+class TeamDoctorReport:
+    ok: bool
+    executable: str
+    checks: tuple[DoctorCheck, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "ok": self.ok,
+            "executable": self.executable,
+            "checks": [c.to_dict() for c in self.checks],
+        }
+
+
+def team_doctor(
+    caller: CallerIdentity,
+    agents: Sequence[Agent],
+    snap: Snapshot,
+    tmux: Tmux,
+    cfg: config.RoutingConfig,
+    *,
+    cwd: str,
+    executable: str = "",
+    now: float | None = None,
+    which: route.Which | None = None,
+    is_alive: AliveFn = pid_alive,
+) -> TeamDoctorReport:
+    """Check whether this Lead shell can delegate, approve, and create worktrees."""
+    at = snap.taken_at if now is None else now
+    checks: list[DoctorCheck] = []
+    exe = executable or shutil.which("caseback") or "caseback"
+    checks.append(DoctorCheck("executable", True, exe))
+
+    cfg_path = config.config_path()
+    unreadable = any("can't read it" in w for w in cfg.warnings)
+    if unreadable:
+        checks.append(
+            DoctorCheck(
+                "config",
+                False,
+                f"cannot read {cfg_path}",
+                "Run outside the agent sandbox or allow reading ~/.config/caseback/config.toml.",
+            )
+        )
+    elif not cfg.teams.enabled:
+        checks.append(
+            DoctorCheck(
+                "config",
+                False,
+                f"[teams] enabled is false in {cfg_path}",
+                "Set [teams] enabled = true in config.toml.",
+            )
+        )
+    else:
+        checks.append(DoctorCheck("config", True, f"[teams] enabled ({cfg_path})"))
+
+    checks.append(
+        DoctorCheck(
+            "tmux",
+            tmux.running,
+            "tmux server reachable" if tmux.running else "cannot reach tmux server",
+            "" if tmux.running else "Ensure tmux is running and accessible outside the sandbox.",
+        )
+    )
+    if cfg.teams.approve_writes or cfg.teams.approve_read_only:
+        attached = tmux.running and tmux.has_attached_dashboard()
+        checks.append(
+            DoctorCheck(
+                "dashboard",
+                attached,
+                "attached dashboard ready for approvals"
+                if attached
+                else "no attached caseback dashboard",
+                "" if attached else "Keep caseback attached in tmux when delegating write tasks.",
+            )
+        )
+
+    lead_check = verify_lead(caller, snap, tmux, cfg)
+    if lead_check.ok and lead_check.team is not None:
+        team = lead_check.team
+        used = active_slots(team, snap, tmux, now=at, is_alive=is_alive)
+        avail = max(0, cfg.teams.max_agents - used)
+        retirable = retirable_members(team, snap, tmux, now=at, is_alive=is_alive)
+        checks.append(DoctorCheck("caller", True, f"verified Lead for team {team.team_id[:8]}"))
+        cap_hint = ""
+        if avail == 0 and retirable:
+            cap_hint = f"Retire finished teammates: caseback team retire {retirable[0]}"
+        elif avail == 0:
+            cap_hint = "Wait for an active teammate or increase [teams] max_agents."
+        checks.append(
+            DoctorCheck(
+                "capacity",
+                avail > 0,
+                f"{used}/{cfg.teams.max_agents} slots used ({avail} available)",
+                cap_hint,
+            )
+        )
+    else:
+        checks.append(
+            DoctorCheck(
+                "caller",
+                False,
+                f"{lead_check.error_code}: {lead_check.reason}",
+                "Run from a Team Lead pane started with Ctrl-E, outside any restrictive sandbox.",
+            )
+        )
+
+    root = teams_root()
+    try:
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        writable = os.access(root, os.W_OK)
+    except OSError:
+        writable = False
+    checks.append(
+        DoctorCheck(
+            "storage",
+            writable,
+            f"writable ({root})" if writable else f"not writable ({root})",
+            "" if writable else "Allow write access to ~/.cache/caseback/teams.",
+        )
+    )
+
+    if cfg.teams.require_worktrees:
+        try:
+            tree = worktrees.plan(cwd, root_dir=cfg.teams.worktree_root or None)
+        except worktrees.WorktreeError as exc:
+            checks.append(
+                DoctorCheck(
+                    "worktrees",
+                    False,
+                    str(exc),
+                    "Commit at least once for write delegations; read-only roles still work.",
+                )
+            )
+        else:
+            checks.append(DoctorCheck("worktrees", True, f"ready ({tree.path.parent})"))
+
+    lead_agent = lead_check.team.lead.agent if (lead_check.ok and lead_check.team) else ""
+    peers = available_teammates(lead_agent, cwd, agents, snap, cfg, now=at, which=which)
+    eligible = [p for p in peers if not p.blocked_reason]
+    detail = ", ".join(p.agent_name for p in eligible) if eligible else "no eligible teammates"
+    checks.append(
+        DoctorCheck(
+            "teammates",
+            bool(eligible),
+            detail,
+            "" if eligible else "Check provider usage limits, installs, or [projects] allow.",
+        )
+    )
+    return TeamDoctorReport(ok=all(c.ok for c in checks), executable=exe, checks=tuple(checks))
 
 
 def resolve_team_for_read(
@@ -3233,23 +3747,31 @@ def lead_brief(
 
     lines = [
         f"[Caseback Team Lead · team {team_id[:8]} · strategy {strategy}]",
-        "You are the Lead of a Caseback team. Start by inspecting the task yourself; "
-        "delegate only when another provider's capacity, model strengths, or independent "
-        "review would genuinely help.",
+        "You are the Lead of a Caseback team. The user chose Team mode to collaborate across "
+        "providers: for non-trivial tasks, decompose independent workstreams early and delegate "
+        "exploration, implementation, or independent review before doing everything yourself. "
+        "Start independent delegations concurrently, retire finished teammates when you need "
+        "slots, and own integration, verification, and the final answer. If a task is trivial or "
+        "indivisible and better done solo, say briefly why.",
         f"Roles: {roles}. Eligible teammates: {peer_text}.",
         f"Rules: {'; '.join(rules)}.",
         "Commands (add --json --no-usage-commands for structured output):",
         '  caseback team delegate --role explore "question"',
         '  caseback team delegate --role code --worktree "focused task"',
+        "  caseback team wait --any  (wait until any teammate finishes or needs input)",
+        "  caseback team result --wait <member-id>",
+        "  caseback team review <member-id>",
+        "  caseback team retire <member-id>  (free a slot while keeping reply & worktree)",
         "  caseback team status",
+        "  caseback team doctor  (diagnose sandbox, tmux, config or capacity blockers)",
         "  caseback team task list  (resume this project's saved board)",
         '  caseback team task add --role explore "question"',
         '  caseback team task add --after 1 --worktree "implementation task"',
         "  caseback team task run ID --wait  (retry ID for a failed task)",
         "Read saved tasks as context. Check the user's intent before running or retrying them.",
-        "  caseback team result --wait <member-id>",
-        "  caseback team review <member-id>",
         '  caseback team note "shared finding"',
+        "If a team command fails inside a sandboxed shell (e.g. teams_disabled or unknown_team), "
+        "re-run it outside the sandbox or run `caseback team doctor --json`.",
         "Do not call `caseback ask` directly, and never merge, commit, or remove teammate "
         "worktrees without verifying the diff first.",
     ]

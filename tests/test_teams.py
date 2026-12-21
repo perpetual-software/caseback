@@ -3198,7 +3198,7 @@ def test_claude_teammate_watching_with_final_response_and_turn_end_completes_res
 ) -> None:
     lead = teams.LeadRecord(
         server="", pane="%1", tty="/dev/ttys001", root_pid=199, started_at=NOW,
-        session_key=LEAD_KEY, agent="codex",
+        session_key="codex:lead-1", agent="codex",
     )  # fmt: skip
     team = teams.create_team(
         project_cwd=str(tmp_path), strategy="balanced", lead=lead, team_id=TEAM_HEX, now=NOW
@@ -3259,3 +3259,349 @@ def test_claude_teammate_watching_with_final_response_and_turn_end_completes_res
     assert r2.ok
     assert r2.status == "done"
     assert r2.response == "Found root cause in worker.py."
+
+
+def test_read_only_claude_teammate_blocks_exit_plan_mode_and_clears_done_plan_wait(
+    tmp_path: Path,
+) -> None:
+    lead = teams.LeadRecord(
+        server="", pane="%1", tty="/dev/ttys001", root_pid=199, started_at=NOW,
+        session_key="codex:lead-1", agent="codex",
+    )  # fmt: skip
+    team = teams.create_team(
+        project_cwd=str(tmp_path), strategy="balanced", lead=lead, team_id=TEAM_HEX, now=NOW
+    )
+    agents = [StubAgent("claude", "Claude Code"), StubAgent("codex", "Codex CLI")]
+    cfg = config.RoutingConfig(teams=config.TeamsConfig(enabled=True, max_agents=4))
+    tmux = _fake_tmux(pane_lines=[], ttys={})
+
+    ro = teams.delegate(
+        team,
+        agents,
+        Snapshot(NOW),
+        "Review server.py",
+        role="review",
+        cfg=cfg,
+        tmux=tmux,
+        dry_run=True,
+        now=NOW,
+        which=str,
+    )
+    assert ro.ok
+    assert ro.agent == "claude"
+    assert "--disallowedTools=ExitPlanMode" in ro.command
+    assert ro.command.index("--disallowedTools=ExitPlanMode") < ro.command.index("--")
+
+    # A teammate already marked done whose pane is sitting on WaitReason.PLAN does not need input.
+    m, _ = teams.reserve_slot(
+        team.team_id, role="review", agent="claude", read_only=True, max_agents=4,
+        snap=Snapshot(NOW), tmux=None, now=NOW,
+    )  # fmt: skip
+    assert m is not None
+    teams.activate_member(
+        team.team_id, m.member_id, pane="%8", tty="/dev/ttys008", root_pid=888, started_at=NOW,
+        prompt_marker="[caseback team reviewer-1 aaa111]",
+    )  # fmt: skip
+    plan_session = Session(
+        "claude", "Claude Code", "c-plan", 890, str(tmp_path), Status.WAITING, "waiting", True,
+        NOW + 1, NOW + 2, waiting_for=WaitReason.PLAN,
+        activity=Activity(
+            last_prompt="[caseback team reviewer-1 aaa111] Review server.py",
+            last_prompt_at=NOW + 1,
+            last_response="Looks clean.",
+            last_response_at=NOW + 2,
+            waiting_on="Review plan",
+        ),
+    )  # fmt: skip
+    pane_tmux = Tmux(
+        run=lambda args: (
+            "0\t888" if args[:2] == ["display-message", "-p"] and "#{pane_pid}" in args[-1] else ""
+        ),
+        ttys=lambda pids: {890: "/dev/ttys008"},
+    )
+    snap = Snapshot(NOW + 3, [plan_session])
+    st1 = teams.team_status(
+        teams.load_team(team.team_id) or team,
+        snap,
+        pane_tmux,
+        cfg=cfg,
+        is_descendant=lambda p, r: (p, r) == (890, 888),
+    )
+    assert st1.members[0].state == "done"
+    assert st1.members[0].needs_input is False
+    # Re-polling after persisted done still suppresses plan wait.
+    st2 = teams.team_status(
+        teams.load_team(team.team_id) or team,
+        snap,
+        pane_tmux,
+        cfg=cfg,
+        is_descendant=lambda p, r: (p, r) == (890, 888),
+    )
+    assert st2.members[0].needs_input is False
+    assert st2.members[0].waiting_for == ""
+
+
+def test_dry_run_checks_capacity_and_lead_readiness_and_retire_frees_slot(
+    tmp_path: Path,
+) -> None:
+    # Unbound lead fails dry_run with lead_not_ready.
+    unbound_lead = teams.LeadRecord(
+        server="", pane="%1", tty="/dev/ttys001", root_pid=199, started_at=NOW,
+        session_key="", agent="codex",
+    )  # fmt: skip
+    unbound_team = teams.create_team(
+        project_cwd=str(tmp_path), strategy="balanced", lead=unbound_lead, now=NOW
+    )
+    agents = [StubAgent("claude", "Claude Code"), StubAgent("codex", "Codex CLI")]
+    cfg = config.RoutingConfig(teams=config.TeamsConfig(enabled=True, max_agents=2))
+    not_ready = teams.delegate(
+        unbound_team, agents, Snapshot(NOW), "Check tests", role="explore", cfg=cfg,
+        tmux=_fake_tmux(pane_lines=[], ttys={}), dry_run=True, now=NOW, which=str,
+    )  # fmt: skip
+    assert not not_ready.ok
+    assert not_ready.error_code == "lead_not_ready"
+
+    # Full team (2/2) fails dry_run with capacity_reached and suggests retiring finished member.
+    lead = teams.LeadRecord(
+        server="", pane="%1", tty="/dev/ttys001", root_pid=199, started_at=NOW,
+        session_key="codex:lead-1", agent="codex",
+    )  # fmt: skip
+    team = teams.create_team(
+        project_cwd=str(tmp_path), strategy="balanced", lead=lead, team_id=TEAM_HEX, now=NOW
+    )
+    m, _ = teams.reserve_slot(
+        team.team_id, role="explore", agent="claude", max_agents=2, snap=Snapshot(NOW), tmux=None,
+        now=NOW,
+    )  # fmt: skip
+    assert m is not None
+    teams.activate_member(
+        team.team_id, m.member_id, pane="%9", tty="/dev/ttys009", root_pid=900, started_at=NOW,
+        prompt_marker="", worktree_path=str(tmp_path / "wt"), branch="caseback/abc",
+        base_commit="deadbeef",
+    )  # fmt: skip
+    killed: list[str] = []
+    closed_pids: list[int] = []
+
+    class ClosingAgent(StubAgent):
+        def close(self, session: Session) -> str | None:
+            closed_pids.append(session.pid)
+            return None
+
+    def run_tmux(args: list[str]) -> str | None:
+        if args[:2] == ["kill-pane", "-t"]:
+            killed.append(args[2])
+            return ""
+        if args[:2] == ["display-message", "-p"]:
+            if "%9" in killed:
+                return None
+            if args[-1] == "#{pane_dead}":
+                return "0"
+            if "#{pane_tty}" in args[-1]:
+                return "/dev/ttys009\t900\t0\t0\t0\t1"
+            if "#{pane_pid}" in args[-1]:
+                return "0\t900"
+        return ""
+
+    tmux = Tmux(run=run_tmux, ttys=lambda pids: {901: "/dev/ttys009"})
+    s_live = Session(
+        "claude", "Claude Code", "c-ret", 901, str(tmp_path), Status.IDLE, "idle", True,
+        NOW + 1, NOW + 2,
+        activity=Activity(
+            last_prompt="Inspect", last_prompt_at=NOW + 1, last_response="All good.",
+            last_response_at=NOW + 2,
+        ),
+    )  # fmt: skip
+    snap = Snapshot(NOW + 3, [s_live])
+
+    # Active member cannot be retired without --force.
+    reloaded = teams.load_team(team.team_id)
+    assert reloaded is not None
+    active_snap = Snapshot(
+        NOW + 3,
+        [
+            replace(
+                s_live,
+                status=Status.BUSY,
+                raw_status="busy",
+                activity=Activity(last_prompt="x", last_prompt_at=NOW + 1),
+            )
+        ],
+    )
+    blocked_retire = teams.retire_member(
+        team.team_id, m.member_id, agents=[ClosingAgent("claude", "Claude Code")],
+        snap=active_snap, tmux=tmux, force=False, now=NOW + 3,
+        is_alive=lambda pid: "%9" not in killed, is_descendant=lambda p, r: (p, r) == (901, 900),
+    )  # fmt: skip
+    assert not blocked_retire.ok
+    assert blocked_retire.error_code == "member_active"
+
+    # Once done, team_status shows 2/2 slots and 1 retirable, and dry_run fails with retire hint.
+    st_full = teams.team_status(
+        teams.load_team(team.team_id) or team,
+        snap,
+        tmux,
+        cfg=cfg,
+        is_descendant=lambda p, r: (p, r) == (901, 900),
+        is_alive=lambda pid: "%9" not in killed,
+    )
+    assert st_full.slots_used == 2
+    assert st_full.slots_available == 0
+    assert st_full.retirable == (m.member_id,)
+
+    full_dry = teams.delegate(
+        teams.load_team(team.team_id) or team,
+        agents,
+        snap,
+        "Second task",
+        role="explore",
+        cfg=cfg,
+        tmux=tmux,
+        dry_run=True,
+        now=NOW + 3,
+        which=str,
+        is_alive=lambda pid: "%9" not in killed,
+    )
+    assert not full_dry.ok
+    assert full_dry.error_code == "capacity_reached"
+    assert f"caseback team retire {m.member_id}" in full_dry.reason
+
+    # Retiring closes pane & frees slot while preserving final_reply and worktree metadata.
+    retired = teams.retire_member(
+        team.team_id,
+        m.member_id,
+        agents=[ClosingAgent("claude", "Claude Code")],
+        snap=snap,
+        tmux=tmux,
+        now=NOW + 3,
+        is_alive=lambda pid: "%9" not in killed,
+        is_descendant=lambda p, r: (p, r) == (901, 900),
+    )
+    assert retired.ok
+    assert retired.slot_freed is True
+    assert killed == ["%9"]
+    assert closed_pids == [901]
+
+    after_team = teams.load_team(team.team_id)
+    assert after_team is not None
+    after_member = after_team.member(m.member_id)
+    assert after_member is not None
+    assert after_member.final_reply == "All good."
+    assert after_member.worktree_path == str(tmp_path / "wt")
+    assert after_member.branch == "caseback/abc"
+
+    # Dry run now succeeds because slot 2/2 was freed.
+    open_dry = teams.delegate(
+        after_team,
+        agents,
+        snap,
+        "Second task",
+        role="explore",
+        cfg=cfg,
+        tmux=tmux,
+        dry_run=True,
+        now=NOW + 4,
+        which=str,
+        is_alive=lambda pid: False,
+    )
+    assert open_dry.ok
+
+
+def test_wait_for_team_any_returns_on_first_completion_or_input(tmp_path: Path) -> None:
+    lead = teams.LeadRecord(
+        server="", pane="%1", tty="/dev/ttys001", root_pid=199, started_at=NOW,
+        session_key=LEAD_KEY, agent="antigravity",
+    )  # fmt: skip
+    team = teams.create_team(
+        project_cwd=str(tmp_path), strategy="balanced", lead=lead, team_id=TEAM_HEX, now=NOW
+    )
+    m1, _ = teams.reserve_slot(
+        team.team_id, role="explore", agent="claude", max_agents=4, snap=Snapshot(NOW), tmux=None,
+        now=NOW,
+    )  # fmt: skip
+    m2, _ = teams.reserve_slot(
+        team.team_id, role="explore", agent="codex", max_agents=4, snap=Snapshot(NOW), tmux=None,
+        now=NOW,
+    )  # fmt: skip
+    assert m1 is not None
+    assert m2 is not None
+    teams.activate_member(
+        team.team_id,
+        m1.member_id,
+        pane="%2",
+        tty="/dev/ttys002",
+        root_pid=200,
+        started_at=NOW,
+        prompt_marker="",
+    )
+    teams.activate_member(
+        team.team_id,
+        m2.member_id,
+        pane="%3",
+        tty="/dev/ttys003",
+        root_pid=300,
+        started_at=NOW,
+        prompt_marker="",
+    )
+    tmux = Tmux(
+        run=lambda args: (
+            "0\t200"
+            if args[:2] == ["display-message", "-p"] and "%2" in args
+            else ("0\t300" if args[:2] == ["display-message", "-p"] and "%3" in args else "")
+        ),
+        ttys=lambda pids: {201: "/dev/ttys002", 301: "/dev/ttys003"},
+    )
+    calls = 0
+
+    def load(at: float) -> Snapshot:
+        nonlocal calls
+        calls += 1
+        s1 = Session(
+            "claude", "Claude Code", "c1", 201, str(tmp_path),
+            Status.IDLE if calls >= 2 else Status.BUSY, "", True, NOW + 1, NOW + 2,
+            activity=Activity(
+                last_prompt="q1", last_prompt_at=NOW + 1,
+                last_response="Answer 1" if calls >= 2 else "",
+                last_response_at=NOW + 2 if calls >= 2 else 0.0,
+            ),
+        )  # fmt: skip
+        s2 = Session(
+            "codex", "Codex CLI", "x1", 301, str(tmp_path), Status.BUSY, "busy", True,
+            NOW + 1, NOW + 2, activity=Activity(last_prompt="q2", last_prompt_at=NOW + 1),
+        )  # fmt: skip
+        return Snapshot(at, [s1, s2])
+
+    res = teams.wait_for_team(
+        team.team_id,
+        load=load,
+        tmux=tmux,
+        any_member=True,
+        timeout=5.0,
+        interval=0.05,
+        diff_reader=lambda f, b: None,
+        is_descendant=lambda p, r: (p, r) in {(201, 200), (301, 300)},
+    )
+    assert res.ok
+    assert len(res.completed) == 1
+    assert res.completed[0].member_id == m1.member_id
+    assert res.completed[0].response == "Answer 1"
+
+
+def test_team_doctor_surfaces_unreadable_config_and_healthy_setup(tmp_path: Path) -> None:
+    bad_cfg = config.RoutingConfig(warnings=("can't read it (Operation not permitted)",))
+    report = teams.team_doctor(
+        teams.CallerIdentity("human"),
+        [StubAgent("claude", "Claude Code")],
+        Snapshot(NOW),
+        Tmux(run=lambda args: None),
+        bad_cfg,
+        cwd=str(tmp_path),
+        executable="/usr/local/bin/caseback",
+        now=NOW,
+        which=str,
+    )
+    assert not report.ok
+    by_name = {c.name: c for c in report.checks}
+    assert not by_name["config"].ok
+    assert "sandbox" in (by_name["config"].hint or "").lower()
+    assert not by_name["tmux"].ok
+    assert report.to_dict()["executable"] == "/usr/local/bin/caseback"

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#10121a">
+  <title>Caseback Remote</title>
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <svg width="31" height="31" viewBox="0 0 24 24" fill="none" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path stroke="#ff91bf" d="m4 5 7 7-7 7"/><path stroke="#ac9bff" d="M12 19h8"/>
+      </svg>
+      <strong>caseback</strong> Remote
+    </div>
+    <span id="mode">Read only</span>
+  </header>
+  <div id="connection">
+    <span id="updated">Connecting…</span>
+    <span id="alert" role="status"></span>
+  </div>
+  <main>
+    <section id="sessions" aria-label="Sessions"></section>
+    <section id="team" aria-label="Teams"></section>
+    <section id="usage" aria-label="Usage"></section>
+  </main>
+  <nav aria-label="Remote views"></nav>
+  <noscript>Enable JavaScript to view the dashboard.</noscript>
+</body>
+</html>

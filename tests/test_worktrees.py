@@ -313,3 +313,32 @@ def test_wait_closes_the_agent_and_keeps_the_checkout(
     assert result.response == "Added tests"
     assert result.worktree is not None
     assert git(Path(result.cwd), "branch", "--show-current") == result.worktree.branch
+
+
+def test_plan_and_create_with_custom_worktree_root(repo: Path, tmp_path: Path) -> None:
+    from caseback import config
+
+    custom_root = tmp_path / "custom-worktrees"
+    tree = worktrees.plan(str(repo / "src"), root_dir=custom_root)
+    assert not custom_root.exists()  # plan() never writes
+    assert tree.path.parent == custom_root.resolve() / repo.name
+    assert tree.path.name.startswith("caseback-")
+    tree.create()
+    assert tree.cwd.is_dir()
+    assert git(tree.cwd, "branch", "--show-current") == tree.branch
+
+    # Relative root_dir is rejected.
+    with pytest.raises(worktrees.WorktreeError, match="absolute"):
+        worktrees.plan(str(repo), root_dir="relative/path")
+
+    # Config parsing accepts absolute/tilde worktree_root and warns on relative paths.
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text(f'[teams]\nenabled = true\nworktree_root = "{custom_root}"\n')
+    loaded = config.load_config(cfg_file)
+    assert loaded.teams.worktree_root == str(custom_root)
+    assert not loaded.warnings
+
+    cfg_file.write_text('[teams]\nenabled = true\nworktree_root = "relative/wt"\n')
+    bad = config.load_config(cfg_file)
+    assert bad.teams.worktree_root == ""
+    assert any("worktree_root" in w for w in bad.warnings)

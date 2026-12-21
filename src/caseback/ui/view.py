@@ -61,6 +61,10 @@ class TeamGroup:
     lead_key: str = ""
     pending_approvals: int = 0
     roles: Mapping[str, str] = field(default_factory=dict)  # session key -> role/member label
+    slots_used: int = 0
+    max_agents: int = 0
+    done_occupying: int = 0
+    done_keys: frozenset[str] = field(default_factory=frozenset)
 
 
 @dataclass
@@ -883,17 +887,28 @@ def _team_header_line(
     )
     count = len(all_members)
     unit = "agent" if count == 1 else "agents"
+    slot_text = (
+        f"{info.slots_used}/{info.max_agents} slots"
+        if info and info.max_agents > 0
+        else f"{count} {unit}"
+    )
     segs: list[Seg] = [
         ("▼ TEAM  ", t.bold(t.ACCENT)),
         (label, t.bold(t.TEXT)),
-        (f" · {count} {unit} · {tokens(total_out)} out", t.MUTED),
+        (f" · {slot_text} · {tokens(total_out)} out", t.MUTED),
     ]
+    if info and info.done_occupying > 0:
+        segs.append((f" · {info.done_occupying} done", t.OK))
     if info and info.pending_approvals > 0:
         n = info.pending_approvals
         segs.append((f" · ◆ {n} approval pending (A)", t.bold(t.WARN)))
+    done_keys = info.done_keys if info else frozenset()
     alive_children = [s for s in members if s.alive]
     active_children = [
-        s for s in alive_children if s.status in (Status.BUSY, Status.WATCHING, Status.WAITING)
+        s
+        for s in alive_children
+        if s.status in (Status.BUSY, Status.WATCHING, Status.WAITING)
+        and not (s.key in done_keys and s.status is Status.WAITING)
     ]
     if (lead is None or not lead.alive) and alive_children:
         n = len(alive_children)

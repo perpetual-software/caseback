@@ -151,3 +151,28 @@ A competing launch releases its reservation before requesting approval. Each att
 points to a specific team and member. No board transaction spans approval or a wait.
 A fresh Lead can reconcile previous attempts from their recorded teams without
 inheriting approval. Retries go through the normal delegation checks again.
+
+## Coordination ergonomics in 0.17
+
+Explicit Team mode (`Ctrl-E`) now frames the Lead brief and `caseback-team` skill as
+delegation-first: decompose independent workstreams early, launch parallel peers when
+useful, and retain integration and verification on the Lead.
+
+- **Slot lifecycle (`retire`).** Completed teammates still occupy slots while their live
+  process/pane exists. `caseback team retire MEMBER_ID` stops a finished teammate pane
+  (requiring `--force` for active teammates) and frees its capacity slot without removing
+  its worktree or recorded reply. `team status` and the dashboard team header report
+  slot usage (`X/Y slots`) and retirable/done counts.
+- **Collective waiting and diagnostics (`wait`, `doctor`).** `caseback team wait --any`
+  (or `--all`) returns as soon as a teammate finishes or needs input, avoiding sequential
+  one-by-one polling. `caseback team doctor --json` checks config readability/sandbox
+  barriers, tmux, attached dashboard, Lead verification, storage, worktree eligibility,
+  capacity, and available teammates.
+- **Accurate dry runs and configurable worktrees.** `--dry-run` verifies permanent Lead
+  readiness and slot capacity before reporting success. Optional `[teams] worktree_root`
+  places team worktrees under `<worktree_root>/<repo>/caseback-<token>` instead of sibling
+  directories.
+- **Read-only Claude Code completion.** Read-only delegated Claude Code teammates pass
+  `--disallowedTools=ExitPlanMode` alongside `--permission-mode=plan` so reviewers and
+  explorers return their findings cleanly instead of pausing on an interactive prompt to
+  exit plan mode.
