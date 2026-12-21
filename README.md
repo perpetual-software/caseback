@@ -36,6 +36,10 @@ preferences and available usage. Any session can get a second opinion from anoth
   running, once it's free, and can wait for its reply. An agent can hand a fix to the
   session working on that pull request rather than ask you to pass it on. It's off until you
   turn it on ([message a running session](#message-a-running-session)).
+- **[Check in from a browser or phone](#caseback-remote).** `caseback remote` serves a
+  read-only dashboard on `127.0.0.1` for sessions, team boards and cached usage, with a
+  terminal QR code for your own SSH local forward (`--phone`) or private Tailscale Serve
+  HTTPS address (`--tailscale`).
 
 > **Why "caseback"?** It's a watchmaking term. Most watches have a solid metal back, but
 > some have an *exhibition caseback*: a glass window that lets you watch the movement work.
@@ -940,15 +944,24 @@ Add `--demo` to try either with fictional data first.
 
 Connect both devices to your tailnet. Use a private [Tailscale Serve](https://tailscale.com/kb/1312/serve)
 HTTPS address dedicated to Remote. Serve requires HTTPS enabled on the tailnet.
-For example, if the default HTTPS endpoint is free, run
-`tailscale serve 8765` in a separate terminal on your computer. Check that
-Serve shows your own machine's HTTPS address and the target `http://127.0.0.1:8765`.
-Keep it running. Avoid public Funnel links.
+On macOS with the Tailscale app, the CLI lives at
+`/Applications/Tailscale.app/Contents/MacOS/Tailscale` if `tailscale` is not on your `PATH`.
+
+Run Serve in the foreground in a separate terminal — either on the default HTTPS port
+(`tailscale serve 8765`) or, if port 443 is already in use or you want browser origin
+isolation, on a dedicated HTTPS port such as `8443`:
+
+```bash
+tailscale serve --https=8443 8765
+```
+
+Check that Serve shows your own machine's HTTPS address and the target
+`http://127.0.0.1:8765`. Keep it running. Avoid public Funnel links.
 
 Use the exact URL printed by Serve in place of this example, then scan the QR code.
 
 ```bash
-caseback remote --tailscale https://mac.example.ts.net
+caseback remote --tailscale https://mac.example.ts.net:8443
 ```
 
 Caseback accepts a machine's `.ts.net` address with an optional HTTPS port at
