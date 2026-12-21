@@ -4,7 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#10121a">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Caseback">
   <title>Caseback Remote</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icon-180.png">
   <link rel="stylesheet" href="/app.css">
   <script defer src="/app.js"></script>
 </head>
@@ -16,12 +22,16 @@
       </svg>
       <strong>caseback</strong> Remote
     </div>
-    <span id="mode">Read only</span>
+    <div class="header-right">
+      <button id="install" type="button" hidden>Install app</button>
+      <span id="mode">Read only</span>
+    </div>
   </header>
   <div id="connection">
     <span id="updated">Connecting…</span>
     <span id="alert" role="status"></span>
   </div>
+  <section id="gate" aria-label="Connection" hidden></section>
   <main>
     <section id="sessions" aria-label="Sessions"></section>
     <section id="team" aria-label="Teams"></section>

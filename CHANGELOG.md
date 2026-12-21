@@ -6,6 +6,35 @@ All notable changes to caseback are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-21
+
+### Added
+
+- Installable `caseback remote` PWA support for Android Chrome and iOS Safari
+  (`/manifest.webmanifest`, packaged app icons, and a static-shell-only
+  Service Worker that shows a reconnect screen when Remote is stopped without
+  ever caching `/api/snapshot`).
+- Opt-in one-time device pairing (`caseback remote --pair`) issuing an
+  `HttpOnly; SameSite=Strict` cookie (with `Secure` over HTTPS) backed by
+  per-device salted `blake2s` hashes under `~/.local/state/caseback/remote-devices.json`,
+  plus `caseback remote devices` and `caseback remote revoke <id | --all>` with
+  immediate live revocation.
+- Opt-in interactive Remote sessions (`caseback remote --control`, requiring both
+  `[send] enabled = true` and a paired device): shows session titles (with folder
+  subtitles), model, git branch, context usage, what a session is waiting on,
+  stuck-loop warnings, last prompt, safely rendered Markdown latest replies with
+  one-tap copy, collapsible recent activity and relative edited file lists,
+  draft-safe `POST /api/send` replies via `caseback send`, and fingerprint-bound
+  Team write-delegation approval/denial (`POST /api/approval`). Default
+  `caseback remote` and ephemeral `#token` links remain strictly read-only.
+- Session filter chips (All / Needs you / Running / Idle) and live search bar on
+  the Remote Sessions tab, preserving input focus and selection across refreshes.
+
+### Fixed
+
+- Deduplicated repeated unchanged status notices while `caseback team wait` polls
+  active teammates.
+
 ## [0.17.0] - 2026-12-21
 
 ### Added
@@ -597,7 +626,8 @@ First release.
 - `--once` and `--json` snapshots, and a `--demo` mode with made-up sessions.
 - Keyboard navigation, a details view, and opening a session's folder.
 
-[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/perpetual-software/caseback/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/perpetual-software/caseback/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/perpetual-software/caseback/compare/v0.16.1...v0.17.0
 [0.16.1]: https://github.com/perpetual-software/caseback/compare/v0.16.0...v0.16.1
 [0.16.0]: https://github.com/perpetual-software/caseback/compare/v0.15.1...v0.16.0

@@ -45,8 +45,11 @@ barrier.
   `caseback team status` and `caseback team result` also support `--json`.
 - **Remote** (`caseback remote`) uses semantic headings and buttons, respects your browser
   font size, updates rows in place across polls, keeps refresh timestamps out of the
-  `role="status"` live region so screen readers announce only connection-state changes, and
-  pauses polling in hidden tabs.
+  `role="status"` live region so screen readers announce only connection-state changes,
+  provides labelled keyboard-accessible pairing, reconnect, session filter/search,
+  team approval review, and opt-in `--control` message composer screens (preserving
+  focus, drafts, collapsible sections, and search input across refreshes), and pauses
+  polling in hidden tabs.
 
 ## Known limitations
 
